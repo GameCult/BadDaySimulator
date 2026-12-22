@@ -301,15 +301,16 @@ public partial class Smoke : Node
         Check(_main.Seed == Seed, "Main did not start from the smoke's seed");
 
         // The look: PS1. Every surface is the PS1 shader and the shader lights it (no Light3D), the quantising pass sits below the HUD, the
-        // 3D has no MSAA, and ps1_res is the window over its block size.
+        // 3D has no MSAA, and ps1_snap_res is aspect-scaled 240 virtual vertex-snap lines while the framebuffer is native resolution.
         var ps1 = GD.Load<Shader>("res://ps1.gdshader");
         var meshes = _main.FindChildren("*", "MeshInstance3D", true, false).Cast<MeshInstance3D>().ToArray();
         Check(meshes.Length > 0 && meshes.All(m => m.MaterialOverride is ShaderMaterial sm && (sm.Shader == ps1 || sm.Shader.Code.EndsWith(ps1.Code))), "a mesh is not drawn with res://ps1.gdshader");
         Check(Count(_main, n => n is Light3D) == 0, "the scene has a Light3D; the shader lights it");
         Check(_main.GetNode<CanvasLayer>("Post").Layer < Hud.Layer, "the post pass does not sit below the HUD");
         Check((int)ProjectSettings.GetSetting("rendering/anti_aliasing/quality/msaa_3d", 0) == 0, "msaa_3d is on");
-        int height = GetWindow().Size.Y, block = Math.Max(1, (int)Math.Round(height / (double)Look.Lines, MidpointRounding.AwayFromZero));
-        Check(Math.Abs(_main.Ps1Res.Y - height / (float)block) < 1e-4f, $"ps1_res.y is {_main.Ps1Res.Y}, not {height} / {block}");
+        var window = GetWindow().Size;
+        float wantX = window.Y > 0 ? window.X * (240f / window.Y) : 240f;
+        Check(Math.Abs(_main.SnapRes.Y - 240f) < 1e-4f && Math.Abs(_main.SnapRes.X - wantX) < 1e-3f, $"ps1_snap_res is {_main.SnapRes}, not ({wantX:0.###}, 240)");
         Check(Look.Scenery.Luminance < 0.3f, "the floor is not dark");
         var glow = (Vector3)_main.Chamber.Material.GetShaderParameter("tint");
         Check(Math.Max(glow.X, Math.Max(glow.Y, glow.Z)) > 0.7f, $"the chamber is {glow}, not light");

@@ -21,7 +21,7 @@ public partial class RenderCheck : Node
     private const int Width = 1280, Height = 720;
     private const double WatchdogSeconds = 120;
     // Bounds (shipped worst, least claimed mutant, separation) are in each check's comment.
-    private const int OddLevelFloor = 1245, FigureMisses = 1, DitherBlocks = 160;
+    private const int OddLevelFloor = 1245, FigureMisses = 1, NativeNonUnitSteps = 13, SnapBound = 4, DitherPixels = 480, LaneRadius = 3;
     private const double SymmetryMillimetres = 85, NeckBound = 1.14, FogLevels = 6.6, LightLevels = 11, MipPercent = 6.5;
 
     private readonly List<string> _failures = new();
@@ -31,7 +31,6 @@ public partial class RenderCheck : Node
     private bool _done;
 
     private BodyPainBoxSession Session => _main.PainBox;
-    private int Block => Look.BlockSize(Height);
 
     public override void _Ready()
     {
@@ -82,8 +81,6 @@ public partial class RenderCheck : Node
         var play = await Capture("play");
 
         CheckFifteenBit(play);
-        CheckBlocks(play, Block);
-        CheckLines(play);
 
         _main.Chamber.Volume.Visible = false; // the translucent box tints the hand bodies inside it
         CheckFigureWhereLanesAre(await Capture("play-clear"));
@@ -97,6 +94,7 @@ public partial class RenderCheck : Node
         await Capture("close");
         _camera.Transform = home;
 
+        await CheckNativeRes();
         await CheckSnapAndAffine();
         await CheckShading();
         await CheckGlow();
@@ -104,9 +102,9 @@ public partial class RenderCheck : Node
 
     /// <summary>
     /// 15-bit colour: every channel of every pixel is a multiple of 8 (within one level of the 8-bit rounding), and the odd multiples of 8 (8, 24, 40 ...)
-    /// appear, which 12-bit colour (multiples of 16) never draws. Off-grid channels: bound 0; shipped 0, post off 1728141. Channels within one level of an
-    /// odd multiple: floor 1245 = sqrt(1 x 1549038); the least shipped reading is 1549038 (the lines mutants read more), the 12-bit post 0 (counted as 1, lodur:ruling:deterministic-bound-zero-reading),
-    /// so the shipped frame is over the floor by a factor of 1244 and the mutant under it by 1245.
+    /// appear, which 12-bit colour (multiples of 16) never draws. Off-grid channels: bound 0; shipped 0, post off 1727953. Channels within one level of an
+    /// odd multiple: floor 1245 = sqrt(1 x 1550525); shipped reads 1550525 (the least non-12-bit mutant is dither-bayer2 at 1439051), 12-bit post 0 (counted as 1, lodur:ruling:deterministic-bound-zero-reading),
+    /// separation 1550525.
     /// </summary>
     private void CheckFifteenBit(Frame f)
     {
@@ -124,49 +122,10 @@ public partial class RenderCheck : Node
     }
 
     /// <summary>
-    /// The line grid is 240 lines, a literal and not Look.Lines: at 1280x720 the blocks are 3 px, so the greatest common divisor of the offsets from the
-    /// screen centre at which any colour changes is 3 along each axis (a coarser grid has a larger divisor, a finer one a smaller). Exact. The harness
-    /// asserts this at 720 only: any other window size fails the "window" check before a frame is read (the grid is round(H / 240) px, 216 lines at 1080,
-    /// and Camera3D.UnprojectPosition answers in the stretch base's coordinates, so the lanes and snap probes read the wrong pixels). Shipped 3 and 3,
-    /// Look.Lines 360 reads 2, Look.Lines 120 reads 6.
-    /// </summary>
-    private void CheckLines(Frame f)
-    {
-        int gx = 0, gy = 0;
-        for (int y = 0; y < f.Height; y++)
-            for (int x = 1; x < f.Width; x++)
-                if (f.Rgb(x, y) != f.Rgb(x - 1, y)) gx = Gcd(gx, Math.Abs(x - f.Width / 2));
-        for (int x = 0; x < f.Width; x++)
-            for (int y = 1; y < f.Height; y++)
-                if (f.Rgb(x, y) != f.Rgb(x, y - 1)) gy = Gcd(gy, Math.Abs(y - f.Height / 2));
-        Report("lines: block width in px", gx, 3);
-        Report("lines: block height in px", gy, 3);
-        Check(gx == 3 && gy == 3, "lines", $"the blocks are {gx} x {gy} px, not 3 x 3: 240 lines at {Height} px");
-    }
-
-    /// <summary>Every block of the line grid, anchored at the screen centre, is one colour. Bound 0 pixels; shipped 0, sampling per pixel 218873.</summary>
-    private void CheckBlocks(Frame f, int s)
-    {
-        var seen = new Dictionary<(int, int), uint>();
-        int bad = 0;
-        for (int y = 0; y < f.Height; y++)
-            for (int x = 0; x < f.Width; x++)
-            {
-                var key = (BlockOf(x, f.Width, s), BlockOf(y, f.Height, s));
-                var colour = f.Rgb(x, y);
-                if (!seen.TryGetValue(key, out var first)) seen[key] = colour;
-                else if (first != colour) bad++;
-            }
-        Report("blocks", bad, 0);
-        Check(bad == 0, "blocks", $"{bad} pixels differ from the first pixel of their block");
-    }
-
-    /// <summary>
-    /// Each dynamic body's lane origin, projected through the camera, lands within one block (3 px) of a figure pixel (skin is red over blue; floor,
-    /// background and chamber are blue over red). A single pixel failed under unrelated edits (dither, snap, glow, post off each moved one origin onto a
-    /// dithered or edge pixel), so the neighbourhood is the block. Bound 1 of 19 = sqrt(0.5 x 4) rounded down, a count: shipped 0 (counted as half a body, lodur:ruling:deterministic-bound-zero-reading), the least claimed mutant skin-unposed (the
-    /// skin drawn at its rest pose) 4, carriers left unposed 19, separation 8; post off, 12-bit, dither off, snap off, glow unset, fog off, per-pixel light, mipmapped and linear textures, 360 and 120
-    /// lines, perspective UVs and per-block sampling each read 0, so no collateral edit turns it.
+    /// Each dynamic body's lane origin, projected through the camera, lands within <see cref="LaneRadius"/> px (3 px: one coarse 240-line vertex-snap
+    /// cell at 720p, independent of framebuffer resolution) of a figure pixel (skin is red over blue; floor, background and chamber are blue over red).
+    /// Bound 1 of 19 = sqrt(0.5 x 4) rounded down: shipped 0 (counted as half a body, lodur:ruling:deterministic-bound-zero-reading), the least claimed mutant
+    /// skin-unposed 4, carriers left unposed 19, separation 8; all other claimed mutants read 0.
     /// </summary>
     private void CheckFigureWhereLanesAre(Frame play)
     {
@@ -181,8 +140,8 @@ public partial class RenderCheck : Node
             int x = (int)p.X, y = (int)p.Y;
             checkedBodies++;
             bool figure = false;
-            for (int dy = -Block; dy <= Block && !figure; dy++)
-                for (int dx = -Block; dx <= Block && !figure; dx++)
+            for (int dy = -LaneRadius; dy <= LaneRadius && !figure; dy++)
+                for (int dx = -LaneRadius; dx <= LaneRadius && !figure; dx++)
                 {
                     int px = x + dx, py = y + dy;
                     if (px >= 0 && py >= 0 && px < Width && py < Height && (play.Rgb(px, py) >> 16 & 0xff) >= (play.Rgb(px, py) & 0xff) + 16) figure = true;
@@ -190,14 +149,14 @@ public partial class RenderCheck : Node
             if (!figure) missed++;
         }
         Report("figure at lanes", missed, FigureMisses);
-        Check(checkedBodies > 5 && missed <= FigureMisses, "figure at lanes", $"{missed} of {checkedBodies} dynamic bodies' origins are not within a block of a figure pixel");
+        Check(checkedBodies > 5 && missed <= FigureMisses, "figure at lanes", $"{missed} of {checkedBodies} dynamic bodies' origins are not within {LaneRadius} px of a figure pixel");
     }
 
     /// <summary>
     /// A real neck is drawn. The chamber is hidden and the camera put straight in front of the head, 1.2 m away; the reading is the figure pixels on the row
     /// 1 cm below the projected neck joint (the torso's pose times the joint's local anchor) over the figure pixels on the row through the projected head origin:
-    /// how wide the figure is at the neck against how wide at the head. Bound 1.14 = sqrt(0.73 x 1.79): shipped 0.73 (66 px over 90), the least claimed mutant
-    /// fella-primitives (the primitive box torso, 0.30 m wide, drawn again beside the skin) 1.79 (183 px over 102), separation 2.45; skin-unposed reads 0.72.
+    /// how wide the figure is at the neck against how wide at the head. Bound 1.14 = sqrt(0.71 x 1.82): shipped 0.71 (63 px over 89), the least claimed mutant
+    /// fella-primitives (the primitive box torso, 0.30 m wide, drawn again beside the skin) 1.82 (184 px over 101), separation 2.56; skin-unposed reads 0.70.
     /// </summary>
     private async Task CheckNeck()
     {
@@ -244,8 +203,77 @@ public partial class RenderCheck : Node
     }
 
     /// <summary>
+    /// Native-resolution framebuffer: a 45-degree emissive white right triangle at z = 1.50 over a pure-black emissive 10 x 10 quad at z = 1.45,
+    /// camera at (0, 0, 3) (depth 1.50 m &lt; FogNear 4 m) and ps1_snap_res = (Width, Height). Pure black and pure white sit outside the 4x4 dither
+    /// thresholds (0 and 248), so the diagonal edge steps cleanly by 1 pixel per row at native resolution; any 2x2 or 3x3 block quantization
+    /// leaves runs of 0-step rows followed by multi-pixel jumps. Bound 13 steps = sqrt(0.5 x 345): shipped 0 over 347 rows (counted as half a step,
+    /// lodur:ruling:deterministic-bound-zero-reading), block-3px 345 over 345 rows, block-2px 347 over 347 rows, separation 690.
+    /// </summary>
+    private async Task CheckNativeRes()
+    {
+        _main.Bodies.Visible = false;
+        _main.Chamber.Visible = false;
+        var home = _camera.Transform;
+        var res = _main.SnapRes;
+        Look.Set("ps1_glow_energy", 0f);
+        Look.Set("ps1_snap_res", new Vector2(Width, Height));
+        var probes = new Node3D();
+        _main.AddChild(probes);
+        _camera.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(0, 0, 3f));
+
+        var backdrop = new MeshInstance3D { Mesh = new QuadMesh { Size = new Vector2(10, 10) }, MaterialOverride = Look.Ps1(null, Colors.Black, emissive: true), Position = new Vector3(0, 0, 1.45f) };
+        var tri = new MeshInstance3D
+        {
+            Mesh = TriangleMesh(new[] { new Vector3(-0.4f, -0.4f, 0), new Vector3(0.4f, 0.4f, 0), new Vector3(0.4f, -0.4f, 0) }, Enumerable.Repeat(Vector3.Back, 3).ToArray(), new Vector2[3]),
+            MaterialOverride = Look.Ps1(null, Colors.White, emissive: true),
+            Position = new Vector3(0, 0, 1.50f),
+        };
+        probes.AddChild(backdrop);
+        probes.AddChild(tri);
+        await Frames(3);
+        var frame = await Capture("native-res");
+
+        int yTop = -1, yBot = -1;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+                if (frame.Luma(x, y) > 128)
+                {
+                    if (yTop < 0) yTop = y;
+                    yBot = y;
+                    break;
+                }
+
+        int nonUnitSteps = 0, checkedRows = 0;
+        int? prevX = null;
+        if (yTop >= 0 && yBot - yTop > 20)
+            for (int y = yTop + 10; y <= yBot - 10; y++)
+            {
+                int transX = -1;
+                for (int x = 0; x < Width; x++)
+                    if (frame.Luma(x, y) > 128) { transX = x; break; }
+                if (transX < 0) { nonUnitSteps++; checkedRows++; prevX = null; continue; }
+                if (prevX is { } px)
+                {
+                    checkedRows++;
+                    if (Math.Abs(transX - px) != 1) nonUnitSteps++;
+                }
+                prevX = transX;
+            }
+
+        Report($"native-res: non-unit edge steps over {checkedRows} rows", nonUnitSteps, NativeNonUnitSteps);
+        Check(checkedRows >= 200 && nonUnitSteps <= NativeNonUnitSteps, "native-res", $"{nonUnitSteps} non-unit horizontal edge steps over {checkedRows} rows (bound {NativeNonUnitSteps})");
+
+        probes.QueueFree();
+        _camera.Transform = home;
+        Look.Set("ps1_snap_res", res);
+        Look.Set("ps1_glow_energy", Look.GlowLightEnergy * _main.Chamber.Glow);
+        _main.Bodies.Visible = true;
+        _main.Chamber.Visible = true;
+    }
+
+    /// <summary>
     /// The snap and the affine probes: the figure and floor are hidden and a probe is drawn with the client's own material under the client's camera.
-    /// Snap: a box on a 30-line grid (blocks of 24 px), its drawn blocks against the blocks the CPU-projected hull covers with its corners snapped to
+    /// Snap: a box on a 30-line grid (24 px cells), its drawn cells against the cells the CPU-projected hull covers with its corners snapped to
     /// that grid and with them not snapped. Affine: one triangle with a checker texture seen from 60 degrees, one scanline, the widths of its texel runs.
     /// </summary>
     private async Task CheckSnapAndAffine()
@@ -253,13 +281,13 @@ public partial class RenderCheck : Node
         _main.Bodies.Visible = false;
         _main.Chamber.Visible = false;
         var home = _camera.Transform;
-        var res = _main.Ps1Res;
+        var res = _main.SnapRes;
         var probes = new Node3D();
         _main.AddChild(probes);
 
-        // Snap. Blocks of 24 px; the pose is chosen so that snapping moves enough of the silhouette to count.
+        // Snap. Cells of 24 px; the pose is chosen so that snapping moves enough of the silhouette to count.
         const int coarse = 24;
-        Look.Set("ps1_res", new Vector2(Width / (float)coarse, Height / (float)coarse));
+        Look.Set("ps1_snap_res", new Vector2(Width / (float)coarse, Height / (float)coarse));
         _camera.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(0, 0, 3f));
         var box = new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(1.2f, 0.8f, 0.6f) }, MaterialOverride = Look.Ps1(null, Colors.White, emissive: true) };
         box.Transform = new Transform3D(new Basis(Vector3.Up, 0.5f) * new Basis(Vector3.Right, 0.35f), new Vector3(0.13f, -0.07f, 0f));
@@ -272,23 +300,23 @@ public partial class RenderCheck : Node
         var exact = Hull(corners);
         var snapped = Hull(corners.Select(p => new Vector2(Width / 2f + coarse * MathF.Floor((p.X - Width / 2f) / coarse + 0.5f), Height / 2f - coarse * MathF.Floor(-(p.Y - Height / 2f) / coarse + 0.5f))).ToList());
         int offSnapped = 0, offExact = 0;
-        for (int by = BlockOf(0, Height, coarse); by <= BlockOf(Height - 1, Height, coarse); by++)
-            for (int bx = BlockOf(0, Width, coarse); bx <= BlockOf(Width - 1, Width, coarse); bx++)
+        for (int by = CellOf(0, Height, coarse); by <= CellOf(Height - 1, Height, coarse); by++)
+            for (int bx = CellOf(0, Width, coarse); bx <= CellOf(Width - 1, Width, coarse); bx++)
             {
                 var centre = new Vector2(Width / 2f + (bx + 0.5f) * coarse, Height / 2f + (by + 0.5f) * coarse);
                 bool drawn = snapFrame.Luma((int)centre.X, (int)centre.Y) > 128, wantSnapped = Inside(snapped, centre), wantExact = Inside(exact, centre);
                 if (drawn != wantSnapped) offSnapped++;
                 if (drawn != wantExact) offExact++;
             }
-        // Bound 2 blocks: shipped worst 0, snap off 9 (a shipped worst of 0 counts as half a block, lodur:ruling:deterministic-bound-zero-reading: sqrt(0.5 x 9) = 2.1, separation 18).
-        Report("snap: blocks off the snapped hull", offSnapped, 2);
-        Report("snap: blocks off the unsnapped hull", offExact, 0);
-        Check(offSnapped <= 2, "snap", $"{offSnapped} blocks differ from the hull of the snapped corners (the unsnapped hull differs in {offExact})");
-        Check(offExact >= 4, "snap", $"the pose does not tell snapping from not: the drawn blocks differ from the unsnapped hull in {offExact}");
+        // Bound 4 cells: shipped worst 2 (native-res rasterization of the snapped hull), snap off 9 (sqrt(2 x 9) = 4.24, separation 4.5).
+        Report("snap: cells off the snapped hull", offSnapped, SnapBound);
+        Report("snap: cells off the unsnapped hull", offExact, 0);
+        Check(offSnapped <= SnapBound, "snap", $"{offSnapped} cells differ from the hull of the snapped corners (the unsnapped hull differs in {offExact})");
+        Check(offExact >= 4, "snap", $"the pose does not tell snapping from not: the drawn cells differ from the unsnapped hull in {offExact}");
         box.QueueFree();
 
         // Affine. Full resolution, the camera at the triangle's base height so its base edge is the horizon row: a row 40 px above is a constant-height scanline.
-        Look.Set("ps1_res", new Vector2(Width, Height));
+        Look.Set("ps1_snap_res", new Vector2(Width, Height));
         _camera.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(0, -0.6f, 3f));
         var checker = Image.CreateEmpty(2, 2, false, Image.Format.Rgb8);
         checker.SetPixel(0, 0, Colors.White); checker.SetPixel(1, 1, Colors.White); checker.SetPixel(1, 0, Colors.Black); checker.SetPixel(0, 1, Colors.Black);
@@ -306,7 +334,7 @@ public partial class RenderCheck : Node
 
         probes.QueueFree();
         _camera.Transform = home;
-        Look.Set("ps1_res", res);
+        Look.Set("ps1_snap_res", res);
         _main.Bodies.Visible = true;
         _main.Chamber.Visible = true;
     }
@@ -321,7 +349,7 @@ public partial class RenderCheck : Node
         _main.Bodies.Visible = false;
         _main.Chamber.Visible = false;
         var home = _camera.Transform;
-        var res = _main.Ps1Res;
+        var res = _main.SnapRes;
         var glow = RenderingServer.GlobalShaderParameterGet("ps1_glow_energy");
         Look.Set("ps1_glow_energy", 0f);
         var probes = new Node3D();
@@ -329,13 +357,13 @@ public partial class RenderCheck : Node
         _camera.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(0, 0, 3f));
 
         // Dither: three flat emissive fields whose channels sit on every threshold of ps1.js's 4x4 matrix. A channel of raw value v is at level
-        // (v + d) / 8 * 8 in a block whose matrix value is d, and the matrix holds the eight values -4 .. 3 (each twice); a channel of v mod 8 = 3, 2, 1, 0, 7, 6, 5
+        // (v + d) / 8 * 8 at a native pixel whose matrix value is d, and the matrix holds the eight values -4 .. 3 (each twice); a channel of v mod 8 = 3, 2, 1, 0, 7, 6, 5
         // changes level between the matrix values -4|-3, -3|-2, -2|-1, -1|0, 0|1, 1|2, 2|3, and v mod 8 = 4 never does. The fields below hold these seven
-        // thresholds (and three channels at 4), so a block's three channels in the three fields read the matrix value of its cell exactly: a 2x2 matrix, a
-        // transposed one or one cell changed shows in some field. The level a channel must read is the one the matrix value gives, no level below accepted
+        // thresholds (and three channels at 4), so a pixel's three channels in the three fields read the matrix value of its cell exactly: a 2x2 matrix, a
+        // transposed one, a 3x3 block dither or one cell changed shows in some field. The level a channel must read is the one the matrix value gives, no level below accepted
         // (the 8-bit readback of v is exact: every n of 0..255 survives n / 255 x 255 in float32), within 1 of the 8-bit rounding.
         int[][] fields = { new[] { 99, 98, 97 }, new[] { 96, 103, 102 }, new[] { 101, 100, 100 } };
-        int s = Block, offDither = 0;
+        int offDither = 0;
         for (int f = 0; f < fields.Length; f++)
         {
             int[] raw = fields[f];
@@ -343,26 +371,24 @@ public partial class RenderCheck : Node
             probes.AddChild(field);
             await Frames(3);
             var flat = await Capture("dither" + f);
-            for (int by = BlockOf(0, Height, s); by <= BlockOf(Height - 1, Height, s); by++)
-                for (int bx = BlockOf(0, Width, s); bx <= BlockOf(Width - 1, Width, s); bx++)
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++)
                 {
-                    int x = Width / 2 + bx * s, y = Height / 2 + by * s;
-                    if (x < 0 || y < 0 || x >= Width || y >= Height) continue;
-                    int d = Bayer[((bx % 4) + 4) % 4][((by % 4) + 4) % 4];
+                    int d = Bayer[x % 4][y % 4];
                     bool ok = true;
                     for (int c = 0; c < 3; c++) ok &= Math.Abs(flat.Data[4 * (y * Width + x) + c] - (raw[c] + d) / 8 * 8) <= 1;
                     if (!ok) offDither++;
                 }
             field.QueueFree();
         }
-        // Bound 160 block readings of 307440 (three fields of 102480) = sqrt(0.5 x 51240): shipped 0 (counted as half a reading,
-        // lodur:ruling:deterministic-bound-zero-reading), the 2x2 matrix 51240, the transposed one 76860, dither off 140940, round-to-nearest 217740, separation 102480.
-        Report("dither: blocks off ps1.js's matrix, three fields", offDither, DitherBlocks);
-        Check(offDither <= DitherBlocks, "dither", $"{offDither} block readings of three flat fields differ from the 4x4 ordered dither");
+        // Bound 480 pixel readings of 2764800 (three fields of 921600) = sqrt(0.5 x 460800): shipped 0 (counted as half a reading,
+        // lodur:ruling:deterministic-bound-zero-reading), the 2x2 matrix 460800, the transposed one 691200, 3x3 block dither 1152180, dither off 1267200, round-to-nearest 1958400, separation 921600.
+        Report("dither: pixels off ps1.js's matrix, three fields", offDither, DitherPixels);
+        Check(offDither <= DitherPixels, "dither", $"{offDither} pixel readings of three flat fields differ from the 4x4 ordered dither");
 
         // Fog: a white wall at 6, 9 and 12 m against the literals 4 and 14 m (Look's are not read: a changed FogNear or FogFar must show) and the literal
         // background (0.10, 0.10, 0.11), the smoothstep 0.104, 0.5 and 0.896 of them; linear fog would read 0.2, 0.5 and 0.8. The wall's colour is the
-        // 8-bit mix toward the background, and the mean of a 300 px square (100 x 100 blocks, 25 periods of the matrix) is that colour's mean level after the
+        // 8-bit mix toward the background, and the mean of a 300 px square (75 periods of the matrix per axis) is that colour's mean level after the
         // dither and the floor to 8, which round-to-nearest would lift by 4.
         var wall = new MeshInstance3D { Mesh = new QuadMesh { Size = new Vector2(30, 30) }, MaterialOverride = Look.Ps1(null, Colors.White, emissive: true) };
         probes.AddChild(wall);
@@ -393,7 +419,7 @@ public partial class RenderCheck : Node
         // Light: one grey triangle facing the camera, vertex normals at 0 and -+120 degrees from the key (dots 1, -0.5, -0.5). Light per vertex is the
         // clamped dot at the corners interpolated across the face; per pixel it would be the dot of the interpolated normal, clamped after. One row
         // near the base, the red channel against the barycentric blend of the corners' light.
-        Look.Set("ps1_res", new Vector2(Width, Height));
+        Look.Set("ps1_snap_res", new Vector2(Width, Height));
         var key = Look.KeyDirection;
         var u = key.Cross(Vector3.Right).Normalized();
         var normals = new[] { key, key * -0.5f + u * 0.8660254f, key * -0.5f - u * 0.8660254f };
@@ -448,8 +474,8 @@ public partial class RenderCheck : Node
 
         probes.QueueFree();
         _camera.Transform = home;
-        Look.Set("ps1_res", res);
-        Look.Set("ps1_glow_energy", glow);
+        Look.Set("ps1_snap_res", res);
+        Look.Set("ps1_glow_energy", Look.GlowLightEnergy * _main.Chamber.Glow);
         _main.Bodies.Visible = true;
         _main.Chamber.Visible = true;
     }
@@ -466,9 +492,7 @@ public partial class RenderCheck : Node
         return mesh;
     }
 
-    private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
-
-    /// <summary>ps1.js's 4x4 ordered dither matrix, indexed [block column mod 4][block row mod 4] as ps1_post.gdshader indexes its mat4.</summary>
+    /// <summary>ps1.js's 4x4 ordered dither matrix, indexed [native pixel column mod 4][native pixel row mod 4] as ps1_post.gdshader indexes its mat4.</summary>
     private static readonly int[][] Bayer = { new[] { -4, 0, -3, 1 }, new[] { 2, -2, 3, -1 }, new[] { -3, 1, -4, 0 }, new[] { 3, -1, 2, -2 } };
 
     /// <summary>
@@ -504,7 +528,7 @@ public partial class RenderCheck : Node
         }
         bool samePose = poses[0].Zip(poses[1]).All(p => p.First is { } a && p.Second is { } b && a.Origin.DistanceTo(b.Origin) < 1e-4f);
         double lift = means[0] - means[1];
-        // Bound 1.2 levels: shipped 2.4, light not written 0 (half the shipped lift: the mutant's reading has no spread to take a midpoint of).
+        // Bound 1.2 levels: shipped 2.28, light not written 0 (separation 1.9, near half the shipped lift).
         Report("glow: luma lift near the hand", lift, 1.2);
         Check(samePose, "glow", "the bodies are not in the same pose at tick 1 with the box lit and dark; the probe proves nothing");
         Check(lift >= 1.2, "glow", $"the figure is {lift:F2} levels brighter with the chamber at full glow than dark, under 1.2");
@@ -540,8 +564,8 @@ public partial class RenderCheck : Node
         return runs;
     }
 
-    /// <summary>The block a pixel belongs to on a grid of <paramref name="s"/>-pixel blocks anchored at the centre of an axis of <paramref name="length"/> pixels.</summary>
-    private static int BlockOf(int pixel, int length, int s) => (int)Math.Floor((pixel - length / 2.0) / s);
+    /// <summary>The virtual snap-probe cell a pixel belongs to on a grid of <paramref name="s"/>-pixel cells anchored at the centre of an axis of <paramref name="length"/> pixels (not a framebuffer block).</summary>
+    private static int CellOf(int pixel, int length, int s) => (int)Math.Floor((pixel - length / 2.0) / s);
 
     private static List<Vector2> Hull(List<Vector2> points)
     {

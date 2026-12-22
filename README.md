@@ -68,11 +68,12 @@ input only. Godot's physics engine is set to Dummy; each 120 Hz physics frame th
 skinned mesh, `FellaSkin`, on those carriers' poses (MakeHuman's androgynous base body fitted to Lodur's plan by `tools/FellaMesh`; the file is
 `client/fella/fella_skin.glb`, CC0, see `client/fella/ATTRIBUTION.md`); every other body holds its own primitive (a capsule, box or sphere of the lane's
 size). The look is
-PlayStation-1-era 3D (lodur:ruling:bds-look-ps1-anatomy): every surface is `ps1.gdshader` (vertices snapped to the line grid, affine texture
-coordinates, unfiltered texels, light, glow and fog per vertex, in raw sRGB arithmetic), and `ps1_post.gdshader` on a full-screen rect under the
-HUD quantises the frame to one colour per block of a 240-line grid (`Look.Lines`, blocks of round(H / 240) pixels anchored at the screen centre)
-in 15-bit colour with the 4x4 ordered dither. No `Light3D` exists: the shader lights the scene from the globals `ps1_*` (`project.godot`
-`[shader_globals]`), which `Look` (constants), `Main` (`ps1_res`) and `Chamber` (the glow light, 0.9 m range) write.
+PlayStation-1-era 3D (lodur:ruling:bds-look-ps1-anatomy, lodur:ruling:bds-native-res-ps1-surface, lodur:ruling:bds-native-res-keep-dither): the 3D
+buffers render at native resolution with no screen block quantization; `ps1.gdshader` keeps vertices snapped to a 240-line aspect-scaled virtual
+grid (`Look.SnapLines`, `ps1_snap_res`), affine texture coordinates, unfiltered texels, light, glow and fog per vertex in raw sRGB arithmetic,
+and `ps1_post.gdshader` on a full-screen rect under the HUD applies 15-bit colour quantization and 4x4 ordered dither per native pixel. No
+`Light3D` exists: the shader lights the scene from the globals `ps1_*` (`project.godot` `[shader_globals]`), which `Look` (constants), `Main`
+(`ps1_snap_res`) and `Chamber` (the glow light, 0.9 m range) write.
 Needs the .NET 8+ SDK, cmake and a C compiler (MinGW gcc on Windows), the sibling Lodur and Ymir (with joint origin lanes, ABI 8) checkouts
 (`..\Lodur`, `..\Ymir`, or `LODUR_ROOT` and `YMIR_ROOT`), and Godot 4.7.2 mono. Nothing in this repository pins or checks the siblings' revisions
 (BDS's graph references no CultLib project, so Ymir's own revision check never runs here); the client was last verified against Lodur 2359142 (the gravity subtree gate) and
@@ -97,17 +98,14 @@ slider, Box off and Slow motion. Do not run `godot --import` on a fresh checkout
 Exports need export templates (not installed here yet), so the client runs from the editor and headless for now.
 
 The smoke has no renderer. `RenderCheck.tscn` is the check that does: it renders real frames (gl_compatibility, the client's renderer at 1280x720)
-of seed 1 stopped at a pinned tick and reads them back, so every reading is the same run to run. It checks that every channel is a multiple of 8 and the odd multiples of 8 appear (15-bit, not 12-bit colour), that the
-grid is 240 lines (a literal: the blocks are 3 px at 720, whatever `Look.Lines` says), that every block of the grid is one colour, that a flat field's
-blocks follow ps1.js's 4x4 ordered dither, that a wall at 9 m is fogged to the depth's smoothstep, that a triangle with different vertex normals is lit by
+of seed 1 stopped at a pinned tick and reads them back, so every reading is the same run to run. It checks that every channel is a multiple of 8 and the odd multiples of 8 appear (15-bit, not 12-bit colour), that a 45-degree emissive triangle edge steps by one pixel per row at native resolution (`native-res`, catching 2x2 and 3x3 block downsampling), that three flat fields follow ps1.js's 4x4 ordered dither per native pixel, that a wall at 9 m is fogged to the depth's smoothstep, that a triangle with different vertex normals is lit by
 the blend of its corners' light (per vertex, not per pixel), that a minified checker that carries mipmaps still draws only black and white (nearest, no
-mips), that a probe box's drawn blocks are those of its hull with the corners snapped to a coarse grid (the unsnapped hull differs in 8 blocks), that the
+mips), that a probe box's drawn cells are those of its hull with the corners snapped to a coarse 24-px virtual grid (the unsnapped hull differs in 10 cells), that the
 texel runs of a checker triangle seen at 60 degrees keep equal widths along a scanline (affine), that the chamber at full glow lights the figure by at least
-1.2 levels over dark, that each dynamic body's lane origin projects within a block of a figure pixel, and that the figure has a neck (its width a centimetre below the neck joint over its width at the head, seen from the front), and that the rest-pose mesh is left-right symmetric (the largest mirror distance of its vertices). The check holds at 1280x720 only: at any other
-window size it fails "window" before reading a frame (the grid is round(H / 240) px, 216 lines at 1080, and `Camera3D.UnprojectPosition` answers in the
+1.2 levels over dark, that each dynamic body's lane origin projects within 3 px (one coarse 240-line snap cell at 720p) of a figure pixel, and that the figure has a neck (its width a centimetre below the neck joint over its width at the head, seen from the front), and that the rest-pose mesh is left-right symmetric (the largest mirror distance of its vertices). The check holds at 1280x720 only: at any other
+window size it fails "window" before reading a frame (`Camera3D.UnprojectPosition` answers in the
 stretch base's coordinates). Bounds sit at the midpoint of the shipped worst and the least claimed mutant (`lodur:ruling:deterministic-bound-margin`),
-each stated in its comment; `client/tests/render-mutants.sh` applies one set of edits per claim (post off, 12-bit post, dither off, per-pixel blocks, 360 and
-120 lines, snap off, perspective-correct UVs, per-pixel light, fog off, mipmapped and linear textures, glow unwritten, carriers unposed, the primitive torso drawn again beside the skin, the skin drawn unposed, the left half of the rest mesh stretched) and wants that
+each stated in its comment; `client/tests/render-mutants.sh` applies one set of edits per claim (post off, 12-bit post, dither off, 2x2 and transposed dither, round-to-nearest post, 3x3 block dither, 3x3 and 2x2 screen block sampling, snap off, perspective-correct UVs, per-pixel light, fog off/linear/shifted, mipmapped and linear textures, glow unwritten, carriers unposed, the primitive torso drawn again beside the skin, the skin drawn unposed, the left half of the rest mesh stretched) and wants that
 claim's line to fail; with `UNCLAIMED=1` it runs the edits no line separates (per-pixel fog, so far), whose readings it records. It needs a display.
 
 
@@ -120,9 +118,9 @@ The client's drawing pipeline, one owner per decision (the paragraphs above say 
 | Ymir (the session's world, ABI 8) | the session's commands and Lodur's torque lanes | pose, shape, stable-id and joint lanes, including each joint's origin in the world (the joint origin lanes) | none the client keeps | the client writes no lane; Ymir never reads the client |
 | `BodyRenderer` | the lanes (kind, size, stable id, pose), each physics frame | one carrier per stable id, and one primitive `MeshInstance3D` for each body `SeatedPuppet.PartOf` does not claim; `PoseOf`, `InterpolatedPoseOf`, `PuppetCentre` (the skin's centre), `MeshBuilds` | `MeshBuilds`, the smoke's counter: a Reset with the same ids makes no mesh | geometry derived from anything but the lane's size; a primitive for a body the skin draws
 | `FellaSkin` (a child of `BodyRenderer`) | `fella_skin.glb` (written only by `tools/FellaMesh`), `SeatedPuppet.Plan` (parts and creation frames), the carriers' interpolated poses | one dynamic skinned surface in world space; `Centre`, `MeshBuilds` (1), `RingGap`, `OwnedVertices` | the per-vertex rest data read from the glb at `_Ready`; the posed vertices, rewritten in place every frame | carriers, lanes or the session; any hand edit of the glb; Lodur reading the mesh |; writing a lane |
-| `ps1.gdshader` | `Look`'s numbers and the `ps1_*` globals, the mesh's vertices, normals and UVs | every surface's colour: snapped vertices, affine texels, per-vertex light, glow and fog | none | skinning; a second light model; a `Light3D` |
-| `ps1_post.gdshader` | the frame and `ps1_res` | the framebuffer at the line grid in 15-bit colour with the dither | none | a second resolution owner (viewport scaling, a SubViewport; the project's `canvas_items` stretch, base 1280x720, only scales canvas items and `Camera3D.UnprojectPosition`'s answers, and the pass reads the real pixels, so it owns no resolution) |
-| `Look`, `Main`, `Chamber` | `Look`: constants and textures; `Main`: the window size; `Chamber`: the box's intensity | `Look`: the constant globals and `Look.Ps1` materials; `Main`: `ps1_res` and the post layer; `Chamber`: `ps1_glow_*` | `ps1_res` is the window over `Look.BlockSize`, never set elsewhere | any other writer of a `ps1_*` global |
+| `ps1.gdshader` | `Look`'s numbers, `ps1_snap_res`, and the light/fog/glow globals; the mesh's vertices, normals and UVs | every surface's colour: coarse virtual-grid vertex snap, affine texels, per-vertex light, glow and fog | none | skinning; a second light model; a `Light3D` |
+| `ps1_post.gdshader` | the native-resolution frame (`SCREEN_UV`, `FRAGCOORD`) | the native-resolution framebuffer in 15-bit colour with per-pixel 4x4 ordered dither | none | reading `ps1_snap_res`; block quantization; viewport scaling or a `SubViewport` (the project's `canvas_items` stretch, base 1280x720, only scales canvas items and `Camera3D.UnprojectPosition`'s answers, and the pass reads native pixels) |
+| `Look`, `Main`, `Chamber` | `Look`: constants (`Look.SnapLines = 240`) and textures; `Main`: the window size; `Chamber`: the box's intensity | `Look`: the constant globals and `Look.Ps1` materials; `Main`: `ps1_snap_res` (aspect-scaled) and the post layer; `Chamber`: `ps1_glow_*` | `ps1_snap_res` is aspect-matched `Look.SnapLines` (240 virtual lines), never set elsewhere | any other writer of a `ps1_*` global |
 | `tests/RenderCheck.cs` (the windowed check), `render-mutants.sh`, `Smoke.cs` | the same lanes through the real renderer | an exit code, optional PNGs | none | writing the scene's state beyond pinning a tick and a probe |
 
 The scenarios, one owner per decision:
