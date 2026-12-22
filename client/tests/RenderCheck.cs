@@ -21,8 +21,8 @@ public partial class RenderCheck : Node
     private const int Width = 1280, Height = 720;
     private const double WatchdogSeconds = 120;
     // Bounds (shipped worst, least claimed mutant, separation) are in each check's comment.
-    private const int OddLevelFloor = 1245, FigureMisses = 1, NativeNonUnitSteps = 13, SnapBound = 4, DitherPixels = 480, LaneRadius = 3;
-    private const double SymmetryMillimetres = 85, NeckBound = 1.14, FogLevels = 6.6, LightLevels = 11, MipPercent = 6.5;
+    private const int OddLevelFloor = 1245, FigureMisses = 1, NativeNonUnitSteps = 13, LiveSnapPixels = 77, SnapBound = 4, DitherPixels = 480, LaneRadius = 3;
+    private const double SymmetryMillimetres = 85, NeckBound = 1.14, FogLevels = 6.6, LightLevels = 11, MipPercent = 6.5, GlowLevels = 1.51;
 
     private readonly List<string> _failures = new();
     private Main _main = null!;
@@ -94,6 +94,7 @@ public partial class RenderCheck : Node
         await Capture("close");
         _camera.Transform = home;
 
+        await CheckLiveSnap();
         await CheckNativeRes();
         await CheckSnapAndAffine();
         await CheckShading();
@@ -200,6 +201,75 @@ public partial class RenderCheck : Node
         double gap = _main.Bodies.Skin.MirrorGap() * 1000.0;
         Report("symmetry: largest mirror distance of the rest mesh in mm", gap, SymmetryMillimetres);
         Check(gap <= SymmetryMillimetres, "symmetry", $"the rest mesh is {gap:0.#} mm from its mirror image at worst (bound {SymmetryMillimetres})");
+    }
+
+    /// <summary>
+    /// Live 240-line vertex snap: renders probes under the live ps1_snap_res written by Main.SetSnapGrid without overwriting it.
+    /// Ten vertical strips (2.4 px wide, 300 px tall) and ten horizontal strips (300 px wide, 2.4 px tall) are centred on 3-px grid
+    /// lines (the 240-line virtual snap grid at 1280x720), alongside a 60 x 60 px reference quad aligned to 3-px grid lines.
+    /// Under live (426.667, 240) snapping every 2.4-px strip collapses to zero area (0 white pixels); native (1280, 720) leaves 2-px strips.
+    /// Bound 77 pixels = sqrt(0.5 x 12000): shipped 0 (counted as half a pixel, lodur:ruling:deterministic-bound-zero-reading), snap-res-native 12000, separation 24000.
+    /// </summary>
+    private async Task CheckLiveSnap()
+    {
+        _main.Bodies.Visible = false;
+        _main.Chamber.Visible = false;
+        var home = _camera.Transform;
+        Look.Set("ps1_glow_energy", 0f);
+        _camera.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(0, 0, 3f));
+        await Frames(1);
+
+        var probes = new Node3D();
+        _main.AddChild(probes);
+        var backdrop = new MeshInstance3D { Mesh = new QuadMesh { Size = new Vector2(10, 10) }, MaterialOverride = Look.Ps1(null, Colors.Black, emissive: true), Position = new Vector3(0, 0, 1.45f) };
+        probes.AddChild(backdrop);
+
+        var verts = new List<Vector3>();
+        void AddRect(float x0, float y0, float x1, float y1)
+        {
+            var tl = _camera.ProjectPosition(new Vector2(x0, y0), 1.5f);
+            var tr = _camera.ProjectPosition(new Vector2(x1, y0), 1.5f);
+            var br = _camera.ProjectPosition(new Vector2(x1, y1), 1.5f);
+            var bl = _camera.ProjectPosition(new Vector2(x0, y1), 1.5f);
+            verts.Add(tl); verts.Add(tr); verts.Add(br);
+            verts.Add(tl); verts.Add(br); verts.Add(bl);
+        }
+
+        AddRect(610f, 330f, 670f, 390f);
+        for (int i = 0; i < 10; i++)
+        {
+            float x0 = 190f + i * 30f;
+            AddRect(x0 - 1.2f, 210f, x0 + 1.2f, 510f);
+            float y0 = 225f + i * 30f;
+            AddRect(760f, y0 - 1.2f, 1060f, y0 + 1.2f);
+        }
+
+        var strips = new MeshInstance3D
+        {
+            Mesh = TriangleMesh(verts.ToArray(), Enumerable.Repeat(Vector3.Back, verts.Count).ToArray(), new Vector2[verts.Count]),
+            MaterialOverride = Look.Ps1(null, Colors.White, emissive: true),
+        };
+        probes.AddChild(strips);
+        await Frames(3);
+        var frame = await Capture("live-snap");
+
+        int refWhite = 0, stripWhite = 0;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+            {
+                if (frame.Luma(x, y) <= 128) continue;
+                if (x >= 600 && x < 680 && y >= 320 && y < 400) refWhite++;
+                else stripWhite++;
+            }
+
+        Report($"live-snap: uncollapsed strip pixels (ref {refWhite} px)", stripWhite, LiveSnapPixels);
+        Check(refWhite >= 3000 && stripWhite <= LiveSnapPixels, "live-snap", $"{stripWhite} strip pixels uncollapsed (ref {refWhite} px, bound {LiveSnapPixels}): live ps1_snap_res is not 240-line aspect-scaled");
+
+        probes.QueueFree();
+        _camera.Transform = home;
+        Look.Set("ps1_glow_energy", Look.GlowLightEnergy * _main.Chamber.Glow);
+        _main.Bodies.Visible = true;
+        _main.Chamber.Visible = true;
     }
 
     /// <summary>
@@ -350,7 +420,6 @@ public partial class RenderCheck : Node
         _main.Chamber.Visible = false;
         var home = _camera.Transform;
         var res = _main.SnapRes;
-        var glow = RenderingServer.GlobalShaderParameterGet("ps1_glow_energy");
         Look.Set("ps1_glow_energy", 0f);
         var probes = new Node3D();
         _main.AddChild(probes);
@@ -498,7 +567,7 @@ public partial class RenderCheck : Node
     /// <summary>
     /// The chamber's light lights the figure: at tick 1 of seed 1 the chamber at full glow (box intensity 6) and dark (0), the bodies in the same
     /// pose, the chamber's own volume hidden so only the light differs; the mean luma of the 300 px square about the held hand is higher
-    /// lit. Bound: half the shipped difference; a chamber whose light is not written reads 0.
+    /// lit. Bound 1.51 levels = sqrt(1 x 2.28); a chamber whose light is not written reads 0.
     /// </summary>
     private async Task CheckGlow()
     {
@@ -528,10 +597,10 @@ public partial class RenderCheck : Node
         }
         bool samePose = poses[0].Zip(poses[1]).All(p => p.First is { } a && p.Second is { } b && a.Origin.DistanceTo(b.Origin) < 1e-4f);
         double lift = means[0] - means[1];
-        // Bound 1.2 levels: shipped 2.28, light not written 0 (separation 1.9, near half the shipped lift).
-        Report("glow: luma lift near the hand", lift, 1.2);
+        // Bound 1.51 levels = sqrt(1 x 2.28): shipped 2.28, light not written 0 (counted as 1 level, lodur:ruling:deterministic-bound-zero-reading), separation 2.28.
+        Report("glow: luma lift near the hand", lift, GlowLevels);
         Check(samePose, "glow", "the bodies are not in the same pose at tick 1 with the box lit and dark; the probe proves nothing");
-        Check(lift >= 1.2, "glow", $"the figure is {lift:F2} levels brighter with the chamber at full glow than dark, under 1.2");
+        Check(lift >= GlowLevels, "glow", $"the figure is {lift:F2} levels brighter with the chamber at full glow than dark, under {GlowLevels}");
     }
 
     private readonly record struct Frame(int Width, int Height, byte[] Data)
