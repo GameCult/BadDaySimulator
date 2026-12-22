@@ -34,7 +34,7 @@ renderer/rendering_method.mobile="gl_compatibility"
 
 [shader_globals]
 
-ps1_res={
+ps1_snap_res={
 "type": "vec2",
 "value": Vector2(426.667, 240)
 }

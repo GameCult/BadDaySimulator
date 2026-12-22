@@ -4,15 +4,16 @@ using Godot;
 namespace BadDay.Client;
 
 /// <summary>
-/// The scene's look: PlayStation-1-era 3D (lodur:ruling:bds-look-ps1-anatomy). Every number the look has is here. ps1.gdshader draws every
-/// surface (vertices snapped to the line grid, affine texture, unfiltered texels, Gouraud light and fog, all per vertex) and ps1_post.gdshader
-/// the framebuffer (15-bit colour, ordered dither, one colour per block of the grid). Colours are raw sRGB values: the console's arithmetic
-/// had no colour management and neither does the shader.
+/// The scene's look: PlayStation-1-era 3D (lodur:ruling:bds-look-ps1-anatomy, lodur:ruling:bds-native-res-ps1-surface,
+/// lodur:ruling:bds-native-res-keep-dither). Every number the look has is here. ps1.gdshader draws every surface (vertices snapped to the
+/// coarse virtual grid, affine texture, unfiltered texels, Gouraud light and fog, all per vertex) and ps1_post.gdshader the native-resolution
+/// framebuffer (15-bit colour and 4x4 ordered dither per native pixel). Colours are raw sRGB values: the console's arithmetic had no colour
+/// management and neither does the shader.
 /// </summary>
 public static class Look
 {
-    /// <summary>The framebuffer's height in lines (lodur:question:bds-render-lines): the window is divided into blocks of round(H / Lines) pixels.</summary>
-    public const int Lines = 240;
+    /// <summary>The virtual vertex-snap grid height in lines (lodur:ruling:bds-native-res-ps1-surface, lodur:ruling:bds-native-res-keep-dither): not framebuffer lines.</summary>
+    public const int SnapLines = 240;
 
     public static readonly Color Background = new(0.10f, 0.10f, 0.11f);
     /// <summary>The floor's tile: noise on this colour, grouted with <see cref="Grout"/>.</summary>
@@ -34,9 +35,6 @@ public static class Look
     /// <summary>The chamber's light at full glow (it reaches 0.9 m): added per vertex to the key and the ambient.</summary>
     public const float GlowLightEnergy = 4f;
 
-    /// <summary>Pixels per block of the line grid for a window <paramref name="height"/> pixels high: never less than 1.</summary>
-    public static int BlockSize(int height) => Math.Max(1, (int)Math.Round(height / (double)Lines, MidpointRounding.AwayFromZero));
-
     private static ImageTexture? _skinTexture, _tileTexture;
 
     /// <summary>The skin: 8 x 8 texels of <see cref="Skin"/> with a little noise.</summary>
@@ -56,7 +54,7 @@ public static class Look
         },
     };
 
-    /// <summary>Sets the look's constant shader globals, once. Main sets ps1_res, Chamber the glow.</summary>
+    /// <summary>Sets the look's constant shader globals, once. Main sets ps1_snap_res, Chamber the glow.</summary>
     public static void Apply()
     {
         Set("ps1_key_dir", KeyDirection);

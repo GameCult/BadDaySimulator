@@ -90,23 +90,22 @@ public partial class Main : Node3D
         _hud = new Hud(this) { Name = "Hud" };
         AddChild(_hud);
         AddChild(Post());
-        SetLines();
-        GetWindow().SizeChanged += SetLines;
+        SetSnapGrid();
+        GetWindow().SizeChanged += SetSnapGrid;
         Reset(Seed);
     }
 
-    /// <summary>The line grid: the window's size over its block size, the one value ps1_res ever holds.</summary>
-    public Vector2 Ps1Res { get; private set; }
+    /// <summary>The coarse virtual vertex-snap grid: aspect-matched <see cref="Look.SnapLines"/>, the one value ps1_snap_res ever holds.</summary>
+    public Vector2 SnapRes { get; private set; }
 
-    private void SetLines()
+    private void SetSnapGrid()
     {
         var size = GetWindow().Size;
-        float block = Look.BlockSize(size.Y);
-        Ps1Res = new Vector2(size.X / block, size.Y / block);
-        Look.Set("ps1_res", Ps1Res);
+        SnapRes = new Vector2(size.Y > 0 ? size.X * (Look.SnapLines / (float)size.Y) : Look.SnapLines, Look.SnapLines);
+        Look.Set("ps1_snap_res", SnapRes);
     }
 
-    /// <summary>The framebuffer pass: a full-screen rect under the HUD (its layer is above this one) that quantises what the 3D drew.</summary>
+    /// <summary>The framebuffer pass: a full-screen rect under the HUD (its layer is above this one) that applies per-native-pixel 15-bit colour and 4x4 ordered dither.</summary>
     private static CanvasLayer Post()
     {
         var layer = new CanvasLayer { Name = "Post", Layer = -1 };
@@ -123,7 +122,7 @@ public partial class Main : Node3D
 
     public override void _ExitTree()
     {
-        if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetLines;
+        if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetSnapGrid;
         Engine.PhysicsTicksPerSecond = StepsPerSecond(1.0);
         Input.SetCustomMouseCursor(null);
         _run?.Dispose();

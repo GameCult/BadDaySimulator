@@ -1,4 +1,4 @@
-// The PS1 look, a port of eureka-site prototype/ps1.js (MIT): every vertex snapped to the low-res grid, affine texture coordinates,
+// The PS1 look, a port of eureka-site prototype/ps1.js (MIT): every vertex snapped to the coarse virtual snap grid (not a low-res framebuffer), affine texture coordinates,
 // unfiltered texels, per-vertex (Gouraud) light and fog. The arithmetic is the console's, in raw sRGB values with no colour management:
 // the compatibility renderer writes ALBEDO to the screen as it is, so nothing converts. The framebuffer's colour depth and dither are ps1_post.gdshader. Look owns every number.
 // Look.Ps1 makes the translucent variant by defining TRANSLUCENT ahead of this source: blended, no depth write, both faces.
@@ -9,7 +9,7 @@ render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 render_mode unshaded, cull_back;
 #endif
 
-global uniform vec2 ps1_res;
+global uniform vec2 ps1_snap_res;
 global uniform vec3 ps1_key_dir;
 global uniform vec3 ps1_key_color;
 global uniform vec3 ps1_ambient;
@@ -34,7 +34,7 @@ void vertex() {
 	vec4 mv = MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
 	vec4 clip = PROJECTION_MATRIX * mv;
 	if (clip.w > 0.05) {
-		vec2 h = ps1_res * 0.5;
+		vec2 h = ps1_snap_res * 0.5;
 		clip.xy = floor(clip.xy / clip.w * h + 0.5) / h * clip.w; // the GTE had no sub-pixel precision
 	}
 	POSITION = clip;
