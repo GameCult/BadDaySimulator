@@ -53,7 +53,8 @@ public readonly record struct SandboxFellaState(
     BodyPoint Pelvis,
     BodyPoint Head,
     BodyPoint HandL,
-    BodyPoint HandR);
+    BodyPoint HandR,
+    int Wounds = 0);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -84,6 +85,7 @@ public sealed class SandboxSession : IDisposable
         public required Actor Actor;
         public bool LiveRestrained;
         public double Owed;
+        public int WoundCount;
         public ulong TraitSeed;
     }
 
@@ -938,6 +940,7 @@ public sealed class SandboxSession : IDisposable
         fella.Physiology = phys;
         fella.Actor = actor;
         fella.Owed = 0.0;
+        fella.WoundCount = 0;
         _blood.ClearWounds(fella.Ragdoll);
 
         if (Mode == SandboxMode.Edit)
@@ -1104,6 +1107,7 @@ public sealed class SandboxSession : IDisposable
             return false;
 
         _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
+        fella.WoundCount++;
         return true;
     }
 
@@ -1144,7 +1148,8 @@ public sealed class SandboxSession : IDisposable
             Pelvis: new BodyPoint(v.PositionX[pelvisLane], v.PositionY[pelvisLane], v.PositionZ[pelvisLane]),
             Head: new BodyPoint(_senseX[_headSense], _senseY[_headSense], _senseZ[_headSense]),
             HandL: new BodyPoint(_senseX[_handLSense], _senseY[_handLSense], _senseZ[_handLSense]),
-            HandR: new BodyPoint(_senseX[_handRSense], _senseY[_handRSense], _senseZ[_handRSense]));
+            HandR: new BodyPoint(_senseX[_handRSense], _senseY[_handRSense], _senseZ[_handRSense]),
+            Wounds: fella.WoundCount);
     }
 
     public int DrainEvents(Span<SandboxEvent> buffer)
