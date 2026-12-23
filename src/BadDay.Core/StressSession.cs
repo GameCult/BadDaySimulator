@@ -110,15 +110,8 @@ public sealed class StressSession
     /// headless session, a body that is dead (death is permanent, bds-death), a part the body
     /// lacks, or when the physiology has no room for every layer (its answer, not counted here).
     /// </summary>
-    public bool Wound(int part, (float X, float Y, float Z) point, WoundTool tool)
-    {
-        if (_physiology is null || _physiologyPlan is null || _stackOf is null || (uint)part >= (uint)_stackOf.Length) return false;
-        if (_physiology.Dead) return false;
-        var stack = _physiologyPlan.Parts[_stackOf[part]];
-        Span<int> layers = stackalloc int[stack.Tissues.Count];
-        int n = stack.Reach(point, tool.Depth, layers);
-        return n > 0 && _physiology.Afflict(_cut, part, layers[..n], tool.Severity);
-    }
+    public bool Wound(int part, (float X, float Y, float Z) point, WoundTool tool) =>
+        WoundTool.ApplyCut(_physiology, _physiologyPlan, _stackOf, _cut, part, point, tool);
 
     /// <summary>
     /// One step: each stressor draws its jitter (always, so the stream never depends on state) and writes its

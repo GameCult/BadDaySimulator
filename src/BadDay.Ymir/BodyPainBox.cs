@@ -38,6 +38,25 @@ public static class BodyPainBox
     /// <summary>The hand is out when it has stayed outside the box this long after the break.</summary>
     public const double OutHoldSeconds = 0.2;
 
+    /// <summary>
+    /// Fitted hold and withdraw poses for the Chamber Brain: hold puts the strength-1 right palm on <see cref="HoldPoint"/>;
+    /// withdraw pulls the arm back and folded.
+    /// </summary>
+    internal static (Quat[] Hold, Quat[] Withdraw) ChamberPoses(BodyPlan plan)
+    {
+        int joints = plan.Joints.Count;
+        int shoulderR = plan.JointIndex("Shoulder", Side.Right), elbowR = plan.JointIndex("Elbow", Side.Right);
+        var hold = new Quat[joints];
+        var withdraw = new Quat[joints];
+        Array.Fill(hold, Quat.Identity);
+        Array.Fill(withdraw, Quat.Identity);
+        hold[shoulderR] = Quat.FromAxisAngle(1f, 0f, 0f, -0.68f);
+        hold[elbowR] = Quat.FromAxisAngle(0f, 0f, 1f, -0.25f);
+        withdraw[shoulderR] = Quat.FromAxisAngle(1f, 0f, 0f, 0.3f);
+        withdraw[elbowR] = Quat.FromAxisAngle(0f, 0f, 1f, -2.0f);
+        return (hold, withdraw);
+    }
+
     /// <summary>Steps a <see cref="BodyPainBoxSession"/> to its end and records the hand after every tick (a box disabled at tick 0 leaves the rest pose as the one sample).</summary>
     public static BodyPainBoxResult Run(PainBoxParameters p, ulong seed)
     {
@@ -102,19 +121,10 @@ public sealed class BodyPainBoxSession : IBodyRun
         try
         {
             var plan = _body.Plan;
-            int senses = plan.SensePoints.Count, joints = plan.Joints.Count;
+            int senses = plan.SensePoints.Count;
             _handR = plan.SenseIndex("Hand", Side.Right);
-            int shoulderR = plan.JointIndex("Shoulder", Side.Right), elbowR = plan.JointIndex("Elbow", Side.Right);
 
-            // Hold: the shoulder and elbow angles fit on this body so the settled strength-1 palm sits on HoldPoint: grid 0.04 then 0.01 over both (the refine reaches 0.08 either side, the fit is a ridge), seed 1, mean palm 3-4 s, box intensity 0, FlinchGain 0, StrainShake 0 give -0.68 and -0.25 at 0.15 cm (the 0.04 grid alone: -0.64, -0.32 at 0.43 cm). Under the gravity feedforward the controller no longer sags the arm onto the box, so the pose is the intent. Withdraw: the arm pulled back and folded.
-            var hold = new Quat[joints];
-            var withdraw = new Quat[joints];
-            Array.Fill(hold, Quat.Identity);
-            Array.Fill(withdraw, Quat.Identity);
-            hold[shoulderR] = Quat.FromAxisAngle(1f, 0f, 0f, -0.68f);
-            hold[elbowR] = Quat.FromAxisAngle(0f, 0f, 1f, -0.25f);
-            withdraw[shoulderR] = Quat.FromAxisAngle(1f, 0f, 0f, 0.3f);
-            withdraw[elbowR] = Quat.FromAxisAngle(0f, 0f, 1f, -2.0f);
+            var (hold, withdraw) = BodyPainBox.ChamberPoses(plan);
 
             var hp = BodyPainBox.HoldPoint;
             var volume = new BoxStimulus(hp.X, hp.Y, hp.Z, BoxHalf, BoxHalf, BoxHalf);

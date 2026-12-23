@@ -1,9 +1,21 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Lodur;
 using Lodur.Body.Ymir;
 using Ymir.Box3D;
 
 namespace BadDay.Ymir;
+
+/// <summary>Read-only blood state snapshot for sandbox rendering and HUD inspection.</summary>
+public readonly record struct BloodView(
+    int LiveDrops,
+    int LiveCap,
+    int WetCount,
+    double TotalEmitted,
+    double TotalBacklog,
+    double TotalExpelled,
+    double TotalExpelBacklog);
 
 /// <summary>
 /// Content for the blood of a seated body: every number is a balance knob (ruling economy-numbers-are-sim-tuned-knobs).
@@ -67,23 +79,39 @@ public sealed record BloodParameters
 /// </summary>
 public sealed class Blood
 {
+    private sealed class RagdollEntry
+    {
+        public readonly Ragdoll Ragdoll;
+        public readonly int[] PointsOnPart;
+        public readonly int[] ExpelPoint; // per airway opening: index of cough point, drain point at +1
+
+        public RagdollEntry(Ragdoll ragdoll, int[] pointsOnPart, int[] expelPoint)
+        {
+            Ragdoll = ragdoll;
+            PointsOnPart = pointsOnPart;
+            ExpelPoint = expelPoint;
+        }
+    }
+
     private struct WoundPoint
     {
+        public Ragdoll Owner;
         public int Part;
         public float Px, Py, Pz, Nx, Ny, Nz; // the part's frame
         public double Volume;                 // m^3 gathered and not yet shed: visible (the gain applied) at a wound, world volume at an expulsion point
         public float Speed;                   // m/s along the normal over the part's own velocity
         public bool Expel;                    // an airway expulsion point: gathers only through Expel, never a part's bleed or the gain
+        public int Opening;                   // airway opening index when Expel is true
+        public sbyte ExpelKind;               // -1 wound, 0 cough, 1 drain
     }
 
     private const int SpiralSpots = 40;
     private readonly Box3DSoaWorld _world;
-    private readonly Ragdoll _ragdoll;
+    private readonly List<RagdollEntry> _ragdolls = new();
     private readonly BloodParameters _p;
     private readonly double _dropVolume;
     private readonly float _mass;
     private readonly uint _phase;
-    private readonly int[] _pointsOnPart;
     private WoundPoint[] _points = new WoundPoint[8];
     private int _pointCount, _cursor;
     // The live drops, oldest first.
@@ -95,17 +123,20 @@ public sealed class Blood
     private readonly Box3DSoaParticleHandle[] _created;
     private readonly Box3DSoaParticleHandle[] _settling;
     private readonly Box3DSoaParticleHandle[] _doomed;
-    private readonly int[] _expelPoint; // per airway opening: the index of its cough point, the drain point next to it
 
     internal Blood(Box3DSoaWorld world, Ragdoll ragdoll, BloodParameters parameters)
+        : this(world, parameters)
+    {
+        AddRagdoll(ragdoll);
+    }
+
+    internal Blood(Box3DSoaWorld world, BloodParameters parameters)
     {
         _world = world;
-        _ragdoll = ragdoll;
         _p = parameters;
         _dropVolume = parameters.DropVolume;
         _mass = (float)(parameters.Density * _dropVolume);
         _phase = Box3DSoaPhase.Of(1, fluid: true);
-        _pointsOnPart = new int[ragdoll.Plan.Parts.Count];
         _live = new Box3DSoaParticleHandle[parameters.LiveCap];
         _calm = new int[parameters.LiveCap];
         _supported = new bool[parameters.LiveCap];
@@ -114,22 +145,131 @@ public sealed class Blood
         _created = new Box3DSoaParticleHandle[parameters.MaxDropsPerTick];
         _settling = new Box3DSoaParticleHandle[parameters.LiveCap];
         _doomed = new Box3DSoaParticleHandle[parameters.LiveCap];
+    }
+
+    internal void AddRagdoll(Ragdoll ragdoll)
+    {
+        if (ragdoll is null) throw new ArgumentNullException(nameof(ragdoll));
+        if (FindEntry(ragdoll) is not null) return;
+
+        var pointsOnPart = new int[ragdoll.Plan.Parts.Count];
         var openings = ragdoll.Plan.AirwayOpenings;
-        _expelPoint = new int[openings.Count];
+        var expelPoint = new int[openings.Count];
         for (int k = 0; k < openings.Count; k++)
         {
             var (ox, oy, oz) = openings[k].Offset;
             float length = MathF.Sqrt(ox * ox + oy * oy + oz * oz);
             if (!(length > 0f)) throw new ArgumentException($"Airway opening {openings[k].Label} sits at its part's origin: it has no outward normal.");
-            float outward = 1f + (openings[k].Radius + parameters.DropRadius) / length;
-            _expelPoint[k] = _pointCount;
+            float outward = 1f + (openings[k].Radius + _p.DropRadius) / length;
+            expelPoint[k] = _pointCount;
             for (int kind = 0; kind < 2; kind++)
             {
                 AddPoint(new WoundPoint
                 {
-                    Part = openings[k].Part, Px = ox * outward, Py = oy * outward, Pz = oz * outward, Nx = ox / length, Ny = oy / length, Nz = oz / length,
-                    Speed = kind == 0 ? parameters.CoughSpeed : parameters.DrainSpeed, Expel = true,
+                    Owner = ragdoll,
+                    Part = openings[k].Part,
+                    Px = ox * outward,
+                    Py = oy * outward,
+                    Pz = oz * outward,
+                    Nx = ox / length,
+                    Ny = oy / length,
+                    Nz = oz / length,
+                    Speed = kind == 0 ? _p.CoughSpeed : _p.DrainSpeed,
+                    Expel = true,
+                    Opening = k,
+                    ExpelKind = (sbyte)kind,
                 });
+            }
+        }
+
+        _ragdolls.Add(new RagdollEntry(ragdoll, pointsOnPart, expelPoint));
+    }
+
+    internal void RemoveRagdoll(Ragdoll ragdoll)
+    {
+        int entryIndex = -1;
+        for (int i = 0; i < _ragdolls.Count; i++)
+        {
+            if (ReferenceEquals(_ragdolls[i].Ragdoll, ragdoll)) { entryIndex = i; break; }
+        }
+        if (entryIndex < 0) return;
+
+        _ragdolls.RemoveAt(entryIndex);
+        int kept = 0;
+        for (int i = 0; i < _pointCount; i++)
+        {
+            if (ReferenceEquals(_points[i].Owner, ragdoll)) continue;
+            _points[kept++] = _points[i];
+        }
+        Array.Clear(_points, kept, _pointCount - kept);
+        _pointCount = kept;
+        _cursor = _pointCount > 0 ? _cursor % _pointCount : 0;
+        RefreshExpelPoints();
+    }
+
+    internal void ClearWounds(Ragdoll ragdoll)
+    {
+        var entry = FindEntry(ragdoll);
+        if (entry is null) return;
+
+        Array.Clear(entry.PointsOnPart);
+        int kept = 0;
+        for (int i = 0; i < _pointCount; i++)
+        {
+            if (ReferenceEquals(_points[i].Owner, ragdoll) && !_points[i].Expel) continue;
+            _points[kept++] = _points[i];
+        }
+        Array.Clear(_points, kept, _pointCount - kept);
+        _pointCount = kept;
+        _cursor = _pointCount > 0 ? _cursor % _pointCount : 0;
+        RefreshExpelPoints();
+    }
+
+    internal void Reset()
+    {
+        if (_liveCount > 0)
+        {
+            _world.DestroyParticles(_live.AsSpan(0, _liveCount));
+            _liveCount = 0;
+        }
+        var v = _world.View;
+        var wetLive = v.WetLive;
+        var wetGen = v.WetGeneration;
+        var wets = new List<Box3DSoaConstraintHandle>();
+        for (int i = 0; i < wetLive.Length; i++)
+        {
+            if (wetLive[i] != 0)
+                wets.Add(new Box3DSoaConstraintHandle(Box3DSoaConstraintType.Wet, i, wetGen[i]));
+        }
+        if (wets.Count > 0)
+            _world.Remove(CollectionsMarshal.AsSpan(wets));
+
+        Array.Clear(_points, 0, _pointCount);
+        _pointCount = 0;
+        _cursor = 0;
+        _ragdolls.Clear();
+        Emitted = 0.0;
+        Expelled = 0.0;
+    }
+
+    private RagdollEntry? FindEntry(Ragdoll ragdoll)
+    {
+        for (int i = 0; i < _ragdolls.Count; i++)
+        {
+            if (ReferenceEquals(_ragdolls[i].Ragdoll, ragdoll)) return _ragdolls[i];
+        }
+        return null;
+    }
+
+    private void RefreshExpelPoints()
+    {
+        for (int i = 0; i < _pointCount; i++)
+        {
+            ref readonly var w = ref _points[i];
+            if (w.Expel && w.ExpelKind == 0)
+            {
+                var entry = FindEntry(w.Owner);
+                if (entry is not null) entry.ExpelPoint[w.Opening] = i;
             }
         }
     }
@@ -155,33 +295,68 @@ public sealed class Blood
     /// <summary>Drops in the air or resting, not yet settled.</summary>
     public int Live => _liveCount;
 
-    /// <summary>Opens a wound point on <paramref name="part"/>, in the part's frame; from now on it gathers its share of the part's bleed.</summary>
-    internal void Open(int part, float px, float py, float pz, float nx, float ny, float nz)
+    public BloodView Snapshot()
     {
-        if ((uint)part >= (uint)_pointsOnPart.Length) throw new ArgumentOutOfRangeException(nameof(part));
-        AddPoint(new WoundPoint { Part = part, Px = px, Py = py, Pz = pz, Nx = nx, Ny = ny, Nz = nz, Speed = _p.ExitSpeed });
-        _pointsOnPart[part]++;
+        var wetLive = _world.View.WetLive;
+        int wetCount = 0;
+        for (int i = 0; i < wetLive.Length; i++)
+        {
+            if (wetLive[i] != 0) wetCount++;
+        }
+        return new BloodView(_liveCount, _p.LiveCap, wetCount, Emitted, Backlog, Expelled, ExpelBacklog);
     }
 
-    /// <summary>Gathers a tick's cough and drain (world m^3, the gain not applied) at <paramref name="opening"/>'s expulsion points; they shed at the next <see cref="BeforeStep"/>.</summary>
-    internal void Expel(int opening, double cough, double drain)
+    /// <summary>Opens a wound point on <paramref name="part"/> of the first registered ragdoll, in the part's frame.</summary>
+    internal void Open(int part, float px, float py, float pz, float nx, float ny, float nz) =>
+        Open(_ragdolls[0].Ragdoll, part, px, py, pz, nx, ny, nz);
+
+    /// <summary>Opens a wound point on <paramref name="part"/> of <paramref name="ragdoll"/>, in the part's frame; from now on it gathers its share of the part's bleed.</summary>
+    internal void Open(Ragdoll ragdoll, int part, float px, float py, float pz, float nx, float ny, float nz)
     {
-        if ((uint)opening >= (uint)_expelPoint.Length) throw new ArgumentOutOfRangeException(nameof(opening));
-        if (!(cough >= 0.0 && drain >= 0.0) || double.IsInfinity(cough + drain)) throw new ArgumentOutOfRangeException(nameof(cough), "A cough and a drain are finite volumes of 0 or more.");
-        _points[_expelPoint[opening]].Volume += cough;
-        _points[_expelPoint[opening] + 1].Volume += drain;
+        var entry = FindEntry(ragdoll) ?? throw new ArgumentException("Ragdoll is not registered with this Blood instance.", nameof(ragdoll));
+        if ((uint)part >= (uint)entry.PointsOnPart.Length) throw new ArgumentOutOfRangeException(nameof(part));
+        AddPoint(new WoundPoint
+        {
+            Owner = ragdoll,
+            Part = part,
+            Px = px,
+            Py = py,
+            Pz = pz,
+            Nx = nx,
+            Ny = ny,
+            Nz = nz,
+            Speed = _p.ExitSpeed,
+            ExpelKind = -1,
+        });
+        entry.PointsOnPart[part]++;
     }
+
+    /// <summary>Gathers a tick's cough and drain (world m^3, the gain not applied) at <paramref name="opening"/>'s expulsion points on the first registered ragdoll.</summary>
+    internal void Expel(int opening, double cough, double drain) =>
+        Expel(_ragdolls[0].Ragdoll, opening, cough, drain);
+
+    /// <summary>Gathers a tick's cough and drain (world m^3, the gain not applied) at <paramref name="opening"/>'s expulsion points on <paramref name="ragdoll"/>; they shed at the next <see cref="BeforeStep"/>.</summary>
+    internal void Expel(Ragdoll ragdoll, int opening, double cough, double drain)
+    {
+        var entry = FindEntry(ragdoll) ?? throw new ArgumentException("Ragdoll is not registered with this Blood instance.", nameof(ragdoll));
+        if ((uint)opening >= (uint)entry.ExpelPoint.Length) throw new ArgumentOutOfRangeException(nameof(opening));
+        if (!(cough >= 0.0 && drain >= 0.0) || double.IsInfinity(cough + drain)) throw new ArgumentOutOfRangeException(nameof(cough), "A cough and a drain are finite volumes of 0 or more.");
+        _points[entry.ExpelPoint[opening]].Volume += cough;
+        _points[entry.ExpelPoint[opening] + 1].Volume += drain;
+    }
+
+    internal double TakeLive(double owed) => _ragdolls.Count > 0 ? TakeLive(_ragdolls[0].Ragdoll, owed) : 0.0;
 
     /// <summary>
-    /// Destroys, oldest first, whole live drops whose centre lies inside an airway opening's sphere (the opening's Offset in its part's pose, its Radius: the sensor's own test) while
+    /// Destroys, oldest first, whole live drops whose centre lies inside an airway opening's sphere of <paramref name="ragdoll"/> while
     /// <paramref name="owed"/> is at least half a drop, so the volume the airway owes the world stays within half a drop of 0; returns the volume destroyed (m^3). Nothing is destroyed for an owed below half a drop.
     /// </summary>
-    internal double TakeLive(double owed)
+    internal double TakeLive(Ragdoll ragdoll, double owed)
     {
         double half = 0.5 * _dropVolume;
         if (owed < half || _liveCount == 0) return 0.0;
         var v = _world.View;
-        var openings = _ragdoll.Plan.AirwayOpenings;
+        var openings = ragdoll.Plan.AirwayOpenings;
         int doomed = 0, kept = 0;
         for (int i = 0; i < _liveCount; i++)
         {
@@ -192,7 +367,7 @@ public sealed class Blood
                 for (int k = 0; k < openings.Count && !take; k++)
                 {
                     var o = openings[k];
-                    int body = _ragdoll.BodyLane(o.Part);
+                    int body = ragdoll.BodyLane(o.Part);
                     new Quat(v.RotationX[body], v.RotationY[body], v.RotationZ[body], v.RotationW[body]).Rotate(o.Offset.X, o.Offset.Y, o.Offset.Z, out var cx, out var cy, out var cz);
                     float dx = v.ParticleX[lane] - (v.PositionX[body] + cx), dy = v.ParticleY[lane] - (v.PositionY[body] + cy), dz = v.ParticleZ[lane] - (v.PositionZ[body] + cz);
                     take = dx * dx + dy * dy + dz * dz <= o.Radius * o.Radius;
@@ -214,15 +389,25 @@ public sealed class Blood
         return doomed * _dropVolume;
     }
 
-    /// <summary>Gathers this tick's volume from <paramref name="bleedPerPart"/> (real m^3/s per part, empty for none) and sheds what whole drops it makes, before the step.</summary>
-    internal void BeforeStep(ReadOnlySpan<double> bleedPerPart, double dt)
+    internal void Accumulate(Ragdoll ragdoll, ReadOnlySpan<double> bleedPerPart, double dt)
     {
-        if (_pointCount == 0) return;
+        if (bleedPerPart.IsEmpty) return;
+        var entry = FindEntry(ragdoll);
+        if (entry is null) return;
         for (int i = 0; i < _pointCount; i++)
         {
             ref var w = ref _points[i];
-            if (!w.Expel && (uint)w.Part < (uint)bleedPerPart.Length) w.Volume += _p.Gain * bleedPerPart[w.Part] / _pointsOnPart[w.Part] * dt;
+            if (ReferenceEquals(w.Owner, ragdoll) && !w.Expel && (uint)w.Part < (uint)bleedPerPart.Length && entry.PointsOnPart[w.Part] > 0)
+                w.Volume += _p.Gain * bleedPerPart[w.Part] / entry.PointsOnPart[w.Part] * dt;
         }
+    }
+
+    /// <summary>Gathers this tick's volume from <paramref name="bleedPerPart"/> (real m^3/s per part, empty for none) and sheds what whole drops it makes, before the step.</summary>
+    internal void BeforeStep(ReadOnlySpan<double> bleedPerPart, double dt)
+    {
+        if (!bleedPerPart.IsEmpty && _ragdolls.Count > 0)
+            Accumulate(_ragdolls[0].Ragdoll, bleedPerPart, dt);
+        if (_pointCount == 0) return;
 
         // A lane Settle freed is reusable only after the next Step, so the room is what the world says, not the cap alone.
         int budget = Math.Min(_p.MaxDropsPerTick, Math.Min(_world.FreeParticleSlots, _p.LiveCap - _liveCount));
@@ -237,7 +422,7 @@ public sealed class Blood
                 ref var w = ref _points[(_cursor + k) % _pointCount];
                 if (w.Volume < _dropVolume) continue;
 
-                int lane = _ragdoll.BodyLane(w.Part);
+                int lane = w.Owner.BodyLane(w.Part);
                 var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
                 q.Rotate(w.Px, w.Py, w.Pz, out var px, out var py, out var pz);
                 q.Rotate(w.Nx, w.Ny, w.Nz, out var nx, out var ny, out var nz);

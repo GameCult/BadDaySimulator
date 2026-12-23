@@ -1,4 +1,5 @@
 using System;
+using Lodur;
 
 namespace BadDay.Core;
 
@@ -28,4 +29,21 @@ public sealed record WoundTool
     /// face and sides of the head, the larynx at the front of the throat, and bone as well as muscle in the hands and feet.
     /// </summary>
     public static WoundTool Knife { get; } = new(0.02, 20.0);
+
+    /// <summary>
+    /// Applies one Cut affliction of <paramref name="tool"/>'s severity to every tissue layer reached by <paramref name="tool"/>.Depth
+    /// at <paramref name="point"/> (in <paramref name="part"/>'s local frame) via <see cref="Physiology.Afflict"/>.
+    /// Returns false when refused (null physiology/plan, dead body, invalid part, zero layers reached, or physiology full).
+    /// </summary>
+    public static bool ApplyCut(Physiology? physiology, PhysiologyPlan? physiologyPlan, int[]? stackOf,
+        int cutIndex, int part, (float X, float Y, float Z) point, WoundTool tool)
+    {
+        if (physiology is null || physiologyPlan is null || stackOf is null || (uint)part >= (uint)stackOf.Length)
+            return false;
+        if (physiology.Dead) return false;
+        var stack = physiologyPlan.Parts[stackOf[part]];
+        Span<int> layers = stackalloc int[stack.Tissues.Count];
+        int n = stack.Reach(point, tool.Depth, layers);
+        return n > 0 && physiology.Afflict(cutIndex, part, layers[..n], tool.Severity);
+    }
 }

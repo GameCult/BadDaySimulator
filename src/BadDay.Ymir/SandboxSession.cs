@@ -1,0 +1,1758 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using BadDay.Core;
+using Lodur;
+using Lodur.Body.Ymir;
+using Ymir.Box3D;
+
+namespace BadDay.Ymir;
+
+public enum SandboxMode
+{
+    Edit = 0,
+    Play = 1,
+    Pause = 2,
+}
+
+public readonly record struct SandboxEvent(long Tick, string EntityId, TickEvents Events, string? BrokenJointId = null);
+
+public readonly record struct SandboxPickHit(
+    string EntityId,
+    int PartIndex,
+    int Lane,
+    ulong StableId,
+    BodyPoint Point,
+    BodyPoint Normal,
+    bool IsGround);
+
+public readonly record struct SandboxFellaState(
+    string Id,
+    FellaBrainKind Brain,
+    bool Restrained,
+    bool Frozen,
+    double Pain,
+    double Strain,
+    double Arousal,
+    double Will,
+    double Resolve,
+    double AirHunger,
+    bool WillBroken,
+    int Breaks,
+    double Consciousness,
+    double BloodLoss,
+    bool Dead,
+    DeathCause DeathCause,
+    double AirwayLiquid,
+    double Occlusion,
+    bool LiquidAtAirway,
+    double AirwayBleed,
+    double AirwayOwed,
+    int GoalIndex,
+    string GoalId,
+    BodyPoint Pelvis,
+    BodyPoint Head,
+    BodyPoint HandL,
+    BodyPoint HandR);
+
+/// <summary>
+/// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
+/// a retained authored <see cref="SandboxSceneDef"/> (<c>_setup</c>), and an optional caller-owned <see cref="SandboxSceneStore"/>.
+/// </summary>
+public sealed class SandboxSession : IDisposable
+{
+    public const int DefaultMaxBodies = 512;
+    public const int DefaultMaxJoints = 512;
+    public const int DefaultMaxSensors = 64;
+    public const double TickSeconds = BodyPainBox.TickSeconds;
+
+    private const ulong GroundStableId = 1;
+    private const ulong CursorAnchorStableId = 2;
+    private const ulong FirstEntityStableId = 100;
+
+    private sealed class FellaState
+    {
+        public required SandboxEntityDef Def;
+        public required Ragdoll Ragdoll;
+        public required Box3DSoaBodyHandle[] PartBodies;
+        public required ulong FirstStableId;
+        public Box3DSoaBodyHandle? StoolBody;
+        public Box3DSoaJointHandle? StoolJoint;
+        public Box3DSoaBodyHandle? FreezeAnchor;
+        public Box3DSoaJointHandle? FreezeJoint;
+        public required Physiology Physiology;
+        public required Actor Actor;
+        public bool LiveRestrained;
+        public double Owed;
+        public ulong TraitSeed;
+    }
+
+    private sealed class PropState
+    {
+        public required SandboxEntityDef Def;
+        public required Box3DSoaBodyHandle Body;
+        public required ulong StableId;
+        public Box3DSoaBodyHandle? FreezeAnchor;
+        public Box3DSoaJointHandle? FreezeJoint;
+    }
+
+    private sealed class PainBoxState
+    {
+        public required SandboxEntityDef Def;
+        public required SplitMix64 Rng;
+    }
+
+    private sealed class EmitterState
+    {
+        public required SandboxEntityDef Def;
+        public required SplitMix64 Rng;
+    }
+
+    private sealed class UserJointState
+    {
+        public required SandboxJointDef Def;
+        public required Box3DSoaJointHandle Handle;
+    }
+
+    private readonly Box3DSoaWorld _world;
+    private readonly Blood _blood;
+    private readonly BloodParameters _bloodParameters;
+    private readonly SandboxSceneStore? _store;
+    private readonly Box3DSoaBodyHandle _groundHandle;
+    private readonly Box3DSoaBodyHandle _grabAnchor;
+    private readonly PhysiologyPlan _physiologyPlan;
+    private readonly int[] _stackOf;
+    private readonly int _cutIndex;
+    private readonly int _pelvisPart, _headSense, _handLSense, _handRSense;
+    private readonly float[] _senseX, _senseY, _senseZ;
+    private readonly float[] _strengths;
+    private readonly Quat[] _targets;
+    private readonly float[] _airLive, _airPooled, _airDrop;
+    private readonly double[] _bleeds;
+
+    private readonly List<string> _entityOrder = new();
+    private readonly Dictionary<string, FellaState> _fellas = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PropState> _props = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PainBoxState> _painBoxes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EmitterState> _emitters = new(StringComparer.Ordinal);
+    private readonly List<string> _jointOrder = new();
+    private readonly Dictionary<string, UserJointState> _joints = new(StringComparer.Ordinal);
+    private readonly Dictionary<ulong, (string EntityId, int PartIndex)> _stableToOwner = new();
+    private readonly Queue<SandboxEvent> _events = new();
+
+    private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
+    private Emitter[] _emitterScratch = Array.Empty<Emitter>();
+
+    private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
+    private ulong _nextStableId = FirstEntityStableId;
+    private int _idCounter;
+    private int _fellaSpawnOrdinal;
+    private long _tickIndex;
+    private bool _disposed;
+
+    private Box3DSoaJointHandle? _grabJoint;
+    private string? _grabEntityId;
+    private BodyPoint _grabTarget;
+    private BodyPoint _grabAnchorOffset;
+
+    public SandboxSession(
+        SandboxSceneStore? store = null,
+        BloodParameters? blood = null,
+        int maxBodies = DefaultMaxBodies,
+        int maxJoints = DefaultMaxJoints,
+        int maxSensors = DefaultMaxSensors)
+    {
+        if (maxBodies <= 0) throw new ArgumentOutOfRangeException(nameof(maxBodies));
+        if (maxJoints <= 0) throw new ArgumentOutOfRangeException(nameof(maxJoints));
+        if (maxSensors < 0) throw new ArgumentOutOfRangeException(nameof(maxSensors));
+
+        _store = store;
+        _bloodParameters = blood ?? new BloodParameters();
+        int factCapacity = checked(maxBodies * 8);
+
+        _world = new Box3DSoaWorld(
+            capacity: maxBodies,
+            jointCapacity: maxJoints,
+            factCapacity: factCapacity,
+            particles: new Box3DSoaParticleCapacities(
+                Particles: _bloodParameters.LiveCap,
+                Distances: 0,
+                Bends: 0,
+                Attachments: 0,
+                Tethers: 0,
+                Materials: _bloodParameters.Material + 1,
+                Fluid: _bloodParameters.LiveCap,
+                Wets: _bloodParameters.WetLanes,
+                Sensors: maxSensors));
+
+        try
+        {
+            _bloodParameters.ApplyTo(_world);
+            _groundHandle = _world.AddStaticBox(GroundStableId, (0f, -0.5f, 0f), (20f, 0.5f, 20f), friction: 0.8f);
+            _grabAnchor = _world.AddAnchor(CursorAnchorStableId, (0f, 0f, 0f));
+            _blood = new Blood(_world, _bloodParameters);
+
+            var plan = SeatedPuppet.Plan;
+            _physiologyPlan = PhysiologyPlans.Humanoid();
+            _stackOf = _physiologyPlan.Resolve(plan);
+            _cutIndex = _physiologyPlan.AfflictionIndex("Cut");
+            _pelvisPart = plan.PartIndex("Pelvis");
+            _headSense = plan.SenseIndex("Head");
+            _handLSense = plan.SenseIndex("Hand", Side.Left);
+            _handRSense = plan.SenseIndex("Hand", Side.Right);
+
+            _senseX = new float[plan.SensePoints.Count];
+            _senseY = new float[plan.SensePoints.Count];
+            _senseZ = new float[plan.SensePoints.Count];
+            _strengths = new float[plan.Joints.Count];
+            _targets = new Quat[plan.Joints.Count];
+            _airLive = new float[plan.AirwayOpenings.Count];
+            _airPooled = new float[plan.AirwayOpenings.Count];
+            _airDrop = new float[plan.AirwayOpenings.Count];
+            _bleeds = new double[plan.Parts.Count];
+        }
+        catch
+        {
+            _world.Dispose();
+            throw;
+        }
+    }
+
+    public SandboxMode Mode { get; private set; } = SandboxMode.Edit;
+
+    public long TickIndex { get { Live(); return _tickIndex; } }
+
+    public Box3DSoaView View { get { Live(); return _world.View; } }
+
+    public BloodView BloodView { get { Live(); return _blood.Snapshot(); } }
+
+    public BodyPlan FellaPlan => SeatedPuppet.Plan;
+
+    public IReadOnlyList<SandboxEntityDef> Entities
+    {
+        get
+        {
+            Live();
+            var list = new List<SandboxEntityDef>(_entityOrder.Count);
+            var v = _world.View;
+            foreach (string id in _entityOrder)
+            {
+                if (_fellas.TryGetValue(id, out var fella))
+                {
+                    var snap = fella.Def.Clone();
+                    int lane = fella.Ragdoll.BodyLane(_pelvisPart);
+                    snap.X = v.PositionX[lane];
+                    snap.Y = v.PositionY[lane];
+                    snap.Z = v.PositionZ[lane];
+                    snap.RotX = v.RotationX[lane];
+                    snap.RotY = v.RotationY[lane];
+                    snap.RotZ = v.RotationZ[lane];
+                    snap.RotW = v.RotationW[lane];
+                    snap.Restrained = fella.LiveRestrained;
+                    list.Add(snap);
+                }
+                else if (_props.TryGetValue(id, out var prop))
+                {
+                    var snap = prop.Def.Clone();
+                    int lane = prop.Body.Lane;
+                    snap.X = v.PositionX[lane];
+                    snap.Y = v.PositionY[lane];
+                    snap.Z = v.PositionZ[lane];
+                    snap.RotX = v.RotationX[lane];
+                    snap.RotY = v.RotationY[lane];
+                    snap.RotZ = v.RotationZ[lane];
+                    snap.RotW = v.RotationW[lane];
+                    list.Add(snap);
+                }
+                else if (_painBoxes.TryGetValue(id, out var pb))
+                {
+                    list.Add(pb.Def.Clone());
+                }
+                else if (_emitters.TryGetValue(id, out var em))
+                {
+                    list.Add(em.Def.Clone());
+                }
+            }
+            return list;
+        }
+    }
+
+    public IReadOnlyList<SandboxJointDef> Joints
+    {
+        get
+        {
+            Live();
+            var list = new List<SandboxJointDef>(_jointOrder.Count);
+            foreach (string id in _jointOrder)
+            {
+                if (_joints.TryGetValue(id, out var joint))
+                    list.Add(joint.Def.Clone());
+            }
+            return list;
+        }
+    }
+
+    public void Play()
+    {
+        Live();
+        Mode = SandboxMode.Play;
+    }
+
+    public void Pause()
+    {
+        Live();
+        Mode = SandboxMode.Pause;
+    }
+
+    public void Step()
+    {
+        Live();
+        if (Mode != SandboxMode.Play) return;
+        StepTick();
+    }
+
+    public void StepOnce()
+    {
+        Live();
+        if (Mode == SandboxMode.Edit) Mode = SandboxMode.Pause;
+        StepTick();
+    }
+
+    public void ResetToSetup()
+    {
+        Live();
+        ClearLiveWorld();
+        _tickIndex = 0;
+        _fellaSpawnOrdinal = 0;
+        _events.Clear();
+        Mode = SandboxMode.Edit;
+        BuildFromSetup();
+    }
+
+    public void LoadScene(SandboxSceneDef scene)
+    {
+        Live();
+        if (scene is null) throw new ArgumentNullException(nameof(scene));
+        scene.Validate();
+        _setup = scene.Clone();
+        ResetToSetup();
+    }
+
+    public SandboxSceneDef ExportScene()
+    {
+        Live();
+        return _setup.Clone();
+    }
+
+    public void SaveScene(string key, string? name = null)
+    {
+        Live();
+        var store = RequireStore();
+        var toSave = _setup.Clone();
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            toSave.Name = name;
+            _setup.Name = name;
+        }
+        store.Save(key, toSave);
+    }
+
+    public bool LoadSavedScene(string key)
+    {
+        Live();
+        var loaded = RequireStore().Load(key);
+        if (loaded is null) return false;
+        LoadScene(loaded);
+        return true;
+    }
+
+    public bool DeleteSavedScene(string key)
+    {
+        Live();
+        return RequireStore().Delete(key);
+    }
+
+    public IReadOnlyList<SandboxSceneEntry> ListSavedScenes()
+    {
+        Live();
+        return RequireStore().List();
+    }
+
+    public string SpawnFella(
+        (float X, float Y, float Z) position = default,
+        FellaBrainKind brain = FellaBrainKind.Office,
+        bool restrained = true,
+        double payment = 100.0,
+        double slowScale = 20.0,
+        string? name = null,
+        string? id = null)
+    {
+        Live();
+        string entityId = AllocEntityId(id, "fella");
+        var def = new SandboxEntityDef
+        {
+            Id = entityId,
+            Name = string.IsNullOrWhiteSpace(name) ? "Fella" : name,
+            Kind = SandboxEntityKind.Fella,
+            X = position.X,
+            Y = position.Y,
+            Z = position.Z,
+            Brain = brain,
+            Restrained = restrained,
+            Payment = payment,
+            SlowScale = slowScale,
+        };
+        var scene = new SandboxSceneDef { Entities = new List<SandboxEntityDef> { def } };
+        scene.Validate();
+
+        SpawnFellaInternal(def.Clone());
+        if (Mode == SandboxMode.Edit) _setup.Entities.Add(def);
+        return entityId;
+    }
+
+    public string SpawnProp(
+        SandboxPropShape shape,
+        (float X, float Y, float Z) position,
+        (float X, float Y, float Z) size,
+        float density = 500f,
+        float friction = 0.6f,
+        float restitution = 0f,
+        bool frozen = false,
+        (float X, float Y, float Z, float W) rotation = default,
+        string? name = null,
+        string? id = null)
+    {
+        Live();
+        if (rotation == default) rotation = (0f, 0f, 0f, 1f);
+        string entityId = AllocEntityId(id, "prop");
+        var def = new SandboxEntityDef
+        {
+            Id = entityId,
+            Name = string.IsNullOrWhiteSpace(name) ? shape.ToString() : name,
+            Kind = SandboxEntityKind.Prop,
+            Shape = shape,
+            X = position.X,
+            Y = position.Y,
+            Z = position.Z,
+            RotX = rotation.X,
+            RotY = rotation.Y,
+            RotZ = rotation.Z,
+            RotW = rotation.W,
+            Frozen = frozen,
+            SizeX = size.X,
+            SizeY = size.Y,
+            SizeZ = size.Z,
+            Density = density,
+            Friction = friction,
+            Restitution = restitution,
+        };
+        var scene = new SandboxSceneDef { Entities = new List<SandboxEntityDef> { def } };
+        scene.Validate();
+
+        SpawnPropInternal(def.Clone());
+        if (Mode == SandboxMode.Edit) _setup.Entities.Add(def);
+        return entityId;
+    }
+
+    public string SpawnPainBox(
+        (float X, float Y, float Z) position,
+        (float X, float Y, float Z) halfExtents,
+        double intensity = 0.8,
+        double rampSeconds = 2.0,
+        double jitter = 0.1,
+        string? name = null,
+        string? id = null)
+    {
+        Live();
+        string entityId = AllocEntityId(id, "pain-box");
+        var def = new SandboxEntityDef
+        {
+            Id = entityId,
+            Name = string.IsNullOrWhiteSpace(name) ? "Pain Box" : name,
+            Kind = SandboxEntityKind.PainBox,
+            X = position.X,
+            Y = position.Y,
+            Z = position.Z,
+            SizeX = halfExtents.X,
+            SizeY = halfExtents.Y,
+            SizeZ = halfExtents.Z,
+            Intensity = intensity,
+            RampSeconds = rampSeconds,
+            Jitter = jitter,
+        };
+        var scene = new SandboxSceneDef { Entities = new List<SandboxEntityDef> { def } };
+        scene.Validate();
+
+        SpawnPainBoxInternal(def.Clone());
+        if (Mode == SandboxMode.Edit) _setup.Entities.Add(def);
+        return entityId;
+    }
+
+    public string SpawnEmitter(
+        Channel channel,
+        (float X, float Y, float Z) position,
+        float radius = 10f,
+        double intensity = 0.3,
+        double onsetSeconds = 0.0,
+        double? periodSeconds = null,
+        double durationSeconds = 0.0,
+        double jitter = 0.1,
+        double rampSeconds = 0.0,
+        string? name = null,
+        string? id = null)
+    {
+        Live();
+        string entityId = AllocEntityId(id, "emitter");
+        var def = new SandboxEntityDef
+        {
+            Id = entityId,
+            Name = string.IsNullOrWhiteSpace(name) ? $"Emitter ({channel})" : name,
+            Kind = SandboxEntityKind.Emitter,
+            Channel = channel,
+            X = position.X,
+            Y = position.Y,
+            Z = position.Z,
+            Radius = radius,
+            Intensity = intensity,
+            OnsetSeconds = onsetSeconds,
+            PeriodSeconds = periodSeconds,
+            DurationSeconds = durationSeconds,
+            Jitter = jitter,
+            RampSeconds = rampSeconds,
+        };
+        var scene = new SandboxSceneDef { Entities = new List<SandboxEntityDef> { def } };
+        scene.Validate();
+
+        SpawnEmitterInternal(def.Clone());
+        if (Mode == SandboxMode.Edit) _setup.Entities.Add(def);
+        return entityId;
+    }
+
+    public string DuplicateEntity(string id, (float X, float Y, float Z) offset = default, string? newId = null)
+    {
+        Live();
+        var src = FindLiveDef(id) ?? throw new ArgumentException($"Unknown entity '{id}'.", nameof(id));
+        var copy = src.Clone();
+        string prefix = copy.Kind switch
+        {
+            SandboxEntityKind.Fella => "fella",
+            SandboxEntityKind.Prop => "prop",
+            SandboxEntityKind.PainBox => "pain-box",
+            SandboxEntityKind.Emitter => "emitter",
+            _ => "entity",
+        };
+        copy.Id = AllocEntityId(newId, prefix);
+        copy.Name = $"{src.Name} Copy";
+        copy.X += offset.X;
+        copy.Y += offset.Y;
+        copy.Z += offset.Z;
+
+        switch (copy.Kind)
+        {
+            case SandboxEntityKind.Fella:
+                SpawnFellaInternal(copy.Clone());
+                break;
+            case SandboxEntityKind.Prop:
+                SpawnPropInternal(copy.Clone());
+                break;
+            case SandboxEntityKind.PainBox:
+                SpawnPainBoxInternal(copy.Clone());
+                break;
+            case SandboxEntityKind.Emitter:
+                SpawnEmitterInternal(copy.Clone());
+                break;
+        }
+        if (Mode == SandboxMode.Edit) _setup.Entities.Add(copy);
+        return copy.Id;
+    }
+
+    public bool RemoveEntity(string id)
+    {
+        Live();
+        if (string.IsNullOrWhiteSpace(id)) return false;
+
+        if (_grabEntityId == id) EndGrab();
+
+        // Drop connected user joints first.
+        for (int i = _jointOrder.Count - 1; i >= 0; i--)
+        {
+            string jid = _jointOrder[i];
+            if (_joints.TryGetValue(jid, out var j) && (j.Def.EntityAId == id || j.Def.EntityBId == id))
+                RemoveUserJointInternal(jid, updateSetup: Mode == SandboxMode.Edit);
+        }
+
+        bool removed = false;
+        if (_fellas.TryGetValue(id, out var fella))
+        {
+            TeardownFella(fella);
+            _fellas.Remove(id);
+            removed = true;
+        }
+        else if (_props.TryGetValue(id, out var prop))
+        {
+            TeardownProp(prop);
+            _props.Remove(id);
+            removed = true;
+        }
+        else if (_painBoxes.Remove(id) || _emitters.Remove(id))
+        {
+            removed = true;
+        }
+
+        if (!removed) return false;
+        _entityOrder.Remove(id);
+        if (Mode == SandboxMode.Edit)
+            _setup.Entities.RemoveAll(e => e.Id == id);
+        return true;
+    }
+
+    public void RenameEntity(string id, string name)
+    {
+        Live();
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Entity name must be non-empty.", nameof(name));
+        var def = FindLiveDef(id) ?? throw new ArgumentException($"Unknown entity '{id}'.", nameof(id));
+        def.Name = name;
+        if (Mode == SandboxMode.Edit)
+        {
+            var setupDef = FindSetupEntity(id);
+            if (setupDef is not null) setupDef.Name = name;
+        }
+    }
+
+    public void SetEntityTransform(string id, (float X, float Y, float Z) position, (float X, float Y, float Z, float W)? rotation = null)
+    {
+        Live();
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            throw new ArgumentException("Position must be finite.", nameof(position));
+        if (rotation is { } r)
+        {
+            float len2 = r.X * r.X + r.Y * r.Y + r.Z * r.Z + r.W * r.W;
+            if (!float.IsFinite(len2) || len2 <= 0f) throw new ArgumentException("Rotation must be finite and non-zero.", nameof(rotation));
+        }
+
+        if (_props.TryGetValue(id, out var prop))
+        {
+            var q = rotation ?? (prop.Def.RotX, prop.Def.RotY, prop.Def.RotZ, prop.Def.RotW);
+            bool wasFrozen = prop.Def.Frozen;
+            if (wasFrozen) UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
+            _world.SetBodyMotion(prop.Body, position: position, rotation: q, linearVelocity: (0f, 0f, 0f), angularVelocity: (0f, 0f, 0f));
+            prop.Def.X = position.X; prop.Def.Y = position.Y; prop.Def.Z = position.Z;
+            prop.Def.RotX = q.X; prop.Def.RotY = q.Y; prop.Def.RotZ = q.Z; prop.Def.RotW = q.W;
+            if (wasFrozen) FreezeBody(prop.Body, ref prop.FreezeAnchor, ref prop.FreezeJoint);
+            if (Mode == SandboxMode.Edit)
+            {
+                var s = FindSetupEntity(id)!;
+                s.X = position.X; s.Y = position.Y; s.Z = position.Z;
+                s.RotX = q.X; s.RotY = q.Y; s.RotZ = q.Z; s.RotW = q.W;
+            }
+            return;
+        }
+
+        if (_painBoxes.TryGetValue(id, out var pb))
+        {
+            pb.Def.X = position.X; pb.Def.Y = position.Y; pb.Def.Z = position.Z;
+            if (rotation is { } rot) { pb.Def.RotX = rot.X; pb.Def.RotY = rot.Y; pb.Def.RotZ = rot.Z; pb.Def.RotW = rot.W; }
+            if (Mode == SandboxMode.Edit)
+            {
+                var s = FindSetupEntity(id)!;
+                s.X = pb.Def.X; s.Y = pb.Def.Y; s.Z = pb.Def.Z;
+                s.RotX = pb.Def.RotX; s.RotY = pb.Def.RotY; s.RotZ = pb.Def.RotZ; s.RotW = pb.Def.RotW;
+            }
+            return;
+        }
+
+        if (_emitters.TryGetValue(id, out var em))
+        {
+            em.Def.X = position.X; em.Def.Y = position.Y; em.Def.Z = position.Z;
+            if (rotation is { } rot) { em.Def.RotX = rot.X; em.Def.RotY = rot.Y; em.Def.RotZ = rot.Z; em.Def.RotW = rot.W; }
+            if (Mode == SandboxMode.Edit)
+            {
+                var s = FindSetupEntity(id)!;
+                s.X = em.Def.X; s.Y = em.Def.Y; s.Z = em.Def.Z;
+                s.RotX = em.Def.RotX; s.RotY = em.Def.RotY; s.RotZ = em.Def.RotZ; s.RotW = em.Def.RotW;
+            }
+            return;
+        }
+
+        if (_fellas.TryGetValue(id, out var fella))
+        {
+            if (Mode != SandboxMode.Edit)
+                throw new InvalidOperationException("Cannot reposition a Fella via SetEntityTransform outside Edit mode; use grab or ResetToSetup.");
+            var s = FindSetupEntity(id)!;
+            var q = rotation ?? (s.RotX, s.RotY, s.RotZ, s.RotW);
+            s.X = position.X; s.Y = position.Y; s.Z = position.Z;
+            s.RotX = q.X; s.RotY = q.Y; s.RotZ = q.Z; s.RotW = q.W;
+            fella.Def.X = position.X; fella.Def.Y = position.Y; fella.Def.Z = position.Z;
+            fella.Def.RotX = q.X; fella.Def.RotY = q.Y; fella.Def.RotZ = q.Z; fella.Def.RotW = q.W;
+            ResetToSetup();
+            return;
+        }
+
+        throw new ArgumentException($"Unknown entity '{id}'.", nameof(id));
+    }
+
+    public void SetEntityFrozen(string id, bool frozen)
+    {
+        Live();
+        if (_props.TryGetValue(id, out var prop))
+        {
+            if (prop.Def.Frozen != frozen)
+            {
+                if (frozen)
+                {
+                    _world.SetBodyMotion(prop.Body, linearVelocity: (0f, 0f, 0f), angularVelocity: (0f, 0f, 0f));
+                    FreezeBody(prop.Body, ref prop.FreezeAnchor, ref prop.FreezeJoint);
+                }
+                else
+                {
+                    UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
+                }
+                prop.Def.Frozen = frozen;
+            }
+            if (Mode == SandboxMode.Edit)
+            {
+                var s = FindSetupEntity(id);
+                if (s is not null) s.Frozen = frozen;
+            }
+            return;
+        }
+
+        if (_fellas.TryGetValue(id, out var fella))
+        {
+            if (fella.Def.Frozen != frozen)
+            {
+                var pelvis = fella.PartBodies[_pelvisPart];
+                if (frozen)
+                {
+                    _world.SetBodyMotion(pelvis, linearVelocity: (0f, 0f, 0f), angularVelocity: (0f, 0f, 0f));
+                    FreezeBody(pelvis, ref fella.FreezeAnchor, ref fella.FreezeJoint);
+                }
+                else
+                {
+                    UnfreezeBody(ref fella.FreezeAnchor, ref fella.FreezeJoint);
+                }
+                fella.Def.Frozen = frozen;
+            }
+            if (Mode == SandboxMode.Edit)
+            {
+                var s = FindSetupEntity(id);
+                if (s is not null) s.Frozen = frozen;
+            }
+            return;
+        }
+
+        throw new ArgumentException($"Entity '{id}' cannot be frozen (unknown or not a Fella/Prop).", nameof(id));
+    }
+
+    public void SetPropSize(string id, (float X, float Y, float Z) size)
+    {
+        Live();
+        if (!_props.TryGetValue(id, out var prop))
+            throw new ArgumentException($"Unknown prop '{id}'.", nameof(id));
+
+        if (!float.IsFinite(size.X) || size.X <= 0f) throw new ArgumentOutOfRangeException(nameof(size));
+        if (prop.Def.Shape != SandboxPropShape.Sphere && (!float.IsFinite(size.Y) || size.Y <= 0f))
+            throw new ArgumentOutOfRangeException(nameof(size));
+        if (prop.Def.Shape == SandboxPropShape.Box && (!float.IsFinite(size.Z) || size.Z <= 0f))
+            throw new ArgumentOutOfRangeException(nameof(size));
+
+        if (_grabEntityId == id) EndGrab();
+
+        var v = _world.View;
+        int lane = prop.Body.Lane;
+        var pos = (v.PositionX[lane], v.PositionY[lane], v.PositionZ[lane]);
+        var rot = (v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+        var vel = (v.VelocityX[lane], v.VelocityY[lane], v.VelocityZ[lane]);
+
+        // Detach live user joints referencing this prop, rebuild body, then reattach.
+        var connected = new List<SandboxJointDef>();
+        for (int i = _jointOrder.Count - 1; i >= 0; i--)
+        {
+            string jid = _jointOrder[i];
+            if (_joints.TryGetValue(jid, out var j) && (j.Def.EntityAId == id || j.Def.EntityBId == id))
+            {
+                connected.Add(j.Def.Clone());
+                RemoveUserJointInternal(jid, updateSetup: false);
+            }
+        }
+
+        bool frozen = prop.Def.Frozen;
+        if (frozen) UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
+        _stableToOwner.Remove(prop.StableId);
+        _world.RemoveBody(prop.Body);
+
+        prop.Def.SizeX = size.X;
+        prop.Def.SizeY = size.Y;
+        prop.Def.SizeZ = size.Z;
+        prop.Def.X = pos.Item1; prop.Def.Y = pos.Item2; prop.Def.Z = pos.Item3;
+        prop.Def.RotX = rot.Item1; prop.Def.RotY = rot.Item2; prop.Def.RotZ = rot.Item3; prop.Def.RotW = rot.Item4;
+
+        prop.StableId = _nextStableId++;
+        prop.Body = CreatePropBody(prop.Def, prop.StableId, pos, rot);
+        if (!frozen) _world.SetBodyMotion(prop.Body, linearVelocity: vel);
+        _stableToOwner[prop.StableId] = (id, -1);
+        if (frozen) FreezeBody(prop.Body, ref prop.FreezeAnchor, ref prop.FreezeJoint);
+
+        for (int i = connected.Count - 1; i >= 0; i--)
+            CreateUserJointInternal(connected[i], updateSetup: false);
+
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id)!;
+            s.SizeX = size.X; s.SizeY = size.Y; s.SizeZ = size.Z;
+        }
+    }
+
+    public void SetPainBoxIntensity(string id, double intensity)
+    {
+        Live();
+        if (!_painBoxes.TryGetValue(id, out var pb))
+            throw new ArgumentException($"Unknown PainBox '{id}'.", nameof(id));
+        if (!double.IsFinite(intensity) || intensity < 0.0 || intensity > PainBox.MaxLevel)
+            throw new ArgumentOutOfRangeException(nameof(intensity), intensity, $"Intensity must be in [0, {PainBox.MaxLevel}].");
+        pb.Def.Intensity = intensity;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) s.Intensity = intensity;
+        }
+    }
+
+    public void SetPainBoxExtents(string id, (float X, float Y, float Z) halfExtents)
+    {
+        Live();
+        if (!_painBoxes.TryGetValue(id, out var pb))
+            throw new ArgumentException($"Unknown PainBox '{id}'.", nameof(id));
+        if (!float.IsFinite(halfExtents.X) || halfExtents.X <= 0f ||
+            !float.IsFinite(halfExtents.Y) || halfExtents.Y <= 0f ||
+            !float.IsFinite(halfExtents.Z) || halfExtents.Z <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(halfExtents));
+        pb.Def.SizeX = halfExtents.X; pb.Def.SizeY = halfExtents.Y; pb.Def.SizeZ = halfExtents.Z;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) { s.SizeX = halfExtents.X; s.SizeY = halfExtents.Y; s.SizeZ = halfExtents.Z; }
+        }
+    }
+
+    public void SetPainBoxSchedule(string id, double rampSeconds, double jitter)
+    {
+        Live();
+        if (!_painBoxes.TryGetValue(id, out var pb))
+            throw new ArgumentException($"Unknown PainBox '{id}'.", nameof(id));
+        if (!double.IsFinite(rampSeconds) || rampSeconds < 0.0) throw new ArgumentOutOfRangeException(nameof(rampSeconds));
+        if (!double.IsFinite(jitter) || jitter < 0.0) throw new ArgumentOutOfRangeException(nameof(jitter));
+        pb.Def.RampSeconds = rampSeconds;
+        pb.Def.Jitter = jitter;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) { s.RampSeconds = rampSeconds; s.Jitter = jitter; }
+        }
+    }
+
+    public void SetEmitterIntensity(string id, double intensity)
+    {
+        Live();
+        if (!_emitters.TryGetValue(id, out var em))
+            throw new ArgumentException($"Unknown Emitter '{id}'.", nameof(id));
+        if (!double.IsFinite(intensity) || intensity < 0.0) throw new ArgumentOutOfRangeException(nameof(intensity));
+        em.Def.Intensity = intensity;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) s.Intensity = intensity;
+        }
+    }
+
+    public void SetEmitterChannel(string id, Channel channel)
+    {
+        Live();
+        if (!_emitters.TryGetValue(id, out var em))
+            throw new ArgumentException($"Unknown Emitter '{id}'.", nameof(id));
+        em.Def.Channel = channel;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) s.Channel = channel;
+        }
+    }
+
+    public void SetEmitterRadius(string id, float radius)
+    {
+        Live();
+        if (!_emitters.TryGetValue(id, out var em))
+            throw new ArgumentException($"Unknown Emitter '{id}'.", nameof(id));
+        if (!float.IsFinite(radius) || radius <= 0f) throw new ArgumentOutOfRangeException(nameof(radius));
+        em.Def.Radius = radius;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) s.Radius = radius;
+        }
+    }
+
+    public void SetEmitterSchedule(string id, double onsetSeconds, double? periodSeconds, double durationSeconds, double jitter, double rampSeconds = 0.0)
+    {
+        Live();
+        if (!_emitters.TryGetValue(id, out var em))
+            throw new ArgumentException($"Unknown Emitter '{id}'.", nameof(id));
+        if (!double.IsFinite(onsetSeconds) || onsetSeconds < 0.0) throw new ArgumentOutOfRangeException(nameof(onsetSeconds));
+        if (periodSeconds is { } p && (!double.IsFinite(p) || p <= 0.0)) throw new ArgumentOutOfRangeException(nameof(periodSeconds));
+        if (!double.IsFinite(durationSeconds) || durationSeconds < 0.0) throw new ArgumentOutOfRangeException(nameof(durationSeconds));
+        if (!double.IsFinite(jitter) || jitter < 0.0) throw new ArgumentOutOfRangeException(nameof(jitter));
+        if (!double.IsFinite(rampSeconds) || rampSeconds < 0.0) throw new ArgumentOutOfRangeException(nameof(rampSeconds));
+
+        em.Def.OnsetSeconds = onsetSeconds;
+        em.Def.PeriodSeconds = periodSeconds;
+        em.Def.DurationSeconds = durationSeconds;
+        em.Def.Jitter = jitter;
+        em.Def.RampSeconds = rampSeconds;
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null)
+            {
+                s.OnsetSeconds = onsetSeconds;
+                s.PeriodSeconds = periodSeconds;
+                s.DurationSeconds = durationSeconds;
+                s.Jitter = jitter;
+                s.RampSeconds = rampSeconds;
+            }
+        }
+    }
+
+    public void SetFellaBrain(string id, FellaBrainKind brain, double? payment = null)
+    {
+        Live();
+        if (!_fellas.TryGetValue(id, out var fella))
+            throw new ArgumentException($"Unknown Fella '{id}'.", nameof(id));
+        if (payment is { } pay && (!double.IsFinite(pay) || pay < 0.0))
+            throw new ArgumentOutOfRangeException(nameof(payment));
+
+        fella.Def.Brain = brain;
+        if (payment.HasValue) fella.Def.Payment = payment.Value;
+
+        var (phys, actor) = CreateFellaMind(fella.Def, fella.TraitSeed);
+        fella.Physiology = phys;
+        fella.Actor = actor;
+        fella.Owed = 0.0;
+        _blood.ClearWounds(fella.Ragdoll);
+
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null)
+            {
+                s.Brain = brain;
+                if (payment.HasValue) s.Payment = payment.Value;
+            }
+        }
+    }
+
+    public void ReleaseFellaRestraints(string id)
+    {
+        Live();
+        if (!_fellas.TryGetValue(id, out var fella))
+            throw new ArgumentException($"Unknown Fella '{id}'.", nameof(id));
+
+        ReleaseStoolRestraint(fella);
+        fella.LiveRestrained = false;
+        fella.Def.Restrained = false;
+
+        if (Mode == SandboxMode.Edit)
+        {
+            var s = FindSetupEntity(id);
+            if (s is not null) s.Restrained = false;
+        }
+    }
+
+    public string CreateJoint(
+        SandboxJointKind kind,
+        string entityAId,
+        int partAIndex,
+        string? entityBId,
+        int? partBIndex,
+        (float X, float Y, float Z) anchor,
+        (float X, float Y, float Z) axis = default,
+        float breakForce = float.PositiveInfinity,
+        float breakTorque = float.PositiveInfinity,
+        string? id = null)
+    {
+        Live();
+        if (axis == default) axis = (0f, 1f, 0f);
+        string jointId = AllocJointId(id);
+        var def = new SandboxJointDef
+        {
+            Id = jointId,
+            Kind = kind,
+            EntityAId = entityAId,
+            PartAIndex = partAIndex,
+            EntityBId = entityBId,
+            PartBIndex = partBIndex,
+            AnchorX = anchor.X,
+            AnchorY = anchor.Y,
+            AnchorZ = anchor.Z,
+            AxisX = axis.X,
+            AxisY = axis.Y,
+            AxisZ = axis.Z,
+            BreakForce = breakForce,
+            BreakTorque = breakTorque,
+        };
+        if (!float.IsFinite(def.AnchorX) || !float.IsFinite(def.AnchorY) || !float.IsFinite(def.AnchorZ))
+            throw new ArgumentException("Joint anchor must be finite.", nameof(anchor));
+        float axisLen2 = def.AxisX * def.AxisX + def.AxisY * def.AxisY + def.AxisZ * def.AxisZ;
+        if (!float.IsFinite(axisLen2) || axisLen2 <= 0f)
+            throw new ArgumentException("Joint axis must be finite and non-zero.", nameof(axis));
+        if (float.IsNaN(def.BreakForce) || def.BreakForce < 0f)
+            throw new ArgumentOutOfRangeException(nameof(breakForce));
+        if (float.IsNaN(def.BreakTorque) || def.BreakTorque < 0f)
+            throw new ArgumentOutOfRangeException(nameof(breakTorque));
+
+        CreateUserJointInternal(def.Clone(), updateSetup: Mode == SandboxMode.Edit);
+        return jointId;
+    }
+
+    public bool RemoveJoint(string jointId)
+    {
+        Live();
+        return RemoveUserJointInternal(jointId, updateSetup: Mode == SandboxMode.Edit);
+    }
+
+    public (string EntityId, int PartIndex)? PartOf(ulong stableId)
+    {
+        Live();
+        return _stableToOwner.TryGetValue(stableId, out var owner) ? owner : null;
+    }
+
+    public SandboxPickHit? Raycast(BodyPoint origin, BodyPoint translation)
+    {
+        Live();
+        var hit = _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+        if (!hit.Hit) return null;
+        var pt = new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z);
+        var nm = new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
+        if (hit.StableId == GroundStableId)
+            return new SandboxPickHit(string.Empty, -1, hit.Lane, hit.StableId, pt, nm, IsGround: true);
+        if (_stableToOwner.TryGetValue(hit.StableId, out var owner))
+            return new SandboxPickHit(owner.EntityId, owner.PartIndex, hit.Lane, hit.StableId, pt, nm, IsGround: false);
+        return null;
+    }
+
+    public void BeginGrab(string entityId, int partIndex, BodyPoint worldPoint, float stiffness = 10f, float damping = 0.7f, float maxForce = 500f)
+    {
+        Live();
+        if (_grabJoint is not null) EndGrab();
+        if (_world.FreeJointSlots < 1) throw new InvalidOperationException("No free joint slots available for grab.");
+
+        int targetLane = ResolveDynamicBodyLane(entityId, partIndex);
+        var v = _world.View;
+        int anchorLane = _grabAnchor.Lane;
+        float ax = v.PositionX[anchorLane], ay = v.PositionY[anchorLane], az = v.PositionZ[anchorLane];
+        _grabAnchorOffset = new BodyPoint(ax - worldPoint.X, ay - worldPoint.Y, az - worldPoint.Z);
+        _grabTarget = worldPoint;
+        _grabEntityId = entityId;
+        _grabJoint = _world.AddMotorJoint(
+            anchorLane,
+            targetLane,
+            (worldPoint.X, worldPoint.Y, worldPoint.Z),
+            (stiffness, damping, maxForce),
+            (0f, 0f, 0f));
+    }
+
+    public void MoveGrab(BodyPoint worldPoint)
+    {
+        Live();
+        if (_grabJoint is null) return;
+        _grabTarget = worldPoint;
+    }
+
+    public void EndGrab()
+    {
+        Live();
+        if (_grabJoint is { } joint)
+        {
+            _world.DestroyJoint(joint);
+            _grabJoint = null;
+        }
+        _grabEntityId = null;
+    }
+
+    public void Poke(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint impulse)
+    {
+        Live();
+        int lane = ResolveDynamicBodyLane(entityId, partIndex);
+        _world.ApplyImpulse(lane, (impulse.X, impulse.Y, impulse.Z), (worldPoint.X, worldPoint.Y, worldPoint.Z));
+    }
+
+    public bool Wound(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint worldNormal, WoundTool? tool = null)
+    {
+        Live();
+        if (!_fellas.TryGetValue(entityId, out var fella)) return false;
+        if ((uint)partIndex >= (uint)SeatedPuppet.Plan.Parts.Count) return false;
+
+        tool ??= WoundTool.Knife;
+        int lane = fella.Ragdoll.BodyLane(partIndex);
+        var v = _world.View;
+        var inv = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]).Conjugate();
+        inv.Rotate(worldPoint.X - v.PositionX[lane], worldPoint.Y - v.PositionY[lane], worldPoint.Z - v.PositionZ[lane],
+            out float px, out float py, out float pz);
+        inv.Rotate(worldNormal.X, worldNormal.Y, worldNormal.Z, out float nx, out float ny, out float nz);
+
+        if (!WoundTool.ApplyCut(fella.Physiology, _physiologyPlan, _stackOf, _cutIndex, partIndex, (px, py, pz), tool))
+            return false;
+
+        _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
+        return true;
+    }
+
+    public SandboxFellaState? GetFellaState(string id)
+    {
+        Live();
+        if (!_fellas.TryGetValue(id, out var fella)) return null;
+
+        fella.Ragdoll.ReadSensePoints(_senseX, _senseY, _senseZ);
+        var v = _world.View;
+        int pelvisLane = fella.Ragdoll.BodyLane(_pelvisPart);
+        var d = fella.Actor.Drive;
+        var p = fella.Physiology;
+        return new SandboxFellaState(
+            Id: fella.Def.Id,
+            Brain: fella.Def.Brain,
+            Restrained: fella.LiveRestrained,
+            Frozen: fella.Def.Frozen,
+            Pain: d.Pain,
+            Strain: d.Strain,
+            Arousal: d.Arousal,
+            Will: d.Will,
+            Resolve: d.Resolve,
+            AirHunger: d.AirHunger,
+            WillBroken: d.WillBroken,
+            Breaks: d.Breaks,
+            Consciousness: p.Consciousness,
+            BloodLoss: p.BloodLoss,
+            Dead: p.Dead,
+            DeathCause: p.Cause,
+            AirwayLiquid: p.AirwayLiquid,
+            Occlusion: p.Occlusion,
+            LiquidAtAirway: p.LiquidAtAirway,
+            AirwayBleed: p.AirwayBleed,
+            AirwayOwed: fella.Owed,
+            GoalIndex: fella.Actor.GoalIndex,
+            GoalId: fella.Actor.Brain.Goals[fella.Actor.GoalIndex].Id,
+            Pelvis: new BodyPoint(v.PositionX[pelvisLane], v.PositionY[pelvisLane], v.PositionZ[pelvisLane]),
+            Head: new BodyPoint(_senseX[_headSense], _senseY[_headSense], _senseZ[_headSense]),
+            HandL: new BodyPoint(_senseX[_handLSense], _senseY[_handLSense], _senseZ[_handLSense]),
+            HandR: new BodyPoint(_senseX[_handRSense], _senseY[_handRSense], _senseZ[_handRSense]));
+    }
+
+    public int DrainEvents(Span<SandboxEvent> buffer)
+    {
+        Live();
+        int n = 0;
+        while (n < buffer.Length && _events.Count > 0) buffer[n++] = _events.Dequeue();
+        return n;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _world.Dispose();
+    }
+
+    private void StepTick()
+    {
+        long tick = _tickIndex;
+
+        int boxCount = _painBoxes.Count;
+        if (_boxScratch.Length < boxCount) _boxScratch = new BoxStimulus[Math.Max(boxCount, 4)];
+        int bi = 0;
+        foreach (string id in _entityOrder)
+        {
+            if (!_painBoxes.TryGetValue(id, out var pb)) continue;
+            double jitter = pb.Rng.NextSigned();
+            double ramp = pb.Def.RampSeconds > 0.0 ? Math.Min(1.0, tick * TickSeconds / pb.Def.RampSeconds) : 1.0;
+            double intensity = Math.Max(0.0, pb.Def.Intensity * ramp * (1.0 + pb.Def.Jitter * jitter));
+            _boxScratch[bi++] = new BoxStimulus(pb.Def.X, pb.Def.Y, pb.Def.Z, pb.Def.SizeX, pb.Def.SizeY, pb.Def.SizeZ, intensity);
+        }
+
+        int emitterCount = _emitters.Count;
+        if (_emitterScratch.Length < emitterCount) _emitterScratch = new Emitter[Math.Max(emitterCount, 4)];
+        int ei = 0;
+        foreach (string id in _entityOrder)
+        {
+            if (!_emitters.TryGetValue(id, out var em)) continue;
+            double intensity = EvaluateEmitterIntensity(em, tick);
+            _emitterScratch[ei++] = new Emitter(em.Def.Channel, em.Def.X, em.Def.Y, em.Def.Z, em.Def.Radius, intensity);
+        }
+
+        if (_grabJoint is not null)
+        {
+            _world.SetAnchorTarget(
+                _grabAnchor.Lane,
+                (_grabTarget.X + _grabAnchorOffset.X, _grabTarget.Y + _grabAnchorOffset.Y, _grabTarget.Z + _grabAnchorOffset.Z),
+                (0f, 0f, 0f, 1f),
+                (float)TickSeconds);
+        }
+
+        var boxSpan = _boxScratch.AsSpan(0, boxCount);
+        var emitterSpan = _emitterScratch.AsSpan(0, emitterCount);
+
+        foreach (string id in _entityOrder)
+        {
+            if (!_fellas.TryGetValue(id, out var fella)) continue;
+            fella.Ragdoll.ReadSensePoints(_senseX, _senseY, _senseZ);
+            fella.Ragdoll.ReadAirway(_airLive, _airPooled, _airDrop, _world.Gravity);
+            var airway = AirwaySample.Of(_airLive, _airPooled, _airDrop);
+
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, boxSpan, _strengths, _targets, emitterSpan, airway);
+            if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
+
+            double taken = fella.Ragdoll.TakeDrawn(fella.Physiology.DrawnPooled);
+            fella.Owed += fella.Physiology.DrawnLive + fella.Physiology.DrawnPooled - taken;
+            fella.Owed -= _blood.TakeLive(fella.Ragdoll, fella.Owed);
+            if (fella.Physiology.Coughed + fella.Physiology.Drained > 0.0)
+                _blood.Expel(fella.Ragdoll, fella.Ragdoll.LowestOpening(_world.Gravity), fella.Physiology.Coughed, fella.Physiology.Drained);
+
+            for (int p = 0; p < _bleeds.Length; p++) _bleeds[p] = fella.Physiology.Bleed(p);
+            _blood.Accumulate(fella.Ragdoll, _bleeds, TickSeconds);
+            fella.Ragdoll.Drive(_strengths, _targets);
+        }
+
+        _blood.BeforeStep(ReadOnlySpan<double>.Empty, TickSeconds);
+        _world.Step((float)TickSeconds, SeatedPuppet.Substeps);
+        _blood.AfterStep();
+
+        var overloads = _world.Facts.Overloads;
+        for (int i = 0; i < overloads.Length; i++)
+        {
+            var ov = overloads[i];
+            string? brokenId = FindUserJointId(ov.JointLane, ov.JointGeneration);
+            if (brokenId is not null && _joints.TryGetValue(brokenId, out var j))
+            {
+                _world.DestroyJoint(j.Handle);
+                _joints.Remove(brokenId);
+                _jointOrder.Remove(brokenId);
+                _events.Enqueue(new SandboxEvent(tick, brokenId, TickEvents.None, brokenId));
+            }
+        }
+
+        _tickIndex++;
+    }
+
+    private static double EvaluateEmitterIntensity(EmitterState em, long tick)
+    {
+        double draw = em.Rng.NextSigned();
+        long t = tick - (long)Math.Round(em.Def.OnsetSeconds / TickSeconds);
+        if (t < 0) return 0.0;
+
+        if (em.Def.DurationSeconds > 0.0)
+        {
+            long phase = em.Def.PeriodSeconds is { } p
+                ? t % Math.Max(1L, (long)Math.Round(p / TickSeconds))
+                : t;
+            if (phase >= (long)Math.Round(em.Def.DurationSeconds / TickSeconds)) return 0.0;
+            long ramp = (long)Math.Round(em.Def.RampSeconds / TickSeconds);
+            double rise = ramp > 0 ? Math.Min(1.0, (double)phase / ramp) : 1.0;
+            return Math.Max(0.0, em.Def.Intensity * rise * (1.0 + em.Def.Jitter * draw));
+        }
+        else
+        {
+            long ramp = (long)Math.Round(em.Def.RampSeconds / TickSeconds);
+            double rise = ramp > 0 ? Math.Min(1.0, (double)t / ramp) : 1.0;
+            return Math.Max(0.0, em.Def.Intensity * rise * (1.0 + em.Def.Jitter * draw));
+        }
+    }
+
+    private void BuildFromSetup()
+    {
+        foreach (var entity in _setup.Entities)
+        {
+            var copy = entity.Clone();
+            switch (copy.Kind)
+            {
+                case SandboxEntityKind.Fella:
+                    SpawnFellaInternal(copy);
+                    break;
+                case SandboxEntityKind.Prop:
+                    SpawnPropInternal(copy);
+                    break;
+                case SandboxEntityKind.PainBox:
+                    SpawnPainBoxInternal(copy);
+                    break;
+                case SandboxEntityKind.Emitter:
+                    SpawnEmitterInternal(copy);
+                    break;
+            }
+        }
+        foreach (var joint in _setup.Joints)
+            CreateUserJointInternal(joint.Clone(), updateSetup: false);
+    }
+
+    private void ClearLiveWorld()
+    {
+        EndGrab();
+        for (int i = _jointOrder.Count - 1; i >= 0; i--)
+            RemoveUserJointInternal(_jointOrder[i], updateSetup: false);
+
+        foreach (string id in _entityOrder)
+        {
+            if (_fellas.TryGetValue(id, out var fella)) TeardownFella(fella);
+            else if (_props.TryGetValue(id, out var prop)) TeardownProp(prop);
+        }
+
+        _entityOrder.Clear();
+        _fellas.Clear();
+        _props.Clear();
+        _painBoxes.Clear();
+        _emitters.Clear();
+        _jointOrder.Clear();
+        _joints.Clear();
+        _stableToOwner.Clear();
+        _blood.Reset();
+    }
+
+    private void SpawnFellaInternal(SandboxEntityDef def)
+    {
+        ulong firstStableId = _nextStableId;
+        _nextStableId += (ulong)SeatedPuppet.Plan.Parts.Count;
+
+        var ragdoll = Ragdoll.Build(_world, SeatedPuppet.Plan, (def.X, def.Z), firstStableId);
+        var v = _world.View;
+        var partBodies = new Box3DSoaBodyHandle[SeatedPuppet.Plan.Parts.Count];
+        for (int p = 0; p < partBodies.Length; p++)
+        {
+            int lane = ragdoll.BodyLane(p);
+            partBodies[p] = new Box3DSoaBodyHandle(lane, v.BodyGeneration[lane]);
+            _stableToOwner[firstStableId + (ulong)p] = (def.Id, p);
+        }
+
+        if (def.Y != 0f || !IsIdentityRotation(def))
+        {
+            var qDelta = NormalizeQuat((def.RotX, def.RotY, def.RotZ, def.RotW));
+            for (int p = 0; p < partBodies.Length; p++)
+            {
+                int lane = partBodies[p].Lane;
+                float lx = v.PositionX[lane] - def.X;
+                float ly = v.PositionY[lane];
+                float lz = v.PositionZ[lane] - def.Z;
+                qDelta.Rotate(lx, ly, lz, out float rx, out float ry, out float rz);
+                var pq = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+                var nq = MultiplyQuat(qDelta, pq);
+                _world.SetBodyMotion(partBodies[p], position: (def.X + rx, def.Y + ry, def.Z + rz), rotation: (nq.X, nq.Y, nq.Z, nq.W));
+            }
+        }
+
+        Box3DSoaBodyHandle? stoolBody = null;
+        Box3DSoaJointHandle? stoolJoint = null;
+        if (def.Restrained)
+        {
+            var qDelta = IsIdentityRotation(def) ? Quat.Identity : NormalizeQuat((def.RotX, def.RotY, def.RotZ, def.RotW));
+            qDelta.Rotate(0f, 1.11f, -0.115f, out float sx, out float sy, out float sz);
+            qDelta.Rotate(0f, 1.11f, -0.09f, out float wx, out float wy, out float wz);
+            stoolBody = _world.AddStaticBox(_nextStableId++, (def.X + sx, def.Y + sy, def.Z + sz), (0.05f, 0.05f, 0.025f), friction: 0.8f);
+            stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, stoolBody.Value.Lane, ragdoll.BodyLane(_pelvisPart),
+                (def.X + wx, def.Y + wy, def.Z + wz), (0f, 1f, 0f));
+        }
+
+        _blood.AddRagdoll(ragdoll);
+
+        ulong traitSeed = _fellaSpawnOrdinal == 0
+            ? _setup.Seed
+            : MixSeed(_setup.Seed, (ulong)_fellaSpawnOrdinal + 1);
+        _fellaSpawnOrdinal++;
+
+        var (phys, actor) = CreateFellaMind(def, traitSeed);
+        var state = new FellaState
+        {
+            Def = def,
+            Ragdoll = ragdoll,
+            PartBodies = partBodies,
+            FirstStableId = firstStableId,
+            StoolBody = stoolBody,
+            StoolJoint = stoolJoint,
+            Physiology = phys,
+            Actor = actor,
+            LiveRestrained = def.Restrained,
+            TraitSeed = traitSeed,
+        };
+
+        if (def.Frozen) FreezeBody(partBodies[_pelvisPart], ref state.FreezeAnchor, ref state.FreezeJoint);
+
+        _fellas.Add(def.Id, state);
+        _entityOrder.Add(def.Id);
+    }
+
+    private (Physiology Phys, Actor Actor) CreateFellaMind(SandboxEntityDef def, ulong traitSeed)
+    {
+        var plan = SeatedPuppet.Plan;
+        var rng = new SplitMix64(traitSeed);
+        var phys = new Physiology(plan, _physiologyPlan, def.SlowScale, _bloodParameters.Gain);
+
+        switch (def.Brain)
+        {
+            case FellaBrainKind.Office:
+            {
+                var sp = new StressParameters { TickSeconds = TickSeconds, SlowScale = def.SlowScale };
+                double gainTrait = 1.0 + sp.TraitJitter * rng.NextSigned();
+                double drainTrait = 1.0 + sp.TraitJitter * rng.NextSigned();
+                var actor = new Actor(
+                    TickSeconds,
+                    plan.SensePoints.Count,
+                    sp.Nerve,
+                    sp.Reflex,
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait },
+                    OfficeBrain.Build(sp, OfficeBody.Poses),
+                    sp.Character.Senses with { Gain = sp.Character.Senses.Gain * gainTrait },
+                    _headSense,
+                    physiology: phys,
+                    body: plan);
+                return (phys, actor);
+            }
+            case FellaBrainKind.Chamber:
+            {
+                var pp = new PainBoxParameters { TickSeconds = TickSeconds, Payment = def.Payment };
+                double gainTrait = 1.0 + pp.TraitJitter * rng.NextSigned();
+                double drainTrait = 1.0 + pp.TraitJitter * rng.NextSigned();
+                var (hold, withdraw) = BodyPainBox.ChamberPoses(plan);
+                var actor = new Actor(
+                    TickSeconds,
+                    plan.SensePoints.Count,
+                    pp.Nerve with { Gain = pp.Nerve.Gain * gainTrait },
+                    pp.Reflex,
+                    pp.Drive with { DrainTrait = pp.Drive.DrainTrait * drainTrait },
+                    ChamberBrain.Build(pp, hold, withdraw),
+                    physiology: phys,
+                    body: plan);
+                return (phys, actor);
+            }
+            default:
+            {
+                var sp = new StressParameters { TickSeconds = TickSeconds, SlowScale = def.SlowScale };
+                double gainTrait = 1.0 + sp.TraitJitter * rng.NextSigned();
+                double drainTrait = 1.0 + sp.TraitJitter * rng.NextSigned();
+                var passiveBrain = new Brain
+                {
+                    Start = 0,
+                    Goals = new[]
+                    {
+                        new GoalSpec
+                        {
+                            Id = "passive",
+                            Priority = 0.0,
+                            Pull = 0.0,
+                            Behaviour = new PoseBehaviour
+                            {
+                                Keys = new[] { OfficeBody.Poses.Composed },
+                                FlinchPose = OfficeBody.Poses.Flinch,
+                                Hold = sp.Hold,
+                            },
+                        },
+                    },
+                };
+                var actor = new Actor(
+                    TickSeconds,
+                    plan.SensePoints.Count,
+                    sp.Nerve with { Gain = sp.Nerve.Gain * gainTrait },
+                    sp.Reflex,
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait },
+                    passiveBrain,
+                    physiology: phys,
+                    body: plan);
+                return (phys, actor);
+            }
+        }
+    }
+
+    private void SpawnPropInternal(SandboxEntityDef def)
+    {
+        ulong stableId = _nextStableId++;
+        var pos = (def.X, def.Y, def.Z);
+        var rot = (def.RotX, def.RotY, def.RotZ, def.RotW);
+        var body = CreatePropBody(def, stableId, pos, rot);
+        _stableToOwner[stableId] = (def.Id, -1);
+
+        var prop = new PropState
+        {
+            Def = def,
+            Body = body,
+            StableId = stableId,
+        };
+        if (def.Frozen) FreezeBody(body, ref prop.FreezeAnchor, ref prop.FreezeJoint);
+
+        _props.Add(def.Id, prop);
+        _entityOrder.Add(def.Id);
+    }
+
+    private Box3DSoaBodyHandle CreatePropBody(
+        SandboxEntityDef def,
+        ulong stableId,
+        (float X, float Y, float Z) pos,
+        (float X, float Y, float Z, float W) rot)
+    {
+        var q = NormalizeQuat(rot);
+        var qTuple = (q.X, q.Y, q.Z, q.W);
+        return def.Shape switch
+        {
+            SandboxPropShape.Sphere => _world.AddSphere(stableId, pos, def.SizeX, def.Density, friction: def.Friction, restitution: def.Restitution),
+            SandboxPropShape.Capsule => _world.AddCapsule(stableId, pos, def.SizeX, def.SizeY, def.Density, qTuple, friction: def.Friction, restitution: def.Restitution),
+            _ => _world.AddBox(stableId, pos, (def.SizeX, def.SizeY, def.SizeZ), def.Density, qTuple, friction: def.Friction, restitution: def.Restitution),
+        };
+    }
+
+    private void SpawnPainBoxInternal(SandboxEntityDef def)
+    {
+        ulong seed = MixSeed(_setup.Seed, HashString(def.Id) ^ 0x9E3779B97F4A7C15UL);
+        _painBoxes.Add(def.Id, new PainBoxState { Def = def, Rng = new SplitMix64(seed) });
+        _entityOrder.Add(def.Id);
+    }
+
+    private void SpawnEmitterInternal(SandboxEntityDef def)
+    {
+        ulong seed = MixSeed(_setup.Seed, HashString(def.Id) ^ 0xBF58476D1CE4E5B9UL);
+        _emitters.Add(def.Id, new EmitterState { Def = def, Rng = new SplitMix64(seed) });
+        _entityOrder.Add(def.Id);
+    }
+
+    private void TeardownFella(FellaState fella)
+    {
+        _blood.RemoveRagdoll(fella.Ragdoll);
+        ReleaseStoolRestraint(fella);
+        UnfreezeBody(ref fella.FreezeAnchor, ref fella.FreezeJoint);
+
+        // Remove View sensors for all 19 body lanes BEFORE RemoveBody.
+        var v = _world.View;
+        var laneSet = new HashSet<int>();
+        for (int p = 0; p < fella.PartBodies.Length; p++) laneSet.Add(fella.PartBodies[p].Lane);
+        var sensors = new List<Box3DSoaConstraintHandle>();
+        for (int s = 0; s < v.SensorCount; s++)
+        {
+            if (v.SensorLive[s] != 0 && laneSet.Contains(v.SensorBody[s]))
+                sensors.Add(new Box3DSoaConstraintHandle(Box3DSoaConstraintType.Sensor, s, v.SensorGeneration[s]));
+        }
+        if (sensors.Count > 0) _world.Remove(CollectionsMarshal.AsSpan(sensors));
+
+        for (int p = 0; p < fella.PartBodies.Length; p++)
+        {
+            _stableToOwner.Remove(fella.FirstStableId + (ulong)p);
+            _world.RemoveBody(fella.PartBodies[p]);
+        }
+    }
+
+    private void TeardownProp(PropState prop)
+    {
+        UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
+        _stableToOwner.Remove(prop.StableId);
+        _world.RemoveBody(prop.Body);
+    }
+
+    private void ReleaseStoolRestraint(FellaState fella)
+    {
+        if (fella.StoolJoint is { } sj)
+        {
+            _world.DestroyJoint(sj);
+            fella.StoolJoint = null;
+        }
+        if (fella.StoolBody is { } sb)
+        {
+            _world.RemoveBody(sb);
+            fella.StoolBody = null;
+        }
+    }
+
+    private void FreezeBody(Box3DSoaBodyHandle body, ref Box3DSoaBodyHandle? anchor, ref Box3DSoaJointHandle? joint)
+    {
+        if (anchor.HasValue || joint.HasValue) return;
+        var v = _world.View;
+        int lane = body.Lane;
+        var pos = (v.PositionX[lane], v.PositionY[lane], v.PositionZ[lane]);
+        var rot = (v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+        var a = _world.AddAnchor(_nextStableId++, pos, rot);
+        var j = _world.AddJoint(Box3DSoaJointKind.Weld, a.Lane, lane, pos, (0f, 1f, 0f));
+        anchor = a;
+        joint = j;
+    }
+
+    private void UnfreezeBody(ref Box3DSoaBodyHandle? anchor, ref Box3DSoaJointHandle? joint)
+    {
+        if (joint is { } j)
+        {
+            _world.DestroyJoint(j);
+            joint = null;
+        }
+        if (anchor is { } a)
+        {
+            _world.RemoveBody(a);
+            anchor = null;
+        }
+    }
+
+    private void CreateUserJointInternal(SandboxJointDef def, bool updateSetup)
+    {
+        int resolvedA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
+        int bodyA, bodyB;
+        if (def.EntityBId is null)
+        {
+            // Box3D requires bodyB to be dynamic/awake when joining to a static body such as Ground.
+            bodyA = _groundHandle.Lane;
+            bodyB = resolvedA;
+        }
+        else
+        {
+            bodyA = resolvedA;
+            bodyB = ResolveJointBodyLane(def.EntityBId, def.PartBIndex ?? -1);
+        }
+        if (bodyA == bodyB) throw new ArgumentException("Joint cannot attach a body to itself.");
+
+        var ymirKind = def.Kind switch
+        {
+            SandboxJointKind.Weld => Box3DSoaJointKind.Weld,
+            SandboxJointKind.Revolute => Box3DSoaJointKind.Revolute,
+            SandboxJointKind.Pin => Box3DSoaJointKind.Spherical,
+            _ => throw new ArgumentOutOfRangeException(nameof(def.Kind)),
+        };
+
+        var handle = _world.AddJoint(
+            ymirKind,
+            bodyA,
+            bodyB,
+            (def.AnchorX, def.AnchorY, def.AnchorZ),
+            (def.AxisX, def.AxisY, def.AxisZ),
+            forceThreshold: def.BreakForce,
+            torqueThreshold: def.BreakTorque);
+
+        _joints.Add(def.Id, new UserJointState { Def = def, Handle = handle });
+        _jointOrder.Add(def.Id);
+        if (updateSetup) _setup.Joints.Add(def.Clone());
+    }
+
+    private bool RemoveUserJointInternal(string jointId, bool updateSetup)
+    {
+        if (!_joints.TryGetValue(jointId, out var j)) return false;
+        _world.DestroyJoint(j.Handle);
+        _joints.Remove(jointId);
+        _jointOrder.Remove(jointId);
+        if (updateSetup) _setup.Joints.RemoveAll(x => x.Id == jointId);
+        return true;
+    }
+
+    private string? FindUserJointId(int lane, uint generation)
+    {
+        foreach (string id in _jointOrder)
+        {
+            if (_joints.TryGetValue(id, out var j) && j.Handle.Lane == lane && j.Handle.Generation == generation)
+                return id;
+        }
+        return null;
+    }
+
+    private int ResolveDynamicBodyLane(string entityId, int partIndex)
+    {
+        if (_props.TryGetValue(entityId, out var prop)) return prop.Body.Lane;
+        if (_fellas.TryGetValue(entityId, out var fella))
+        {
+            if ((uint)partIndex >= (uint)fella.PartBodies.Length)
+                throw new ArgumentOutOfRangeException(nameof(partIndex));
+            return fella.PartBodies[partIndex].Lane;
+        }
+        throw new ArgumentException($"Entity '{entityId}' is not a dynamic Prop or Fella.", nameof(entityId));
+    }
+
+    private int ResolveJointBodyLane(string entityId, int partIndex)
+    {
+        if (_props.TryGetValue(entityId, out var prop)) return prop.Body.Lane;
+        if (_fellas.TryGetValue(entityId, out var fella))
+        {
+            int p = partIndex < 0 ? _pelvisPart : partIndex;
+            if ((uint)p >= (uint)fella.PartBodies.Length)
+                throw new ArgumentOutOfRangeException(nameof(partIndex));
+            return fella.PartBodies[p].Lane;
+        }
+        throw new ArgumentException($"Entity '{entityId}' cannot be jointed (unknown or not a Fella/Prop).", nameof(entityId));
+    }
+
+    private SandboxEntityDef? FindLiveDef(string id)
+    {
+        if (_fellas.TryGetValue(id, out var f)) return f.Def;
+        if (_props.TryGetValue(id, out var p)) return p.Def;
+        if (_painBoxes.TryGetValue(id, out var pb)) return pb.Def;
+        if (_emitters.TryGetValue(id, out var em)) return em.Def;
+        return null;
+    }
+
+    private SandboxEntityDef? FindSetupEntity(string id)
+    {
+        foreach (var e in _setup.Entities)
+            if (e.Id == id) return e;
+        return null;
+    }
+
+    private string AllocEntityId(string? requested, string prefix)
+    {
+        if (!string.IsNullOrWhiteSpace(requested))
+        {
+            if (FindLiveDef(requested) is not null)
+                throw new ArgumentException($"Entity id '{requested}' already exists.", nameof(requested));
+            return requested;
+        }
+        string candidate;
+        do { candidate = $"{prefix}-{++_idCounter}"; }
+        while (FindLiveDef(candidate) is not null);
+        return candidate;
+    }
+
+    private string AllocJointId(string? requested)
+    {
+        if (!string.IsNullOrWhiteSpace(requested))
+        {
+            if (_joints.ContainsKey(requested))
+                throw new ArgumentException($"Joint id '{requested}' already exists.", nameof(requested));
+            return requested;
+        }
+        string candidate;
+        do { candidate = $"joint-{++_idCounter}"; }
+        while (_joints.ContainsKey(candidate));
+        return candidate;
+    }
+
+    private SandboxSceneStore RequireStore() =>
+        _store ?? throw new InvalidOperationException("No SandboxSceneStore was provided to this SandboxSession.");
+
+    private static bool IsIdentityRotation(SandboxEntityDef def) =>
+        def.RotX == 0f && def.RotY == 0f && def.RotZ == 0f && (def.RotW == 1f || def.RotW == 0f);
+
+    private static Quat NormalizeQuat((float X, float Y, float Z, float W) q)
+    {
+        if (q == default) return Quat.Identity;
+        float len = MathF.Sqrt(q.X * q.X + q.Y * q.Y + q.Z * q.Z + q.W * q.W);
+        return len > 0f ? new Quat(q.X / len, q.Y / len, q.Z / len, q.W / len) : Quat.Identity;
+    }
+
+    private static Quat MultiplyQuat(Quat a, Quat b) => new(
+        a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
+        a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
+        a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
+        a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
+
+    private static ulong MixSeed(ulong seed, ulong salt)
+    {
+        ulong z = seed ^ salt;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+        return z ^ (z >> 31);
+    }
+
+    private static ulong HashString(string s)
+    {
+        ulong h = 14695981039346656037UL;
+        for (int i = 0; i < s.Length; i++)
+        {
+            h ^= s[i];
+            h *= 1099511628211UL;
+        }
+        return h;
+    }
+
+    private void Live() => ObjectDisposedException.ThrowIf(_disposed, this);
+}
