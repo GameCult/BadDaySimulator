@@ -50,6 +50,7 @@ MUTANTS=(
 'fella-primitives|BodyRenderer.cs|if (!isFellaPart && PrimitiveOf(|if (PrimitiveOf(|neck'
 'skin-lopsided|FellaSkin.cs|positions.Add(v[i]);|positions.Add(v[i].X > 0f ? new Vector3(1.5f * v[i].X, v[i].Y, v[i].Z) : v[i]);|symmetry'
 'skin-unposed|FellaSkin.cs|is { } pose) _skin[p] = pose * _inverseCreation[p];|is { } pose) _skin[p] = Transform3D.Identity;|figure at lanes'
+'no-srgb-to-linear|ps1.gdshader|ALBEDO = OUTPUT_IS_SRGB ? c : srgb_to_linear(c);|ALBEDO = c;|dither'
 )
 
 UNCLAIMED_MUTANTS=(

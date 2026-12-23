@@ -1,6 +1,7 @@
 // The PS1 look, a port of eureka-site prototype/ps1.js (MIT): every vertex snapped to the coarse virtual snap grid (not a low-res framebuffer), affine texture coordinates,
-// unfiltered texels, per-vertex (Gouraud) light and fog. The arithmetic is the console's, in raw sRGB values with no colour management:
-// the compatibility renderer writes ALBEDO to the screen as it is, so nothing converts. The framebuffer's colour depth and dither are ps1_post.gdshader. Look owns every number.
+// unfiltered texels, per-vertex (Gouraud) light and fog. The arithmetic is the console's, in raw sRGB values with no colour management (untagged uniforms and textures):
+// when OUTPUT_IS_SRGB is false (Forward+, hdr_2d=false), ALBEDO converts via IEC 61966-2-1 srgb_to_linear(clamp(c, 0, 1)) to cancel Tonemapper.Linear's
+// linear->sRGB write into the 8-bit 2D buffer (TRANSLUCENT blend_mix blends in linear space under Forward+). The framebuffer's colour depth and dither are ps1_post.gdshader. Look owns every number.
 // Look.Ps1 makes the translucent variant by defining TRANSLUCENT ahead of this source: blended, no depth write, both faces.
 shader_type spatial;
 #ifdef TRANSLUCENT
@@ -56,10 +57,15 @@ void vertex() {
 	fog = smoothstep(ps1_fog_near, ps1_fog_far, -mv.z);
 }
 
+vec3 srgb_to_linear(vec3 c) {
+	c = clamp(c, 0.0, 1.0);
+	return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
 void fragment() {
 	vec3 c = texture(albedo_tex, auv.xy / auv.z).rgb * tint * light;
 	c = mix(c, ps1_fog_color, fog);
-	ALBEDO = c;
+	ALBEDO = OUTPUT_IS_SRGB ? c : srgb_to_linear(c);
 #ifdef TRANSLUCENT
 	ALPHA = alpha;
 #endif

@@ -10,7 +10,7 @@ using Ymir.Box3D;
 namespace BadDay.Client.Tests;
 
 /// <summary>
-/// The windowed check of the PS1 look: it renders real frames (gl_compatibility, the client's renderer) and reads them back. Every reading is
+/// The windowed check of the PS1 look: it renders real frames (forward_plus, the client's renderer) and reads them back. Every reading is
 /// deterministic (seed 1, ticks pinned, physics frozen before a capture, probes drawn with the client's own materials), so a bound
 /// sits at the geometric midpoint of the shipped worst and the least claimed mutant and needs at least 1.2 between them
 /// (lodur:ruling:deterministic-bound-margin; a zero reading, shipped or mutant, is counted as lodur:ruling:deterministic-bound-zero-reading says: half a unit shipped, one unit mutant, each bound's comment stating it); tests/render-mutants.sh breaks the shipped code once per claim and wants that claim's line to fail.
@@ -21,8 +21,8 @@ public partial class RenderCheck : Node
     private const int Width = 1280, Height = 720;
     private const double WatchdogSeconds = 120;
     // Bounds (shipped worst, least claimed mutant, separation) are in each check's comment.
-    private const int OddLevelFloor = 1245, FigureMisses = 1, NativeNonUnitSteps = 13, LiveSnapPixels = 77, SnapBound = 4, DitherPixels = 480, LaneRadius = 3;
-    private const double SymmetryMillimetres = 85, NeckBound = 1.14, FogLevels = 6.6, LightLevels = 11, MipPercent = 6.5, GlowLevels = 1.51;
+    private const int OddLevelFloor = 1299, FigureMisses = 1, NativeNonUnitSteps = 13, LiveSnapPixels = 77, SnapBound = 4, DitherPixels = 480, LaneRadius = 3;
+    private const double SymmetryMillimetres = 85, NeckBound = 1.12, FogLevels = 4.7, LightLevels = 10.5, MipPercent = 6.5, GlowLevels = 1.51;
 
     private readonly List<string> _failures = new();
     private Main _main = null!;
@@ -73,6 +73,19 @@ public partial class RenderCheck : Node
         await Frames(3);
         var window = GetWindow().Size;
         if (window != new Vector2I(Width, Height)) { Fail("window", $"the window is {window}, not {Width}x{Height}"); return; }
+        var rd = RenderingServer.GetRenderingDevice();
+        var method = RenderingServer.GetCurrentRenderingMethod();
+        var vp = GetViewport();
+        bool hdr2d = vp.UseHdr2D || (bool)ProjectSettings.GetSetting("rendering/viewport/hdr_2d", false);
+        bool debanding = vp.UseDebanding || (bool)ProjectSettings.GetSetting("rendering/anti_aliasing/quality/use_debanding", false);
+        int msaa3d = Math.Max((int)vp.Msaa3D, (int)ProjectSettings.GetSetting("rendering/anti_aliasing/quality/msaa_3d", 0));
+        int screenSpaceAa = Math.Max((int)vp.ScreenSpaceAA, (int)ProjectSettings.GetSetting("rendering/anti_aliasing/quality/screen_space_aa", 0));
+        bool useTaa = vp.UseTaa || (bool)ProjectSettings.GetSetting("rendering/anti_aliasing/quality/use_taa", false);
+        if (rd is null || method != "forward_plus" || hdr2d || debanding || msaa3d != 0 || screenSpaceAa != 0 || useTaa)
+        {
+            Fail("renderer", $"expected forward_plus with RenderingDevice non-null and hdr_2d/debanding/msaa_3d/screen_space_aa/use_taa off; got method={method}, rd={(rd is null ? "null" : "ok")}, hdr_2d={hdr2d}, debanding={debanding}, msaa_3d={msaa3d}, screen_space_aa={screenSpaceAa}, use_taa={useTaa}");
+            return;
+        }
 
         // The play view at tick 240 of seed 1.
         await UntilTick(240);
@@ -103,9 +116,9 @@ public partial class RenderCheck : Node
 
     /// <summary>
     /// 15-bit colour: every channel of every pixel is a multiple of 8 (within one level of the 8-bit rounding), and the odd multiples of 8 (8, 24, 40 ...)
-    /// appear, which 12-bit colour (multiples of 16) never draws. Off-grid channels: bound 0; shipped 0, post off 1727953. Channels within one level of an
-    /// odd multiple: floor 1245 = sqrt(1 x 1550525); shipped reads 1550525 (the least non-12-bit mutant is dither-bayer2 at 1439051), 12-bit post 0 (counted as 1, lodur:ruling:deterministic-bound-zero-reading),
-    /// separation 1550525.
+    /// appear, which 12-bit colour (multiples of 16) never draws. Off-grid channels: bound 0; shipped 0, post off 1728190. Channels within one level of an
+    /// odd multiple: floor 1299 = sqrt(1 x 1686211); shipped reads 1686211 (the least non-12-bit mutant is dither-bayer2 at 1576990), 12-bit post 0 (counted as 1, lodur:ruling:deterministic-bound-zero-reading),
+    /// separation 1686211.
     /// </summary>
     private void CheckFifteenBit(Frame f)
     {
@@ -156,8 +169,8 @@ public partial class RenderCheck : Node
     /// <summary>
     /// A real neck is drawn. The chamber is hidden and the camera put straight in front of the head, 1.2 m away; the reading is the figure pixels on the row
     /// 1 cm below the projected neck joint (the torso's pose times the joint's local anchor) over the figure pixels on the row through the projected head origin:
-    /// how wide the figure is at the neck against how wide at the head. Bound 1.14 = sqrt(0.71 x 1.82): shipped 0.71 (63 px over 89), the least claimed mutant
-    /// fella-primitives (the primitive box torso, 0.30 m wide, drawn again beside the skin) 1.82 (184 px over 101), separation 2.56; skin-unposed reads 0.70.
+    /// how wide the figure is at the neck against how wide at the head. Bound 1.12 = sqrt(0.69 x 1.83): shipped 0.69 (60 px over 87), the least claimed mutant
+    /// fella-primitives (the primitive box torso, 0.30 m wide, drawn again beside the skin) 1.83 (181 px over 99), separation 2.65; skin-unposed reads 0.68.
     /// </summary>
     private async Task CheckNeck()
     {
@@ -277,7 +290,7 @@ public partial class RenderCheck : Node
     /// camera at (0, 0, 3) (depth 1.50 m &lt; FogNear 4 m) and ps1_snap_res = (Width, Height). Pure black and pure white sit outside the 4x4 dither
     /// thresholds (0 and 248), so the diagonal edge steps cleanly by 1 pixel per row at native resolution; any 2x2 or 3x3 block quantization
     /// leaves runs of 0-step rows followed by multi-pixel jumps. Bound 13 steps = sqrt(0.5 x 345): shipped 0 over 347 rows (counted as half a step,
-    /// lodur:ruling:deterministic-bound-zero-reading), block-3px 345 over 345 rows, block-2px 347 over 347 rows, separation 690.
+    /// lodur:ruling:deterministic-bound-zero-reading), block-3px 345 over 345 rows, block-2px 345 over 345 rows, separation 690.
     /// </summary>
     private async Task CheckNativeRes()
     {
@@ -451,7 +464,7 @@ public partial class RenderCheck : Node
             field.QueueFree();
         }
         // Bound 480 pixel readings of 2764800 (three fields of 921600) = sqrt(0.5 x 460800): shipped 0 (counted as half a reading,
-        // lodur:ruling:deterministic-bound-zero-reading), the 2x2 matrix 460800, the transposed one 691200, 3x3 block dither 1152180, dither off 1267200, round-to-nearest 1958400, separation 921600.
+        // lodur:ruling:deterministic-bound-zero-reading), the 2x2 matrix 460800, the transposed one 691200, 3x3 block dither 1152180, dither off 1267200, round-to-nearest 1958400, no-srgb-to-linear 2764800, separation 921600.
         Report("dither: pixels off ps1.js's matrix, three fields", offDither, DitherPixels);
         Check(offDither <= DitherPixels, "dither", $"{offDither} pixel readings of three flat fields differ from the 4x4 ordered dither");
 
@@ -479,7 +492,7 @@ public partial class RenderCheck : Node
                 worst = Math.Max(worst, Math.Abs(sum / n - want));
             }
         }
-        // Bound 6.6 levels = sqrt(2 x 22): shipped worst 2, fog centred wide (2 to 16 m) 22, linear fog 23, FogNear 6 42, FogFar 18 67, fog off 203, separation 11.
+        // Bound 4.7 levels = sqrt(1 x 22): shipped worst 1, fog linear 22, fog centred wide (2 to 16 m) 22, FogNear 6 42, FogFar 18 67, fog off 203, separation 22.
         // (Round-to-nearest reads 4 and the 12-bit post 8 here; the first is the dither line's claim.)
         Report("fog: mean level off the fogged colour at 6, 9 and 12 m", worst, FogLevels);
         Check(worst <= FogLevels, "fog", $"a wall at 6, 9 or 12 m reads {worst:F1} levels from white fogged by the literal smoothstep of 4 to 14 m toward the background");
@@ -513,7 +526,7 @@ public partial class RenderCheck : Node
             samples++;
         }
         double lightErr = samples > 100 ? err / samples : double.PositiveInfinity;
-        // Bound 11 levels = sqrt(4.45 x 27.13): shipped worst 4.45, light per pixel 27.13, separation 6.1. (The 12-bit post reads 8.51.)
+        // Bound 10.5 levels = sqrt(4.04 x 27.04): shipped worst 4.04, light per pixel 27.04, separation 6.7. (The 12-bit post reads 8.02.)
         Report($"light: mean red level off the Gouraud blend over {samples} px", lightErr, LightLevels);
         Check(lightErr <= LightLevels, "light", $"red along a row of a triangle is {lightErr:F1} levels from the blend of its corners' light ({samples} px): the light is not per vertex");
         lit.QueueFree();
@@ -537,7 +550,7 @@ public partial class RenderCheck : Node
         for (int y = Height / 2 - 150; y < Height / 2 + 150; y++)
             for (int x = Width / 2 - 200; x < Width / 2 + 200; x++) { if (sheetFrame.Luma(x, y) is > 60 and < 190) grey++; all++; }
         double share = 100.0 * grey / all;
-        // Bound 6.5 percent = sqrt(0.5 x 84.44): shipped 0 (counted as half a percent, lodur:ruling:deterministic-bound-zero-reading), linear filter 84.44, nearest with mipmaps 100, separation 169.
+        // Bound 6.5 percent = sqrt(0.5 x 84.73): shipped 0 (counted as half a percent, lodur:ruling:deterministic-bound-zero-reading), linear filter 84.73, nearest with mipmaps 100, separation 169.
         Report("mips: percent of a minified checker that is neither black nor white", share, MipPercent);
         Check(share <= MipPercent, "mips", $"{share:F1}% of a minified checker is grey: the sampler reads mipmaps or filters");
 

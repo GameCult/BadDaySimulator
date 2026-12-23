@@ -7,8 +7,9 @@ namespace BadDay.Client;
 /// The scene's look: PlayStation-1-era 3D (lodur:ruling:bds-look-ps1-anatomy, lodur:ruling:bds-native-res-ps1-surface,
 /// lodur:ruling:bds-native-res-keep-dither). Every number the look has is here. ps1.gdshader draws every surface (vertices snapped to the
 /// coarse virtual grid, affine texture, unfiltered texels, Gouraud light and fog, all per vertex) and ps1_post.gdshader the native-resolution
-/// framebuffer (15-bit colour and 4x4 ordered dither per native pixel). Colours are raw sRGB values: the console's arithmetic had no colour
-/// management and neither does the shader.
+/// framebuffer (15-bit colour and 4x4 ordered dither per native pixel). Surface arithmetic runs in raw sRGB values without colour management
+/// (<c>no : source_color</c>); when <c>OUTPUT_IS_SRGB</c> is false (Forward+, <c>hdr_2d=false</c>), <c>ps1.gdshader</c> converts <c>ALBEDO</c>
+/// via <c>srgb_to_linear</c> while <c>ps1_post.gdshader</c> stays in sRGB space (<c>TRANSLUCENT</c> <c>blend_mix</c> executes in linear space).
 /// </summary>
 public static class Look
 {
