@@ -1,0 +1,1387 @@
+using System;
+using System.Collections.Generic;
+using BadDay.Core;
+using BadDay.Ymir;
+using Godot;
+using Lodur;
+
+namespace BadDay.Client;
+
+public enum EditorTool
+{
+    SelectMove = 0,
+    Grab = 1,
+    Poke = 2,
+    Knife = 3,
+    Weld = 4,
+}
+
+/// <summary>
+/// Single client coordinator over <see cref="SandboxSession"/> and caller-owned <see cref="SandboxSceneStore"/>.
+/// Owns transport, active tool, selection, UI-remembered toggle intensities, and viewport picking/dragging.
+/// </summary>
+public partial class EditorMain : Node3D
+{
+    private const float PickRayLength = 40f;
+    private const float EmitterPickRadius = 0.18f;
+
+    public readonly record struct PickHit(
+        bool Hit,
+        bool IsGround,
+        string? EntityId,
+        int PartIndex,
+        SandboxEntityKind? Kind,
+        Vector3 Point,
+        Vector3 Normal,
+        float Distance);
+
+    private readonly List<SandboxEvent> _events = new();
+    private readonly Dictionary<string, double> _painBoxRestoreIntensity = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, double> _emitterRestoreIntensity = new(StringComparer.Ordinal);
+    private readonly SandboxEvent[] _eventScratch = new SandboxEvent[16];
+
+    private SandboxSceneStore? _store;
+    private SandboxSession? _session;
+    private BodyRenderer _bodies = null!;
+    private BloodRenderer _blood = null!;
+    private EditorMarkers _markers = null!;
+    private OrbitCamera _camera = null!;
+    private EditorUi _ui = null!;
+
+    private string? _dragEntityId;
+    private SandboxEntityKind _dragKind;
+    private Vector3 _dragPlaneOrigin;
+    private Vector3 _dragStartHit;
+    private Vector3 _dragStartEntityPos;
+    private Vector3 _fellaDragDelta;
+    private bool _dragShift;
+
+    private bool _grabbing;
+    private Vector3 _grabPlanePoint;
+
+    private string? _weldSourceEntityId;
+    private int _weldSourcePartIndex = -1;
+    private Vector3 _weldSourcePoint;
+
+    private int _spawnRingIndex;
+
+    public string? StorePath { get; set; }
+    public string? Failure { get; private set; }
+    public SandboxSession Session => _session ?? throw new InvalidOperationException($"EditorMain has no session ({Failure ?? "before _Ready"}).");
+    public BodyRenderer Bodies => _bodies;
+    public BloodRenderer Blood => _blood;
+    public EditorMarkers Markers => _markers;
+    public OrbitCamera Camera => _camera;
+    public EditorUi Ui => _ui;
+
+    public EditorTool Tool { get; private set; } = EditorTool.SelectMove;
+    public string? SelectedEntityId { get; private set; }
+    public string? SelectedJointId { get; private set; }
+    public string? WeldSourceEntityId => _weldSourceEntityId;
+    public double TimeScale { get; private set; } = 1.0;
+    public Vector2 SnapRes { get; private set; }
+    public string StatusMessage { get; private set; } = "Ready";
+    public string ActiveStorePath { get; private set; } = string.Empty;
+
+    public override void _Ready()
+    {
+        Look.Apply();
+        _bodies = new BodyRenderer
+        {
+            Name = "Bodies",
+            PartResolver = id => _session?.PartOf(id),
+        };
+        AddChild(_bodies);
+
+        _blood = new BloodRenderer { Name = "Blood" };
+        AddChild(_blood);
+
+        _markers = new EditorMarkers { Name = "Markers" };
+        AddChild(_markers);
+
+        _camera = new OrbitCamera
+        {
+            Name = "Camera",
+            Pivot = GetOrbitPivot,
+        };
+        AddChild(_camera);
+        AddChild(Look.World());
+
+        if (string.IsNullOrWhiteSpace(StorePath))
+        {
+            foreach (var arg in OS.GetCmdlineUserArgs())
+            {
+                if (arg.StartsWith("--store=", StringComparison.Ordinal))
+                    StorePath = arg["--store=".Length..];
+            }
+        }
+        ActiveStorePath = string.IsNullOrWhiteSpace(StorePath)
+            ? ProjectSettings.GlobalizePath("user://bds_scenes.cc")
+            : StorePath;
+
+        try
+        {
+            _store = new SandboxSceneStore(ActiveStorePath);
+            _session = new SandboxSession(_store);
+        }
+        catch (Exception e)
+        {
+            Failure = $"{e.GetType().Name}: {e.Message}";
+            StatusMessage = $"Startup failed: {Failure}";
+            GD.PushError($"BadDay Editor: cannot start session: {e}");
+        }
+
+        _ui = new EditorUi(this) { Name = "EditorUi" };
+        AddChild(_ui);
+        AddChild(Look.CreatePost());
+        SetSnapGrid();
+        GetWindow().SizeChanged += SetSnapGrid;
+
+        if (_session is not null)
+        {
+            LoadPreset("preset:pain-box-chamber");
+        }
+        else
+        {
+            _ui.Refresh();
+        }
+    }
+
+    public override void _ExitTree()
+    {
+        if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetSnapGrid;
+        Engine.PhysicsTicksPerSecond = StepsPerSecond(1.0);
+        Input.SetCustomMouseCursor(null);
+        _session?.Dispose();
+        _session = null;
+        _store?.Dispose();
+        _store = null;
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (_session is null) return;
+        if (_session.Mode == SandboxMode.Play)
+        {
+            _session.Step();
+            Present(teleport: false);
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_session is null) return;
+        _ui.UpdateLiveReadouts();
+    }
+
+    private static int StepsPerSecond(double scale) => (int)Math.Round(scale / SandboxSession.TickSeconds);
+
+    private void SetSnapGrid()
+    {
+        var size = GetWindow().Size;
+        SnapRes = Look.ComputeSnapRes(size);
+        Look.Set("ps1_snap_res", SnapRes);
+    }
+
+    private Vector3? GetOrbitPivot()
+    {
+        if (_session is null) return null;
+        if (SelectedEntityId is { } id)
+        {
+            foreach (var e in _session.Entities)
+            {
+                if (e.Id != id) continue;
+                return e.Kind switch
+                {
+                    SandboxEntityKind.Fella => (_bodies.SkinOf(id)?.Centre ?? _bodies.EntityPoseOf(id)?.Origin ?? new Vector3(e.X, e.Y + 0.9f, e.Z)) + _fellaDragDelta,
+                    SandboxEntityKind.Prop => _bodies.EntityPoseOf(id)?.Origin ?? new Vector3(e.X, e.Y, e.Z),
+                    _ => new Vector3(e.X, e.Y, e.Z),
+                };
+            }
+        }
+        if (SelectedJointId is { } jid)
+        {
+            foreach (var j in _session.Joints)
+            {
+                if (j.Id == jid) return new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
+            }
+        }
+        return _bodies.PuppetCentre ?? _camera.ViewCentre;
+    }
+
+    public SandboxEntityDef? GetEntityLiveDef(string id)
+    {
+        if (_session is null) return null;
+        foreach (var e in _session.Entities)
+        {
+            if (e.Id == id) return e;
+        }
+        return null;
+    }
+
+    public SandboxEntityDef? GetEntityAuthoredDef(string id)
+    {
+        if (_session is null) return null;
+        foreach (var e in _session.ExportScene().Entities)
+        {
+            if (e.Id == id) return e;
+        }
+        return null;
+    }
+
+    public SandboxJointDef? GetJointDef(string id)
+    {
+        if (_session is null) return null;
+        foreach (var j in _session.Joints)
+        {
+            if (j.Id == id) return j;
+        }
+        return null;
+    }
+
+    public void SetStatus(string message)
+    {
+        StatusMessage = message;
+        _ui.SetStatusText(message);
+    }
+
+    // --- Transport & TimeScale ---
+
+    public void TogglePlayPause()
+    {
+        if (_session is null) return;
+        if (_session.Mode == SandboxMode.Play) _session.Pause();
+        else _session.Play();
+        SetStatus(_session.Mode == SandboxMode.Play ? "Playing" : "Paused");
+        _ui.Refresh();
+    }
+
+    public void StepOnce()
+    {
+        if (_session is null) return;
+        _session.StepOnce();
+        Present(teleport: false);
+        SetStatus($"Stepped to tick {_session.TickIndex}");
+    }
+
+    public void ResetScene()
+    {
+        if (_session is null) return;
+        CancelInteractions();
+        _session.ResetToSetup();
+        _events.Clear();
+        EnsureValidSelection();
+        Present(teleport: true);
+        SetStatus("Reset to Edit setup");
+    }
+
+    public void SetTimeScale(double scale)
+    {
+        TimeScale = scale;
+        Engine.PhysicsTicksPerSecond = StepsPerSecond(scale);
+        _ui.Refresh();
+        SetStatus($"Time scale {scale:0.##}x ({Engine.PhysicsTicksPerSecond} Hz)");
+    }
+
+    // --- Scene Catalog & CultCache (.cc) ---
+
+    public void LoadPreset(string presetKey)
+    {
+        if (_session is null) return;
+        SandboxPresetEntry? found = null;
+        foreach (var p in SandboxPresets.All)
+        {
+            if (p.Key == presetKey) { found = p; break; }
+        }
+        if (found is null)
+        {
+            SetStatus($"Unknown preset '{presetKey}'");
+            return;
+        }
+
+        CancelInteractions();
+        _painBoxRestoreIntensity.Clear();
+        _emitterRestoreIntensity.Clear();
+        _events.Clear();
+        var def = found.Build();
+        _session.LoadScene(def);
+        _spawnRingIndex = 0;
+        SelectedJointId = null;
+        SelectedEntityId = _session.Entities.Count > 0 ? _session.Entities[0].Id : null;
+        _ui.SetSceneName(def.Name);
+        Present(teleport: true);
+        SetStatus($"Loaded preset: {def.Name}");
+    }
+
+    public bool SaveSceneToStore(string key, string sceneName)
+    {
+        if (_session is null) return false;
+        try
+        {
+            string trimmedName = string.IsNullOrWhiteSpace(sceneName) ? "Untitled" : sceneName.Trim();
+            string recordKey = string.IsNullOrWhiteSpace(key) ? Slugify(trimmedName) : key.Trim();
+            _session.SaveScene(recordKey, trimmedName);
+            _ui.SetSceneName(trimmedName);
+            _ui.RefreshSavedScenes(selectKey: recordKey);
+            SetStatus($"Saved '{trimmedName}' ({recordKey}) to .cc");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Save failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    public bool LoadSceneFromStore(string key)
+    {
+        if (_session is null || string.IsNullOrWhiteSpace(key)) return false;
+        try
+        {
+            CancelInteractions();
+            if (!_session.LoadSavedScene(key))
+            {
+                SetStatus($"Scene '{key}' not found in .cc store");
+                return false;
+            }
+            _painBoxRestoreIntensity.Clear();
+            _emitterRestoreIntensity.Clear();
+            _events.Clear();
+            var exported = _session.ExportScene();
+            SelectedJointId = null;
+            SelectedEntityId = _session.Entities.Count > 0 ? _session.Entities[0].Id : null;
+            _ui.SetSceneName(exported.Name);
+            Present(teleport: true);
+            SetStatus($"Loaded '{exported.Name}' from .cc");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Load failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    public bool DeleteSceneFromStore(string key)
+    {
+        if (_session is null || string.IsNullOrWhiteSpace(key)) return false;
+        try
+        {
+            bool deleted = _session.DeleteSavedScene(key);
+            _ui.RefreshSavedScenes();
+            SetStatus(deleted ? $"Deleted saved scene '{key}'" : $"Scene '{key}' not found");
+            return deleted;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Delete failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    // --- Tools & Selection ---
+
+    public void SetTool(EditorTool tool)
+    {
+        if (_grabbing)
+        {
+            _session?.EndGrab();
+            _grabbing = false;
+        }
+        _dragEntityId = null;
+        _fellaDragDelta = Vector3.Zero;
+        _weldSourceEntityId = null;
+        _weldSourcePartIndex = -1;
+
+        Tool = tool;
+        if (tool == EditorTool.Knife)
+            Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.KnifeCursor()), Input.CursorShape.Arrow, Vector2.Zero);
+        else
+            Input.SetCustomMouseCursor(null);
+
+        SyncMarkersOnly();
+        _ui.Refresh();
+        SetStatus($"Tool: {tool}");
+    }
+
+    public void SelectEntity(string? entityId)
+    {
+        SelectedEntityId = entityId;
+        SelectedJointId = null;
+        SyncMarkersOnly();
+        _ui.Refresh();
+    }
+
+    public void SelectJoint(string? jointId)
+    {
+        SelectedJointId = jointId;
+        SelectedEntityId = null;
+        SyncMarkersOnly();
+        _ui.Refresh();
+    }
+
+    public void FocusSelected()
+    {
+        if (GetOrbitPivot() is { } target)
+        {
+            _camera.Focus(target, 2.2f);
+            SetStatus("Focused camera on selection");
+        }
+    }
+
+    public string? DuplicateSelected()
+    {
+        if (_session is null || SelectedEntityId is null) return null;
+        try
+        {
+            var newId = _session.DuplicateEntity(SelectedEntityId, (0.6f, 0f, 0.4f));
+            SelectedEntityId = newId;
+            SelectedJointId = null;
+            Present(teleport: true);
+            SetStatus($"Duplicated -> {newId}");
+            return newId;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Duplicate failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    public bool DeleteSelected()
+    {
+        if (_session is null) return false;
+        try
+        {
+            if (SelectedEntityId is { } eid)
+            {
+                if (_weldSourceEntityId == eid)
+                {
+                    _weldSourceEntityId = null;
+                    _weldSourcePartIndex = -1;
+                }
+                bool ok = _session.RemoveEntity(eid);
+                if (ok)
+                {
+                    SelectedEntityId = null;
+                    Present(teleport: true);
+                    SetStatus($"Removed entity {eid}");
+                }
+                return ok;
+            }
+            if (SelectedJointId is { } jid)
+            {
+                bool ok = _session.RemoveJoint(jid);
+                if (ok)
+                {
+                    SelectedJointId = null;
+                    Present(teleport: false);
+                    SetStatus($"Removed joint {jid}");
+                }
+                return ok;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Delete failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    // --- Spawns (Asset Browser) ---
+
+    private (float X, float Z) NextSpawnXZ()
+    {
+        int idx = _spawnRingIndex++;
+        float angle = idx * 0.9f;
+        float radius = 1.1f + (idx % 3) * 0.35f;
+        return (MathF.Round(MathF.Cos(angle) * radius, 2), MathF.Round(MathF.Sin(angle) * radius, 2));
+    }
+
+    public string? SpawnFellaAsset(FellaBrainKind brain, bool restrained, string label)
+    {
+        if (_session is null) return null;
+        try
+        {
+            var (x, z) = NextSpawnXZ();
+            var id = _session.SpawnFella((x, 0f, z), brain, restrained: restrained, name: label);
+            SelectedEntityId = id;
+            SelectedJointId = null;
+            Present(teleport: true);
+            SetStatus($"Spawned {label} ({id})");
+            return id;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Spawn failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    public string? SpawnPropAsset(SandboxPropShape shape, float y, (float X, float Y, float Z) size, float density, bool frozen, string label)
+    {
+        if (_session is null) return null;
+        try
+        {
+            var (x, z) = NextSpawnXZ();
+            var id = _session.SpawnProp(shape, (x, y, z), size, density: density, frozen: frozen, name: label);
+            SelectedEntityId = id;
+            SelectedJointId = null;
+            Present(teleport: true);
+            SetStatus($"Spawned {label} ({id})");
+            return id;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Spawn failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    public string? SpawnPainBoxAsset()
+    {
+        if (_session is null) return null;
+        try
+        {
+            var (x, z) = NextSpawnXZ();
+            var id = _session.SpawnPainBox((x, 1.1f, z), (0.20f, 0.20f, 0.20f), intensity: 0.8, name: "Pain Box");
+            SelectedEntityId = id;
+            SelectedJointId = null;
+            Present(teleport: true);
+            SetStatus($"Spawned Pain Box ({id})");
+            return id;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Spawn failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    public string? SpawnEmitterAsset(Channel channel)
+    {
+        if (_session is null) return null;
+        try
+        {
+            var (x, z) = NextSpawnXZ();
+            string label = channel == Channel.Audio ? "Audio Emitter" : "Visual Emitter";
+            var id = _session.SpawnEmitter(channel, (x, 1.4f, z), radius: 10f, intensity: 0.4, name: label);
+            SelectedEntityId = id;
+            SelectedJointId = null;
+            Present(teleport: true);
+            SetStatus($"Spawned {label} ({id})");
+            return id;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Spawn failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    // --- Inspector Mutations ---
+
+    public void RenameEntity(string id, string name)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.RenameEntity(id, name.Trim());
+            _ui.Refresh();
+            SetStatus($"Renamed {id} -> {name.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Rename failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEntityFrozen(string id, bool frozen)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetEntityFrozen(id, frozen);
+            Present(teleport: false);
+            SetStatus($"{id} Frozen={frozen}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Freeze failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEntityTransform(string id, Vector3 position)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetEntityTransform(id, (position.X, position.Y, position.Z));
+            Present(teleport: true);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Transform failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetPropSize(string id, Vector3 size)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetPropSize(id, (size.X, size.Y, size.Z));
+            Present(teleport: true);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Resize failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetFellaBrain(string id, FellaBrainKind brain)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetFellaBrain(id, brain);
+            Present(teleport: false);
+            SetStatus($"{id} Brain={brain}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"SetBrain failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void ReleaseFellaRestraints(string id)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.ReleaseFellaRestraints(id);
+            Present(teleport: false);
+            SetStatus($"{id} restraints released");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Release failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetPainBoxEnabled(string id, bool enabled)
+    {
+        if (_session is null) return;
+        var def = GetEntityLiveDef(id);
+        if (def is null) return;
+        try
+        {
+            if (enabled)
+            {
+                double restore = _painBoxRestoreIntensity.TryGetValue(id, out double v) && v > 0.0 ? v : 0.8;
+                _session.SetPainBoxIntensity(id, restore);
+            }
+            else
+            {
+                if (def.Intensity > 0.0) _painBoxRestoreIntensity[id] = def.Intensity;
+                _session.SetPainBoxIntensity(id, 0.0);
+            }
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"PainBox toggle failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetPainBoxIntensity(string id, double intensity)
+    {
+        if (_session is null) return;
+        try
+        {
+            if (intensity > 0.0) _painBoxRestoreIntensity[id] = intensity;
+            _session.SetPainBoxIntensity(id, intensity);
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"PainBox intensity failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetPainBoxExtents(string id, Vector3 halfExtents)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetPainBoxExtents(id, (halfExtents.X, halfExtents.Y, halfExtents.Z));
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"PainBox extents failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEmitterSilenced(string id, bool silenced)
+    {
+        if (_session is null) return;
+        var def = GetEntityLiveDef(id);
+        if (def is null) return;
+        try
+        {
+            if (silenced)
+            {
+                if (def.Intensity > 0.0) _emitterRestoreIntensity[id] = def.Intensity;
+                _session.SetEmitterIntensity(id, 0.0);
+            }
+            else
+            {
+                double restore = _emitterRestoreIntensity.TryGetValue(id, out double v) && v > 0.0 ? v : 0.3;
+                _session.SetEmitterIntensity(id, restore);
+            }
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Emitter silence failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEmitterIntensity(string id, double intensity)
+    {
+        if (_session is null) return;
+        try
+        {
+            if (intensity > 0.0) _emitterRestoreIntensity[id] = intensity;
+            _session.SetEmitterIntensity(id, intensity);
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Emitter intensity failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEmitterChannel(string id, Channel channel)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetEmitterChannel(id, channel);
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Emitter channel failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void SetEmitterRadius(string id, float radius)
+    {
+        if (_session is null) return;
+        try
+        {
+            _session.SetEmitterRadius(id, radius);
+            Present(teleport: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Emitter radius failed: {ex.Message}");
+            _ui.Refresh();
+        }
+    }
+
+    public void RemoveJoint(string jointId)
+    {
+        if (_session is null) return;
+        if (_session.RemoveJoint(jointId))
+        {
+            if (SelectedJointId == jointId) SelectedJointId = null;
+            Present(teleport: false);
+            SetStatus($"Removed joint {jointId}");
+        }
+    }
+
+    // --- Viewport Raycast Picking & Input ---
+
+    public PickHit PickAt(Vector2 screenPoint, bool includeMarkers)
+    {
+        if (_session is null) return default;
+        var origin = _camera.ProjectRayOrigin(screenPoint);
+        var dir = _camera.ProjectRayNormal(screenPoint);
+        var rayVec = dir * PickRayLength;
+
+        float bestDist = PickRayLength + 1f;
+        PickHit best = default;
+
+        var physHit = _session.Raycast(new BodyPoint(origin.X, origin.Y, origin.Z), new BodyPoint(rayVec.X, rayVec.Y, rayVec.Z));
+        if (physHit is { } ph)
+        {
+            var pt = new Vector3(ph.Point.X, ph.Point.Y, ph.Point.Z);
+            var nm = new Vector3(ph.Normal.X, ph.Normal.Y, ph.Normal.Z);
+            float dist = origin.DistanceTo(pt);
+            bestDist = dist;
+            SandboxEntityKind? kind = ph.IsGround ? null : GetEntityLiveDef(ph.EntityId)?.Kind;
+            best = new PickHit(true, ph.IsGround, ph.IsGround ? null : ph.EntityId, ph.PartIndex, kind, pt, nm, dist);
+        }
+
+        if (includeMarkers)
+        {
+            foreach (var e in _session.Entities)
+            {
+                if (e.Kind == SandboxEntityKind.PainBox)
+                {
+                    var center = new Vector3(e.X, e.Y, e.Z);
+                    var q = new Quaternion(e.RotX, e.RotY, e.RotZ, e.RotW);
+                    if (q.LengthSquared() < 1e-8f) q = Quaternion.Identity; else q = q.Normalized();
+                    var half = new Vector3(e.SizeX, e.SizeY, e.SizeZ);
+                    if (RayOrientedBox(origin, dir, center, new Basis(q), half, out float t, out var localNormal) && t < bestDist)
+                    {
+                        bestDist = t;
+                        best = new PickHit(true, false, e.Id, -1, SandboxEntityKind.PainBox, origin + dir * t, new Basis(q) * localNormal, t);
+                    }
+                }
+                else if (e.Kind == SandboxEntityKind.Emitter)
+                {
+                    var center = new Vector3(e.X, e.Y, e.Z);
+                    if (RaySphere(origin, dir, center, EmitterPickRadius, out float t) && t < bestDist)
+                    {
+                        bestDist = t;
+                        var pt = origin + dir * t;
+                        var nm = (pt - center).Normalized();
+                        best = new PickHit(true, false, e.Id, -1, SandboxEntityKind.Emitter, pt, nm, t);
+                    }
+                }
+            }
+        }
+
+        return best;
+    }
+
+    public override void _UnhandledInput(InputEvent e)
+    {
+        if (_session is null) return;
+
+        if (e is InputEventKey { Pressed: true, Echo: false } key)
+        {
+            var focusOwner = GetViewport().GuiGetFocusOwner();
+            if (focusOwner is LineEdit or TextEdit) return;
+
+            switch (key.Keycode)
+            {
+                case Key.Space:
+                    TogglePlayPause();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Period:
+                    StepOnce();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.R:
+                    ResetScene();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.F:
+                    FocusSelected();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key1:
+                    SetTool(EditorTool.SelectMove);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key2:
+                    SetTool(EditorTool.Grab);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key3:
+                    SetTool(EditorTool.Poke);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key4:
+                    SetTool(EditorTool.Knife);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key5:
+                    SetTool(EditorTool.Weld);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Delete:
+                    DeleteSelected();
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.D when key.CtrlPressed:
+                    DuplicateSelected();
+                    GetViewport().SetInputAsHandled();
+                    return;
+            }
+        }
+
+        switch (e)
+        {
+            case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } press when !OrbitCamera.Binds(press):
+                HandleLeftPress(press.Position, press.ShiftPressed);
+                GetViewport().SetInputAsHandled();
+                break;
+
+            case InputEventMouseMotion motion:
+                HandleMouseMove(motion.Position, motion.ShiftPressed);
+                break;
+
+            case InputEventMouseButton { Pressed: false, ButtonIndex: MouseButton.Left }:
+                HandleLeftRelease();
+                break;
+        }
+    }
+
+    private void HandleLeftPress(Vector2 screenPos, bool shiftPressed)
+    {
+        if (_session is null) return;
+
+        switch (Tool)
+        {
+            case EditorTool.SelectMove:
+            {
+                var hit = PickAt(screenPos, includeMarkers: true);
+                if (!hit.Hit || hit.IsGround || hit.EntityId is null)
+                {
+                    SelectedEntityId = null;
+                    SelectedJointId = null;
+                    SyncMarkersOnly();
+                    _ui.Refresh();
+                    return;
+                }
+
+                SelectedEntityId = hit.EntityId;
+                SelectedJointId = null;
+                var kind = hit.Kind ?? SandboxEntityKind.Prop;
+                if (kind == SandboxEntityKind.Fella && _session.Mode != SandboxMode.Edit)
+                {
+                    SyncMarkersOnly();
+                    _ui.Refresh();
+                    SetStatus("Fella selected (switch to Edit via Reset to move, or use Grab in Play)");
+                    return;
+                }
+
+                var def = kind == SandboxEntityKind.Fella ? GetEntityAuthoredDef(hit.EntityId) : GetEntityLiveDef(hit.EntityId);
+                if (def is not null)
+                {
+                    _dragEntityId = hit.EntityId;
+                    _dragKind = kind;
+                    _dragPlaneOrigin = hit.Point;
+                    _dragStartEntityPos = new Vector3(def.X, def.Y, def.Z);
+                    _fellaDragDelta = Vector3.Zero;
+                    _dragShift = shiftPressed;
+                    _dragStartHit = IntersectDragPlane(screenPos, _dragPlaneOrigin, shiftPressed) ?? hit.Point;
+                }
+                SyncMarkersOnly();
+                _ui.Refresh();
+                break;
+            }
+
+            case EditorTool.Grab:
+            {
+                var hit = PickAt(screenPos, includeMarkers: false);
+                if (!hit.Hit || hit.IsGround || hit.EntityId is null) return;
+                SelectedEntityId = hit.EntityId;
+                SelectedJointId = null;
+                try
+                {
+                    _session.BeginGrab(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z));
+                    _grabbing = true;
+                    _grabPlanePoint = hit.Point;
+                    _ui.Refresh();
+                    SetStatus(_session.Mode == SandboxMode.Play ? $"Grabbing {hit.EntityId}" : $"Grabbing {hit.EntityId} (press Space to Play)");
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Grab failed: {ex.Message}");
+                }
+                break;
+            }
+
+            case EditorTool.Poke:
+            {
+                var hit = PickAt(screenPos, includeMarkers: false);
+                if (!hit.Hit || hit.IsGround || hit.EntityId is null) return;
+                SelectedEntityId = hit.EntityId;
+                SelectedJointId = null;
+                var dir = _camera.ProjectRayNormal(screenPos) * 20f;
+                try
+                {
+                    _session.Poke(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(dir.X, dir.Y, dir.Z));
+                    Present(teleport: false);
+                    SetStatus($"Poked {hit.EntityId}");
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Poke failed: {ex.Message}");
+                }
+                break;
+            }
+
+            case EditorTool.Knife:
+            {
+                var hit = PickAt(screenPos, includeMarkers: false);
+                if (!hit.Hit || hit.IsGround || hit.EntityId is null || hit.PartIndex < 0)
+                {
+                    SetStatus("Knife: click a Fella body part to cut");
+                    return;
+                }
+                SelectedEntityId = hit.EntityId;
+                SelectedJointId = null;
+                bool cut = _session.Wound(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z), WoundTool.Knife);
+                Present(teleport: false);
+                var part = SeatedPuppet.Plan.Parts[hit.PartIndex];
+                SetStatus(cut ? $"Cut {hit.EntityId} ({part.Label})" : $"Cut missed tissue on {part.Label}");
+                break;
+            }
+
+            case EditorTool.Weld:
+            {
+                var hit = PickAt(screenPos, includeMarkers: false);
+                if (_weldSourceEntityId is null)
+                {
+                    if (!hit.Hit || hit.IsGround || hit.EntityId is null)
+                    {
+                        SetStatus("Weld: click first Fella or Prop");
+                        return;
+                    }
+                    _weldSourceEntityId = hit.EntityId;
+                    _weldSourcePartIndex = hit.PartIndex;
+                    _weldSourcePoint = hit.Point;
+                    SyncMarkersOnly();
+                    SetStatus($"Weld source: {hit.EntityId} — click target entity or ground");
+                }
+                else
+                {
+                    if (!hit.Hit)
+                    {
+                        _weldSourceEntityId = null;
+                        _weldSourcePartIndex = -1;
+                        SyncMarkersOnly();
+                        SetStatus("Weld cancelled");
+                        return;
+                    }
+                    if (!hit.IsGround && hit.EntityId == _weldSourceEntityId)
+                    {
+                        _weldSourceEntityId = null;
+                        _weldSourcePartIndex = -1;
+                        SyncMarkersOnly();
+                        SetStatus("Weld cancelled (cannot weld entity to itself)");
+                        return;
+                    }
+                    string? entityBId = hit.IsGround ? null : hit.EntityId;
+                    int? partBIndex = hit.IsGround ? null : (hit.PartIndex >= 0 ? hit.PartIndex : null);
+                    var anchor = hit.IsGround ? _weldSourcePoint : (_weldSourcePoint + hit.Point) * 0.5f;
+                    try
+                    {
+                        string jid = _session.CreateJoint(
+                            SandboxJointKind.Weld,
+                            _weldSourceEntityId,
+                            _weldSourcePartIndex,
+                            entityBId,
+                            partBIndex,
+                            (anchor.X, anchor.Y, anchor.Z));
+                        _weldSourceEntityId = null;
+                        _weldSourcePartIndex = -1;
+                        SelectedEntityId = null;
+                        SelectedJointId = jid;
+                        Present(teleport: false);
+                        SetStatus($"Welded -> {jid}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _weldSourceEntityId = null;
+                        _weldSourcePartIndex = -1;
+                        SyncMarkersOnly();
+                        SetStatus($"Weld failed: {ex.Message}");
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    private void HandleMouseMove(Vector2 screenPos, bool shiftPressed)
+    {
+        if (_session is null) return;
+
+        if (_grabbing)
+        {
+            var camForward = -_camera.GlobalTransform.Basis.Z;
+            if (IntersectPlane(_camera.ProjectRayOrigin(screenPos), _camera.ProjectRayNormal(screenPos), _grabPlanePoint, camForward, out var hitPt))
+            {
+                _session.MoveGrab(new BodyPoint(hitPt.X, hitPt.Y, hitPt.Z));
+            }
+            return;
+        }
+
+        if (_dragEntityId is { } id)
+        {
+            if (shiftPressed != _dragShift)
+            {
+                _dragShift = shiftPressed;
+                if (_dragKind == SandboxEntityKind.Fella)
+                {
+                    _dragStartEntityPos += _fellaDragDelta;
+                    _fellaDragDelta = Vector3.Zero;
+                }
+                else if (GetEntityLiveDef(id) is { } cur)
+                {
+                    _dragStartEntityPos = new Vector3(cur.X, cur.Y, cur.Z);
+                }
+                _dragPlaneOrigin = _dragStartEntityPos;
+                _dragStartHit = IntersectDragPlane(screenPos, _dragPlaneOrigin, shiftPressed) ?? _dragPlaneOrigin;
+                return;
+            }
+
+            if (IntersectDragPlane(screenPos, _dragPlaneOrigin, shiftPressed) is not { } planePt) return;
+            var delta = planePt - _dragStartHit;
+            if (_dragKind == SandboxEntityKind.Fella)
+            {
+                _fellaDragDelta = delta;
+                SyncMarkersOnly();
+            }
+            else
+            {
+                var next = _dragStartEntityPos + delta;
+                try
+                {
+                    _session.SetEntityTransform(id, (next.X, next.Y, next.Z));
+                    Present(teleport: true);
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Move failed: {ex.Message}");
+                    _dragEntityId = null;
+                }
+            }
+        }
+    }
+
+    private void HandleLeftRelease()
+    {
+        if (_grabbing)
+        {
+            _session?.EndGrab();
+            _grabbing = false;
+        }
+
+        if (_dragEntityId is { } id)
+        {
+            _dragEntityId = null;
+            if (_dragKind == SandboxEntityKind.Fella)
+            {
+                var delta = _fellaDragDelta;
+                _fellaDragDelta = Vector3.Zero;
+                if (delta.LengthSquared() > 1e-6f && _session is not null && _session.Mode == SandboxMode.Edit)
+                {
+                    var next = _dragStartEntityPos + delta;
+                    try
+                    {
+                        _session.SetEntityTransform(id, (next.X, next.Y, next.Z));
+                        Present(teleport: true);
+                        SetStatus($"Moved {id} to ({next.X:0.00}, {next.Y:0.00}, {next.Z:0.00})");
+                    }
+                    catch (Exception ex)
+                    {
+                        SyncMarkersOnly();
+                        SetStatus($"Move failed: {ex.Message}");
+                    }
+                }
+                else
+                {
+                    SyncMarkersOnly();
+                }
+            }
+        }
+    }
+
+    private Vector3? IntersectDragPlane(Vector2 screenPos, Vector3 planeOrigin, bool vertical)
+    {
+        var rayOrigin = _camera.ProjectRayOrigin(screenPos);
+        var rayDir = _camera.ProjectRayNormal(screenPos);
+        Vector3 normal;
+        if (vertical)
+        {
+            var fwd = -_camera.GlobalTransform.Basis.Z;
+            normal = new Vector3(fwd.X, 0f, fwd.Z);
+            if (normal.LengthSquared() < 1e-4f) normal = Vector3.Back;
+            else normal = normal.Normalized();
+        }
+        else
+        {
+            normal = Vector3.Up;
+        }
+        return IntersectPlane(rayOrigin, rayDir, planeOrigin, normal, out var pt) ? pt : null;
+    }
+
+    private static bool IntersectPlane(Vector3 rayOrigin, Vector3 rayDir, Vector3 planePoint, Vector3 planeNormal, out Vector3 hit)
+    {
+        float denom = rayDir.Dot(planeNormal);
+        if (MathF.Abs(denom) < 1e-5f)
+        {
+            hit = default;
+            return false;
+        }
+        float t = (planePoint - rayOrigin).Dot(planeNormal) / denom;
+        if (t < 0f || t > 100f)
+        {
+            hit = default;
+            return false;
+        }
+        hit = rayOrigin + rayDir * t;
+        return true;
+    }
+
+    private static bool RaySphere(Vector3 origin, Vector3 dir, Vector3 center, float radius, out float t)
+    {
+        var oc = origin - center;
+        float b = oc.Dot(dir);
+        float c = oc.Dot(oc) - radius * radius;
+        float disc = b * b - c;
+        if (disc < 0f) { t = 0f; return false; }
+        float sq = MathF.Sqrt(disc);
+        float t0 = -b - sq;
+        if (t0 >= 0f) { t = t0; return true; }
+        float t1 = -b + sq;
+        if (t1 >= 0f) { t = t1; return true; }
+        t = 0f;
+        return false;
+    }
+
+    private static bool RayOrientedBox(Vector3 origin, Vector3 dir, Vector3 center, Basis basis, Vector3 halfExtents, out float tHit, out Vector3 localNormal)
+    {
+        var inv = basis.Transposed();
+        var ro = inv * (origin - center);
+        var rd = inv * dir;
+
+        float tMin = 0f;
+        float tMax = PickRayLength;
+        localNormal = Vector3.Up;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = ro[axis];
+            float d = rd[axis];
+            float h = halfExtents[axis];
+            if (MathF.Abs(d) < 1e-6f)
+            {
+                if (o < -h || o > h) { tHit = 0f; return false; }
+                continue;
+            }
+            float invD = 1f / d;
+            float t1 = (-h - o) * invD;
+            float t2 = (h - o) * invD;
+            var n1 = Vector3.Zero;
+            n1[axis] = -1f;
+            if (t1 > t2)
+            {
+                (t1, t2) = (t2, t1);
+                n1[axis] = 1f;
+            }
+            if (t1 > tMin)
+            {
+                tMin = t1;
+                localNormal = n1;
+            }
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) { tHit = 0f; return false; }
+        }
+        tHit = tMin;
+        return true;
+    }
+
+    private void CancelInteractions()
+    {
+        if (_grabbing)
+        {
+            _session?.EndGrab();
+            _grabbing = false;
+        }
+        _dragEntityId = null;
+        _fellaDragDelta = Vector3.Zero;
+        _weldSourceEntityId = null;
+        _weldSourcePartIndex = -1;
+    }
+
+    private void EnsureValidSelection()
+    {
+        if (_session is null) return;
+        if (SelectedEntityId is not null && GetEntityLiveDef(SelectedEntityId) is null)
+            SelectedEntityId = null;
+        if (SelectedJointId is not null && GetJointDef(SelectedJointId) is null)
+            SelectedJointId = null;
+    }
+
+    private void SyncMarkersOnly()
+    {
+        if (_session is null) return;
+        _markers.Sync(_session, _bodies, SelectedEntityId, SelectedJointId, _weldSourceEntityId, _fellaDragDelta);
+    }
+
+    private void Present(bool teleport)
+    {
+        if (_session is null) return;
+        _bodies.Sync(_session.View, teleport);
+        _blood.Sync(_session.View);
+
+        bool jointChanged = false;
+        int n;
+        while ((n = _session.DrainEvents(_eventScratch)) > 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                var ev = _eventScratch[i];
+                _events.Add(ev);
+                if (ev.BrokenJointId is { } broken)
+                {
+                    jointChanged = true;
+                    if (SelectedJointId == broken) SelectedJointId = null;
+                    SetStatus($"Joint broken: {broken}");
+                }
+            }
+        }
+        if (jointChanged) EnsureValidSelection();
+
+        SyncMarkersOnly();
+        _ui.Refresh();
+    }
+
+    private static string Slugify(string name)
+    {
+        Span<char> buf = stackalloc char[Math.Min(name.Length, 48)];
+        int len = 0;
+        bool lastDash = false;
+        foreach (char ch in name)
+        {
+            if (len >= buf.Length) break;
+            if (char.IsLetterOrDigit(ch))
+            {
+                buf[len++] = char.ToLowerInvariant(ch);
+                lastDash = false;
+            }
+            else if (!lastDash && len > 0)
+            {
+                buf[len++] = '-';
+                lastDash = true;
+            }
+        }
+        while (len > 0 && buf[len - 1] == '-') len--;
+        return len > 0 ? new string(buf[..len]) : "scene";
+    }
+}
