@@ -82,6 +82,7 @@ public partial class EditorMain : Node3D
     public Vector2 SnapRes { get; private set; }
     public string StatusMessage { get; private set; } = "Ready";
     public string ActiveStorePath { get; private set; } = string.Empty;
+    public bool HasActiveViewportDrag => _grabbing || _dragEntityId is not null || (_camera?.IsDragging ?? false);
 
     public override void _Ready()
     {
@@ -878,8 +879,7 @@ public partial class EditorMain : Node3D
 
         if (e is InputEventKey { Pressed: true, Echo: false } key)
         {
-            var focusOwner = GetViewport().GuiGetFocusOwner();
-            if (focusOwner is LineEdit or TextEdit) return;
+            if (_ui.WantsKeyboard || _ui.ImeActive) return;
 
             switch (key.Keycode)
             {
