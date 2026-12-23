@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using BadDay.Ymir;
 using Godot;
 using Lodur;
@@ -15,7 +16,7 @@ namespace BadDay.Client;
 /// </summary>
 public partial class FellaSkin : Node3D
 {
-    public const string AssetPath = "res://fella/fella_skin.glb";
+    public const string ResourceName = "fella_skin.glb";
 
     private const int PositionBytes = 12; // three floats
     private const int NormalBytes = 8;    // octahedral normal and tangent, four 16-bit values each vertex; the tangent is never written
@@ -118,12 +119,20 @@ public partial class FellaSkin : Node3D
 
         var plan = SeatedPuppet.Plan;
         var state = new GltfState();
-        var bytes = Godot.FileAccess.GetFileAsBytes(AssetPath);
-        if (bytes.Length == 0 || new GltfDocument().AppendFromBuffer(bytes, "", state) != Error.Ok) throw new InvalidOperationException($"{AssetPath} cannot be read as glTF");
+        byte[] bytes;
+        using (var stream = typeof(FellaSkin).Assembly.GetManifestResourceStream(ResourceName))
+        {
+            if (stream is null)
+                throw new InvalidOperationException($"Embedded resource '{ResourceName}' not found.");
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            bytes = ms.ToArray();
+        }
+        if (bytes.Length == 0 || new GltfDocument().AppendFromBuffer(bytes, "", state) != Error.Ok) throw new InvalidOperationException($"{ResourceName} cannot be read as glTF");
         var skin = state.GetSkins()[0];
         var nodes = state.GetNodes();
         var joints = skin.Joints;
-        if (joints.Length != plan.Parts.Count) throw new InvalidOperationException($"{AssetPath} has {joints.Length} joints for the plan's {plan.Parts.Count} parts");
+        if (joints.Length != plan.Parts.Count) throw new InvalidOperationException($"{ResourceName} has {joints.Length} joints for the plan's {plan.Parts.Count} parts");
         var partOfJoint = new int[joints.Length];
         var seen = new HashSet<int>();
         for (int j = 0; j < joints.Length; j++)
@@ -132,11 +141,11 @@ public partial class FellaSkin : Node3D
             var dot = name.IndexOf('.');
             var side = dot < 0 ? Lodur.Side.Center : Enum.Parse<Lodur.Side>(name[(dot + 1)..]);
             partOfJoint[j] = plan.PartIndex(dot < 0 ? name : name[..dot], side); // throws for a name the plan has no part for
-            if (!seen.Add(partOfJoint[j])) throw new InvalidOperationException($"{AssetPath} names part {name} twice");
+            if (!seen.Add(partOfJoint[j])) throw new InvalidOperationException($"{ResourceName} names part {name} twice");
         }
 
         var surfaces = state.GetMeshes()[0].Mesh;
-        if (surfaces.GetSurfaceCount() != plan.Parts.Count) throw new InvalidOperationException($"{AssetPath} has {surfaces.GetSurfaceCount()} primitives for the plan's {plan.Parts.Count} parts");
+        if (surfaces.GetSurfaceCount() != plan.Parts.Count) throw new InvalidOperationException($"{ResourceName} has {surfaces.GetSurfaceCount()} primitives for the plan's {plan.Parts.Count} parts");
         var positions = new List<Vector3>(); var normals = new List<Vector3>(); var uvs = new List<Vector2>(); var indices = new List<int>();
         var partA = new List<int>(); var partB = new List<int>(); var weightA = new List<float>(); var weightB = new List<float>();
         var ownedCounts = new int[plan.Parts.Count];
@@ -159,7 +168,7 @@ public partial class FellaSkin : Node3D
                 positions.Add(v[i]); normals.Add(n[i]); uvs.Add(uv[i]);
                 partA.Add(a); partB.Add(b); weightA.Add(wa); weightB.Add(wb);
             }
-            if (!owned) throw new InvalidOperationException($"{AssetPath}: primitive {s} has no vertex weighted to its part");
+            if (!owned) throw new InvalidOperationException($"{ResourceName}: primitive {s} has no vertex weighted to its part");
             foreach (var index in arrays[(int)Mesh.ArrayType.Index].AsInt32Array()) indices.Add(first + index);
             ownedCounts[s] = v.Length;
         }

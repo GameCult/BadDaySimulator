@@ -93,9 +93,27 @@ dotnet build client/BadDay.Client.csproj     # Lodur, Ymir (cmake) and BDS, plus
 bash client/tests/render-mutants.sh                # breaks the look once per claim; each break must fail its line
 ```
 
-Or open `client/project.godot` in the Godot editor, Build, Play. The HUD has Reset with a seed, a live intensity
-slider, Box off and Slow motion. Do not run `godot --import` on a fresh checkout; a plain run creates `.godot`.
-Exports need export templates (not installed here yet), so the client runs from the editor and headless for now.
+Or open `client/project.godot` in the Godot editor, Build, Play. The editor creates `client/.godot/` on first open without needing `--import`.
+
+### Windows Desktop Export
+
+Build a standalone Windows x64 Release bundle (out-of-tree by default at `..\BadDaySimulator-win64-export`) with:
+
+```powershell
+$env:LODUR_ROOT = "F:\Projects\Lodur"
+$env:YMIR_ROOT = "F:\Projects\Ymir"
+$env:CULTLIB_ROOT = "F:\Projects\CultLib"
+$env:CultLibRoot = "F:\Projects\CultLib"
+$env:THING_ROOT = "F:\Projects\Thing"
+$env:THING_HARFBUZZ_DIR = "..." # optional prebuilt HarfBuzz dir
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/export-windows.ps1 [-OutDir <dir>] [-Zip]
+```
+
+`tools/export-windows.ps1` sets `YmirNativeConfiguration=Release`, creates a temporary `client/BadDay.Client.sln` for the Godot 4.7.2 mono exporter and deletes it in `finally`, runs `--import` once if `client/.godot/` is missing, exports `BadDaySimulator.exe` + `BadDaySimulator.pck` + `data_BadDay.Client_windows_x86_64\` (with Release `ymir_box3d.dll`, Release `thing_ffi.dll`, bundled `fonts/`, and `fella_skin.glb` embedded inside `BadDay.Client.dll`), and removes any `.pdb` files. Verify the standalone build from outside the repo with:
+
+```powershell
+BadDaySimulator.exe -- --store=<path-to-scenes.cc> --capture=<path-to-preview.png>
+```
 
 The smoke has no renderer. `RenderCheck.tscn` is the check that does: it renders real frames (`forward_plus`, the client's renderer at 1280x720, pinning `RenderingDevice` non-null, `forward_plus`, `hdr_2d=false`, and AA/debanding off before reading any frame)
 of seed 1 stopped at a pinned tick and reads them back, so every reading is the same run to run. It checks that every channel is a multiple of 8 and the odd multiples of 8 appear (15-bit, not 12-bit colour), that 2.4-px strips centred on 3-px grid lines collapse under the live 240-line aspect-scaled `ps1_snap_res` written by `Main.SetSnapGrid` (`live-snap`, before any probe overrides `ps1_snap_res`), that a 45-degree emissive triangle edge steps by one pixel per row at native resolution (`native-res`, catching 2x2 and 3x3 block downsampling), that three flat fields follow ps1.js's 4x4 ordered dither per native pixel, that a wall at 6, 9 and 12 m is fogged to the depth's smoothstep within 4.7 levels, that a triangle with different vertex normals is lit by

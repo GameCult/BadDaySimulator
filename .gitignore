@@ -1,3 +1,5 @@
 bin/
 obj/
 client/.godot/
+dist/
+export/

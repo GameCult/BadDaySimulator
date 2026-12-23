@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
 using BadDay.Core;
 using BadDay.Ymir;
 using Godot;
@@ -108,13 +110,13 @@ public partial class EditorMain : Node3D
         AddChild(_camera);
         AddChild(Look.World());
 
-        if (string.IsNullOrWhiteSpace(StorePath))
+        string? capturePath = null;
+        foreach (var arg in OS.GetCmdlineUserArgs())
         {
-            foreach (var arg in OS.GetCmdlineUserArgs())
-            {
-                if (arg.StartsWith("--store=", StringComparison.Ordinal))
-                    StorePath = arg["--store=".Length..];
-            }
+            if (string.IsNullOrWhiteSpace(StorePath) && arg.StartsWith("--store=", StringComparison.Ordinal))
+                StorePath = arg["--store=".Length..];
+            else if (arg.StartsWith("--capture=", StringComparison.Ordinal))
+                capturePath = arg["--capture=".Length..];
         }
         ActiveStorePath = string.IsNullOrWhiteSpace(StorePath)
             ? ProjectSettings.GlobalizePath("user://bds_scenes.cc")
@@ -146,6 +148,101 @@ public partial class EditorMain : Node3D
         {
             _ui.Refresh();
         }
+
+        if (!string.IsNullOrWhiteSpace(capturePath))
+        {
+            _ui.CaptureReadback = true;
+            if (_ui.HasRenderingDevice)
+                DisplayServer.WindowSetSize(new Vector2I(1280, 720));
+            _ = RunExportCaptureAsync(capturePath);
+        }
+    }
+
+    private async Task RunExportCaptureAsync(string capturePath)
+    {
+        try
+        {
+            for (int i = 0; i < 6; i++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var errors = new List<string>();
+            if (Failure is not null) errors.Add($"Failure={Failure}");
+            if (_session is null) errors.Add("Session is null");
+            if (_bodies.SkinCount < 1) errors.Add($"SkinCount={_bodies.SkinCount} < 1");
+            if (_ui.LastCompileError is not null) errors.Add($"LastCompileError={_ui.LastCompileError}");
+            var diags = _ui.LastStepResult?.Diagnostics;
+            if (diags is null || diags.Length != 0) errors.Add($"Diagnostics={diags?.Length ?? -1}");
+
+            if (!_ui.HasRenderingDevice)
+            {
+                errors.Add("HasRenderingDevice is false");
+            }
+            else if (!_ui.TryReadbackRgba8(out byte[] rgba, out int rw, out int rh, out ulong rbFrame))
+            {
+                errors.Add("TryReadbackRgba8 returned false");
+            }
+            else
+            {
+                if (rbFrame < 1) errors.Add($"readback frameId={rbFrame} < 1");
+                int topPx = CountNonZeroPixels(rgba, rw, rh, 20, 4, 1260, 62);
+                int leftPx = CountNonZeroPixels(rgba, rw, rh, 4, 120, 216, 580);
+                int rightPx = CountNonZeroPixels(rgba, rw, rh, 1020, 120, 1276, 580);
+                int bottomPx = CountNonZeroPixels(rgba, rw, rh, 20, 630, 1260, 716);
+                int holePx = CountNonZeroPixels(rgba, rw, rh, 360, 180, 920, 540);
+                if (topPx <= 200) errors.Add($"TopToolbar pixels={topPx} <= 200");
+                if (leftPx <= 200) errors.Add($"HierarchyDock pixels={leftPx} <= 200");
+                if (rightPx <= 200) errors.Add($"InspectorDock pixels={rightPx} <= 200");
+                if (bottomPx <= 200) errors.Add($"AssetBrowser pixels={bottomPx} <= 200");
+                if (holePx != 0) errors.Add($"Center hole pixels={holePx} != 0");
+            }
+
+            if (errors.Count > 0)
+            {
+                GD.PushError($"EXPORT CAPTURE FAIL: {string.Join("; ", errors)}");
+                GetTree().Quit(1);
+                return;
+            }
+
+            string fullPath = Path.GetFullPath(capturePath);
+            string? dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var img = GetViewport().GetTexture().GetImage();
+            var saveErr = img.SavePng(fullPath);
+            if (saveErr != Error.Ok)
+            {
+                GD.PushError($"EXPORT CAPTURE FAIL: SavePng({fullPath}) returned {saveErr}");
+                GetTree().Quit(1);
+                return;
+            }
+
+            GD.Print($"EXPORT CAPTURE PASS: {fullPath} ({img.GetWidth()}x{img.GetHeight()})");
+            GetTree().Quit(0);
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"EXPORT CAPTURE FAIL: {ex}");
+            GetTree().Quit(1);
+        }
+    }
+
+    private static int CountNonZeroPixels(byte[] rgba, int w, int h, int x0, int y0, int x1, int y1)
+    {
+        int count = 0;
+        int cx0 = Math.Clamp(x0, 0, w - 1);
+        int cx1 = Math.Clamp(x1, 0, w);
+        int cy0 = Math.Clamp(y0, 0, h - 1);
+        int cy1 = Math.Clamp(y1, 0, h);
+        for (int y = cy0; y < cy1; y++)
+        {
+            int row = y * w * 4;
+            for (int x = cx0; x < cx1; x++)
+            {
+                int idx = row + x * 4;
+                if (rgba[idx] != 0 || rgba[idx + 1] != 0 || rgba[idx + 2] != 0 || rgba[idx + 3] != 0)
+                    count++;
+            }
+        }
+        return count;
     }
 
     public override void _ExitTree()

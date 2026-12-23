@@ -20,9 +20,12 @@
     <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="$(ThingFfiDll)" Link="$(ThingFfiFileName)" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSans%5Bwdth,wght%5D.ttf" Link="fonts\UbuntuSans[wdth,wght].ttf" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSansMono.ttf" Link="fonts\UbuntuSansMono.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(ThingFfiDll)" Link="$(ThingFfiFileName)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSans%5Bwdth,wght%5D.ttf" Link="fonts\UbuntuSans[wdth,wght].ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSansMono.ttf" Link="fonts\UbuntuSansMono.ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="fella\fella_skin.glb" LogicalName="fella_skin.glb" />
   </ItemGroup>
   <Target Name="BuildThingFfiNative"
           BeforeTargets="AssignTargetPaths;PrepareForBuild"

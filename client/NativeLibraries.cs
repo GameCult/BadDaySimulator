@@ -27,9 +27,12 @@ internal static class NativeLibraries
         NativeLibrary.SetDllImportResolver(typeof(NativeLibraries).Assembly, Resolve);
     }
 
-    internal static string RuntimeDirectory() => OS.HasFeature("template")
-        ? Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, $"data_BadDay.Client_{Platform()}_{Arch()}")
-        : ProjectSettings.GlobalizePath("res://.godot/mono/temp/bin/Debug");
+    internal static string RuntimeDirectory() =>
+        !string.IsNullOrEmpty(AppContext.BaseDirectory) && Directory.Exists(AppContext.BaseDirectory)
+            ? AppContext.BaseDirectory
+            : OS.HasFeature("template")
+                ? Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath())!, $"data_BadDay.Client_{Platform()}_{Arch()}")
+                : ProjectSettings.GlobalizePath("res://.godot/mono/temp/bin/Debug");
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
