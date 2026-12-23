@@ -167,22 +167,21 @@ public partial class EditorSmoke : Godot.Node
         InvokeCmd(ui, "cmd.assets.cat_all");
         Check(ui.CurrentState.ShowPuppets && ui.CurrentState.ShowProps && ui.CurrentState.ShowDevices, "cat_all filter failed");
 
-        InvokeCmd(ui, "cmd.spawn.fella_free");
+        InvokeCmd(ui, "cmd.spawn.fella");
         await Frames(2);
-        Check(_editor.Bodies.SkinCount == 2, $"expected SkinCount=2 after spawning Fella Free, got {_editor.Bodies.SkinCount}");
-        CheckLiveBodyCount("after spawning Fella Free");
-        CheckThingHealthy("after spawn Fella Free");
+        Check(_editor.Bodies.SkinCount == 2, $"expected SkinCount=2 after spawning Fella, got {_editor.Bodies.SkinCount}");
+        CheckLiveBodyCount("after spawning Fella");
+        CheckThingHealthy("after spawn Fella");
 
         string spawnedFella2 = _editor.SelectedEntityId!;
         InvokeCmd(ui, "cmd.hierarchy.del");
         await Frames(2);
-        Check(_editor.Bodies.SkinCount == 1, $"expected SkinCount=1 after deleting Fella Free ({spawnedFella2}), got {_editor.Bodies.SkinCount}");
-        CheckLiveBodyCount("after deleting Fella Free (tombstone check)");
+        Check(_editor.Bodies.SkinCount == 1, $"expected SkinCount=1 after deleting Fella ({spawnedFella2}), got {_editor.Bodies.SkinCount}");
+        CheckLiveBodyCount("after deleting Fella (tombstone check)");
 
         foreach (var cmdId in new[]
         {
-            "cmd.spawn.fella_seated",
-            "cmd.spawn.fella_office",
+            "cmd.spawn.stool",
             "cmd.spawn.crate",
             "cmd.spawn.steel_block",
             "cmd.spawn.heavy_sphere",

@@ -1263,12 +1263,11 @@ public partial class EditorUi : ThingV2Canvas
 
             dock.Row(tiles =>
             {
-                SpawnTile(tiles, EditorIcons.Fella, EditorIcons.KeyFella, FellaBadgeColor, "Fella Free", "cmd.spawn.fella_free", "btn-spawn-fella-free", st.Bind(s => s.ShowPuppets),
-                    (self, _) => { self._main.SpawnFellaAsset(FellaBrainKind.Passive, restrained: false, "Fella (Free)"); return Reply.Complete(); });
-                SpawnTile(tiles, EditorIcons.Fella, EditorIcons.KeyFella, FellaBadgeColor, "Fella Seated", "cmd.spawn.fella_seated", "btn-spawn-fella-seated", st.Bind(s => s.ShowPuppets),
-                    (self, _) => { self._main.SpawnFellaAsset(FellaBrainKind.Chamber, restrained: true, "Fella (Seated)"); return Reply.Complete(); });
-                SpawnTile(tiles, EditorIcons.Fella, EditorIcons.KeyFella, FellaBadgeColor, "Fella Office", "cmd.spawn.fella_office", "btn-spawn-fella-office", st.Bind(s => s.ShowPuppets),
-                    (self, _) => { self._main.SpawnFellaAsset(FellaBrainKind.Office, restrained: true, "Fella (Office)"); return Reply.Complete(); });
+                SpawnTile(tiles, EditorIcons.Fella, EditorIcons.KeyFella, FellaBadgeColor, "Fella", "cmd.spawn.fella", "btn-spawn-fella", st.Bind(s => s.ShowPuppets),
+                    (self, _) => { self._main.SpawnFellaAsset(FellaBrainKind.Passive, restrained: false, "Fella"); return Reply.Complete(); });
+
+                SpawnTile(tiles, EditorIcons.Prop, EditorIcons.KeyProp, PropBadgeColor, "Stool", "cmd.spawn.stool", "btn-spawn-stool", st.Bind(s => s.ShowProps),
+                    (self, _) => { self._main.SpawnPropAsset(SandboxPropShape.Box, 0.25f, (0.20f, 0.25f, 0.20f), 800f, true, "Stool"); return Reply.Complete(); });
 
                 SpawnTile(tiles, EditorIcons.Prop, EditorIcons.KeyProp, PropBadgeColor, "Crate", "cmd.spawn.crate", "btn-spawn-crate", st.Bind(s => s.ShowProps),
                     (self, _) => { self._main.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Crate"); return Reply.Complete(); });
