@@ -5,18 +5,23 @@ using System.Linq;
 using System.Threading.Tasks;
 using BadDay.Core;
 using BadDay.Ymir;
+using GameCult.Thing.Contract;
 using Godot;
 using Lodur;
 using Ymir.Box3D;
+using static BadDay.Client.ThingV2Native;
 
 namespace BadDay.Client.Tests;
 
 /// <summary>
-/// Exercises Editor.tscn end-to-end through real EditorUi controls and viewport input with an isolated temp .cc store.
-/// Supports <c>-- --capture=&lt;png&gt;</c> in windowed 1280x720 mode to capture a screenshot for visual inspection.
+/// Headless + windowed verification for <see cref="EditorUi"/> (Thing 2.1 <c>surface.v2</c> + <c>hb-gpu</c>):
+/// asserts zero Godot Control widgets, clean compile/diagnostics, pointer hole/dock/drag-release/IME routing,
+/// RD pixel readback, 1280x720 screenshot capture, and full Cut 2 parity via <c>cmd.*</c> Wire invocations.
 /// </summary>
-public partial class EditorSmoke : Node
+public partial class EditorSmoke : Godot.Node
 {
+    private const int Width = 1280;
+    private const int Height = 720;
     private const double WatchdogSeconds = 120;
 
     private readonly List<string> _failures = new();
@@ -25,6 +30,7 @@ public partial class EditorSmoke : Node
     private string _storePath = string.Empty;
     private string? _capturePath;
     private bool _done;
+    private int _wireSeq = 1;
 
     public override void _Ready()
     {
@@ -53,8 +59,8 @@ public partial class EditorSmoke : Node
 
         try
         {
-            if (!string.IsNullOrWhiteSpace(_capturePath))
-                DisplayServer.WindowSetSize(new Vector2I(1280, 720));
+            if (!string.IsNullOrWhiteSpace(_capturePath) || RenderingServer.GetRenderingDevice() is not null)
+                DisplayServer.WindowSetSize(new Vector2I(Width, Height));
 
             _editor = GD.Load<PackedScene>("res://Editor.tscn").Instantiate<EditorMain>();
             _editor.StorePath = _storePath;
@@ -65,6 +71,8 @@ public partial class EditorSmoke : Node
                 Check(false, "EditorMain failed to start: " + failure);
                 return;
             }
+
+            _editor.Ui.CaptureReadback = true;
 
             if (!string.IsNullOrWhiteSpace(_capturePath))
             {
@@ -104,10 +112,17 @@ public partial class EditorSmoke : Node
     private async Task RunCaptureAsync(string outPath)
     {
         await Frames(3);
+        var ui = _editor.Ui;
+        CheckZeroGodotControls(ui);
+        CheckThingHealthy("capture startup");
+
         _editor.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Crate");
         _editor.SpawnPropAsset(SandboxPropShape.Box, 0.35f, (0.25f, 0.25f, 0.25f), 7800f, false, "Steel Block");
         _editor.SelectEntity("fella-1");
-        await Frames(4);
+        await Frames(5);
+
+        CheckThingHealthy("capture after spawn/select");
+        CheckReadbackDocksAndHole(ui);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(outPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -119,12 +134,17 @@ public partial class EditorSmoke : Node
 
     private async Task RunChecksAsync()
     {
-        await Frames(3);
+        await Frames(4);
         var ui = _editor.Ui;
         var session = _editor.Session;
 
-        // 1. Engine, PS1 shader, zero Light3D, Dummy physics, UI layering
+        // 1. Engine, PS1 shader, zero Light3D, Dummy physics, zero Godot Controls under EditorUi
         CheckEngineAndLook();
+        CheckZeroGodotControls(ui);
+        CheckThingHealthy("startup");
+
+        if (ui.HasRenderingDevice)
+            CheckReadbackDocksAndHole(ui);
 
         // 2. Startup PainBoxChamber checks
         Check(session.Mode == SandboxMode.Edit, $"expected startup Mode=Edit, got {session.Mode}");
@@ -134,143 +154,225 @@ public partial class EditorSmoke : Node
         Check(_editor.SelectedEntityId == "fella-1", $"expected fella-1 selected, got {_editor.SelectedEntityId}");
         Check(_editor.Markers.SelectionVisible, "selection box should be visible on startup");
 
-        // 3. Spawn across all Asset Browser categories + SkinCount 1->2->1 + tombstone skipping
-        ui.SpawnButtons["Fella Free"].EmitSignal(BaseButton.SignalName.Pressed);
+        // 3. Real HandleInputEvent routing: WantsPointer on all 4 docks vs false on hole, IME focus/blur, drag-release, real button click via DispatchOutbound
+        await CheckInputRoutingAndLiveClicksAsync(ui);
+
+        // 4. Spawn across all Asset Browser categories + SkinCount 1->2->1 + tombstone skipping + category filters
+        InvokeCmd(ui, "cmd.assets.cat_puppets");
+        Check(ui.CurrentState.ShowPuppets && !ui.CurrentState.ShowProps && !ui.CurrentState.ShowDevices, "cat_puppets filter failed");
+        InvokeCmd(ui, "cmd.assets.cat_props");
+        Check(!ui.CurrentState.ShowPuppets && ui.CurrentState.ShowProps && !ui.CurrentState.ShowDevices, "cat_props filter failed");
+        InvokeCmd(ui, "cmd.assets.cat_devices");
+        Check(!ui.CurrentState.ShowPuppets && !ui.CurrentState.ShowProps && ui.CurrentState.ShowDevices, "cat_devices filter failed");
+        InvokeCmd(ui, "cmd.assets.cat_all");
+        Check(ui.CurrentState.ShowPuppets && ui.CurrentState.ShowProps && ui.CurrentState.ShowDevices, "cat_all filter failed");
+
+        InvokeCmd(ui, "cmd.spawn.fella_free");
         await Frames(2);
         Check(_editor.Bodies.SkinCount == 2, $"expected SkinCount=2 after spawning Fella Free, got {_editor.Bodies.SkinCount}");
         CheckLiveBodyCount("after spawning Fella Free");
+        CheckThingHealthy("after spawn Fella Free");
 
         string spawnedFella2 = _editor.SelectedEntityId!;
-        ui.DelButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.hierarchy.del");
         await Frames(2);
         Check(_editor.Bodies.SkinCount == 1, $"expected SkinCount=1 after deleting Fella Free ({spawnedFella2}), got {_editor.Bodies.SkinCount}");
         CheckLiveBodyCount("after deleting Fella Free (tombstone check)");
 
-        foreach (var label in new[] { "Crate", "Steel Block", "Heavy Sphere", "Plank", "Pillar", "Static Platform", "Pain Box", "Audio Emitter", "Visual Emitter" })
+        foreach (var cmdId in new[]
         {
-            ui.SpawnButtons[label].EmitSignal(BaseButton.SignalName.Pressed);
+            "cmd.spawn.fella_seated",
+            "cmd.spawn.fella_office",
+            "cmd.spawn.crate",
+            "cmd.spawn.steel_block",
+            "cmd.spawn.heavy_sphere",
+            "cmd.spawn.plank",
+            "cmd.spawn.pillar",
+            "cmd.spawn.static_platform",
+            "cmd.spawn.pain_box",
+            "cmd.spawn.audio_emitter",
+            "cmd.spawn.visual_emitter",
+        })
+        {
+            InvokeCmd(ui, cmdId);
             await Frames(1);
+            CheckThingHealthy($"after {cmdId}");
         }
         Check(_editor.Markers.PainBoxCount == 2, $"expected 2 PainBoxes, got {_editor.Markers.PainBoxCount}");
         Check(_editor.Markers.EmitterCount == 2, $"expected 2 Emitters, got {_editor.Markers.EmitterCount}");
         CheckLiveBodyCount("after spawning full Asset Browser palette");
 
-        // 4. SetPropSize carrier replacement
+        // 5. SetPropSize carrier replacement
         var crate = session.Entities.First(e => e.Name == "Crate");
-        _editor.SelectEntity(crate.Id);
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { crate.Id });
         await Frames(1);
+        Check(_editor.SelectedEntityId == crate.Id, "hierarchy select_entity failed");
         int buildsBefore = _editor.Bodies.MeshBuilds;
         int countBefore = _editor.Bodies.BodyCount;
-        ui.SizeXSpin.Value = 0.45;
+        InvokeCmd(ui, "cmd.inspector.size_x", captures: new[] { new CapturedInput(ui.SizeXInputHandle.Id, new TextValue("0.45")) });
         await Frames(2);
         var resizedCrate = session.Entities.First(e => e.Id == crate.Id);
         Check(MathF.Abs(resizedCrate.SizeX - 0.45f) < 1e-3f, $"SetPropSize failed: SizeX={resizedCrate.SizeX}");
         Check(_editor.Bodies.MeshBuilds == buildsBefore + 1, $"expected MeshBuilds to increment on SetPropSize ({buildsBefore} -> {_editor.Bodies.MeshBuilds})");
         Check(_editor.Bodies.BodyCount == countBefore, $"expected BodyCount unchanged after SetPropSize ({countBefore} -> {_editor.Bodies.BodyCount})");
 
-        // 5. Fella Edit-mode Transform Y=0 non-drift + Inspector editing
-        _editor.SelectEntity("fella-1");
+        // 6. Fella Edit-mode Transform Y=0 non-drift + Inspector editing
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { "fella-1" });
         await Frames(2);
-        Check(Math.Abs(ui.PosYSpin.Value) < 1e-3, $"Fella Edit-mode PosYSpin should be authored 0 (not pelvis 1.11), got {ui.PosYSpin.Value}");
-        ui.PosXSpin.Value = 0.20;
+        Check(ui.CurrentState.PosYText == "0.00", $"Fella Edit-mode PosYText should be 0.00, got '{ui.CurrentState.PosYText}'");
+        InvokeCmd(ui, "cmd.inspector.pos_x", captures: new[] { new CapturedInput(ui.PosXInputHandle.Id, new TextValue("0.20")) });
         await Frames(2);
         var exportedFella = session.ExportScene().Entities.First(e => e.Id == "fella-1");
         Check(MathF.Abs(exportedFella.X - 0.20f) < 1e-3f && MathF.Abs(exportedFella.Y) < 1e-3f,
             $"Fella Edit-mode Transform drifted: ({exportedFella.X}, {exportedFella.Y}, {exportedFella.Z})");
-        ui.PosXSpin.Value = 0.0;
+        InvokeCmd(ui, "cmd.inspector.pos_x", captures: new[] { new CapturedInput(ui.PosXInputHandle.Id, new TextValue("0.00")) });
         await Frames(2);
 
         // Rename + Freeze + PainBox/Emitter toggles + Brain switch + Release Restraints
-        ui.EntityNameEdit.Text = "Test Subject";
-        ui.EntityNameEdit.EmitSignal(LineEdit.SignalName.TextSubmitted, "Test Subject");
+        InvokeCmd(ui, "cmd.inspector.rename", captures: new[] { new CapturedInput(ui.EntityNameInputHandle.Id, new TextValue("Test Subject")) });
         Check(session.Entities.First(e => e.Id == "fella-1").Name == "Test Subject", "Entity rename failed");
 
+        InvokeCmd(ui, "cmd.inspector.frozen", captures: new[] { new CapturedInput(ui.FrozenToggleHandle.Id, new BoolValue(true)) });
+        Check(session.Entities.First(e => e.Id == "fella-1").Frozen, "Entity freeze failed");
+        InvokeCmd(ui, "cmd.inspector.frozen", captures: new[] { new CapturedInput(ui.FrozenToggleHandle.Id, new BoolValue(false)) });
+
         var painBox = session.Entities.First(e => e.Id == "pain-box-1");
-        _editor.SelectEntity(painBox.Id);
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { painBox.Id });
         await Frames(1);
         double origPbIntensity = session.Entities.First(e => e.Id == painBox.Id).Intensity;
-        ui.PainBoxEnabledCheck.ButtonPressed = false;
+        InvokeCmd(ui, "cmd.inspector.painbox_enabled", captures: new[] { new CapturedInput(ui.PainBoxEnabledToggleHandle.Id, new BoolValue(false)) });
         Check(Math.Abs(session.Entities.First(e => e.Id == painBox.Id).Intensity) < 1e-6, "PainBox Off did not zero intensity");
-        ui.PainBoxEnabledCheck.ButtonPressed = true;
+        InvokeCmd(ui, "cmd.inspector.painbox_enabled", captures: new[] { new CapturedInput(ui.PainBoxEnabledToggleHandle.Id, new BoolValue(true)) });
         Check(Math.Abs(session.Entities.First(e => e.Id == painBox.Id).Intensity - origPbIntensity) < 1e-4, "PainBox On did not restore intensity");
 
         var audioEm = session.Entities.First(e => e.Kind == SandboxEntityKind.Emitter && e.Channel == Channel.Audio);
-        _editor.SelectEntity(audioEm.Id);
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { audioEm.Id });
         await Frames(1);
         double origEmIntensity = session.Entities.First(e => e.Id == audioEm.Id).Intensity;
-        ui.EmitterSilencedCheck.ButtonPressed = true;
+        InvokeCmd(ui, "cmd.inspector.emitter_silenced", captures: new[] { new CapturedInput(ui.EmitterSilencedToggleHandle.Id, new BoolValue(true)) });
         Check(Math.Abs(session.Entities.First(e => e.Id == audioEm.Id).Intensity) < 1e-6, "Emitter Silenced did not zero intensity");
-        ui.EmitterSilencedCheck.ButtonPressed = false;
+        InvokeCmd(ui, "cmd.inspector.emitter_silenced", captures: new[] { new CapturedInput(ui.EmitterSilencedToggleHandle.Id, new BoolValue(false)) });
         Check(Math.Abs(session.Entities.First(e => e.Id == audioEm.Id).Intensity - origEmIntensity) < 1e-4, "Emitter un-silence did not restore intensity");
 
-        _editor.SelectEntity("fella-1");
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { "fella-1" });
         await Frames(1);
-        ui.BrainPicker.Selected = (int)FellaBrainKind.Passive;
-        ui.BrainPicker.EmitSignal(OptionButton.SignalName.ItemSelected, (int)FellaBrainKind.Passive);
+        InvokeCmd(ui, "cmd.inspector.brain", captures: new[]
+        {
+            new CapturedInput(ui.BrainSelectHandle.Id, new ChoiceValue(((int)FellaBrainKind.Passive).ToString()))
+        });
         Check(session.GetFellaState("fella-1")!.Value.Brain == FellaBrainKind.Passive, "Brain switch to Passive failed");
-        ui.ReleaseRestraintsButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.inspector.release_restraints");
         Check(!session.GetFellaState("fella-1")!.Value.Restrained, "Release Restraints failed");
 
-        // 6. Dup / Del via Hierarchy
-        _editor.SelectEntity(crate.Id);
+        // 7. Dup / Del via Hierarchy
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { crate.Id });
         int entBeforeDup = session.Entities.Count;
-        ui.DupButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.hierarchy.dup");
         await Frames(1);
-        Check(session.Entities.Count == entBeforeDup + 1, "DupButton did not duplicate entity");
-        ui.DelButton.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(session.Entities.Count == entBeforeDup + 1, "Dup command did not duplicate entity");
+        InvokeCmd(ui, "cmd.hierarchy.del");
         await Frames(1);
-        Check(session.Entities.Count == entBeforeDup, "DelButton did not delete duplicated entity");
+        Check(session.Entities.Count == entBeforeDup, "Del command did not delete duplicated entity");
 
-        // 7. Reset to clean PainBoxChamber + controlled props for viewport tool & .cc tests
+        // 8. Reset to clean PainBoxChamber + controlled props for viewport tool & .cc tests
         _editor.LoadPreset("preset:pain-box-chamber");
         await Frames(3);
 
-        // Spawn two visible props squarely in front of the camera for Grab, Poke, Weld, and frame the work area inside the viewport hole.
         string propAId = session.SpawnProp(SandboxPropShape.Box, (-0.75f, 0.25f, 0.35f), (0.22f, 0.22f, 0.22f), density: 200f, name: "Crate A");
         string propBId = session.SpawnProp(SandboxPropShape.Box, (0.75f, 0.25f, 0.35f), (0.20f, 0.20f, 0.20f), density: 80f, name: "Crate B");
         _editor.Camera.Focus(new Vector3(0f, 0.65f, 0.25f), 3.2f);
         _editor.SelectEntity("fella-1");
         await Frames(3);
 
-        // 8. Tool 1: Select/Move Fella in Edit mode (verify drag commits on release and Y stays 0!)
-        ui.ToolButtons[EditorTool.SelectMove].EmitSignal(BaseButton.SignalName.Pressed);
+        // 9. Tool 1: Select/Move Fella in Edit mode + verify viewport-to-dock drag release is NOT swallowed by Thing!
+        InvokeCmd(ui, "cmd.tool.select");
         var fellaScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", SeatedPuppet.Plan.PartIndex("Torso"))!.Value.Origin);
         PushClickDragRelease(fellaScreen, fellaScreen + new Vector2(45f, 0f));
         await Frames(2);
         var movedFellaDef = session.ExportScene().Entities.First(e => e.Id == "fella-1");
         Check(MathF.Abs(movedFellaDef.X) > 0.02f && MathF.Abs(movedFellaDef.Y) < 1e-3f,
             $"Select/Move Fella drag failed or drifted Y: ({movedFellaDef.X}, {movedFellaDef.Y}, {movedFellaDef.Z})");
+
+        // Viewport-to-dock drag release check: start drag on Crate A in viewport hole, drag into left dock (40, 360), release over dock!
+        var crateAScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(propAId)!.Value.Origin);
+        bool downHandled = ui.HandleInputEvent(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = true,
+            Position = crateAScreen,
+            GlobalPosition = crateAScreen,
+            ButtonMask = MouseButtonMask.Left,
+        });
+        Check(!downHandled, "PointerDown in viewport hole must return false");
+        GetViewport().PushInput(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = true,
+            Position = crateAScreen,
+            GlobalPosition = crateAScreen,
+            ButtonMask = MouseButtonMask.Left,
+        }, inLocalCoords: true);
+        Check(_editor.HasActiveViewportDrag, "HasActiveViewportDrag should be true after viewport drag start");
+
+        var dockReleasePos = new Vector2(40f, 360f);
+        bool moveOverDockHandled = ui.HandleInputEvent(new InputEventMouseMotion
+        {
+            Position = dockReleasePos,
+            GlobalPosition = dockReleasePos,
+            ButtonMask = MouseButtonMask.Left,
+        });
+        Check(!moveOverDockHandled, "PointerMove over dock during active viewport drag must return false");
+
+        bool releaseOverDockHandled = ui.HandleInputEvent(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = false,
+            Position = dockReleasePos,
+            GlobalPosition = dockReleasePos,
+        });
+        Check(!releaseOverDockHandled, "PointerUp over dock from viewport drag must return false (never swallowed)");
+        GetViewport().PushInput(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = false,
+            Position = dockReleasePos,
+            GlobalPosition = dockReleasePos,
+        }, inLocalCoords: true);
+        Check(!_editor.HasActiveViewportDrag, "HasActiveViewportDrag must clear after release over dock");
+
         _editor.SetEntityTransform("fella-1", Vector3.Zero);
+        _editor.SetEntityTransform(propAId, new Vector3(-0.75f, 0.25f, 0.35f));
         await Frames(2);
 
-        // 9. TimeScale (12/30/60/120), Play, Pause, Step, Reset
-        ui.TimeScaleButtons[0.1].EmitSignal(BaseButton.SignalName.Pressed);
+        // 10. TimeScale (12/30/60/120), Play, Pause, Step, Reset
+        InvokeCmd(ui, "cmd.timescale.0_1");
         Check(Engine.PhysicsTicksPerSecond == 12, $"expected 12 Hz at 0.1x, got {Engine.PhysicsTicksPerSecond}");
-        ui.TimeScaleButtons[0.25].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.timescale.0_25");
         Check(Engine.PhysicsTicksPerSecond == 30, $"expected 30 Hz at 0.25x, got {Engine.PhysicsTicksPerSecond}");
-        ui.TimeScaleButtons[0.5].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.timescale.0_5");
         Check(Engine.PhysicsTicksPerSecond == 60, $"expected 60 Hz at 0.5x, got {Engine.PhysicsTicksPerSecond}");
-        ui.TimeScaleButtons[1.0].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.timescale.1_0");
         Check(Engine.PhysicsTicksPerSecond == 120, $"expected 120 Hz at 1.0x, got {Engine.PhysicsTicksPerSecond}");
 
-        // Fast-forward Godot ticks for responsive headless tool stepping
         Engine.PhysicsTicksPerSecond = 600;
-        ui.PlayPauseButton.EmitSignal(BaseButton.SignalName.Pressed);
-        Check(session.Mode == SandboxMode.Play, "Play button did not enter Play mode");
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        Check(session.Mode == SandboxMode.Play, "Play command did not enter Play mode");
         await PhysicsFrames(8);
         Check(session.TickIndex > 0, "Play mode did not advance ticks");
-        ui.PlayPauseButton.EmitSignal(BaseButton.SignalName.Pressed);
-        Check(session.Mode == SandboxMode.Pause, "Pause button did not enter Pause mode");
+        CheckThingHealthy("during Play");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        Check(session.Mode == SandboxMode.Pause, "Pause command did not enter Pause mode");
         long pausedTick = session.TickIndex;
         await PhysicsFrames(3);
         Check(session.TickIndex == pausedTick, "Paused session kept ticking");
-        ui.StepButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.transport.step");
         Check(session.TickIndex == pausedTick + 1, $"Step did not advance 1 tick ({pausedTick} -> {session.TickIndex})");
 
-        // 10. Tool 2 (Grab) & Tool 3 (Poke) in Play
-        ui.PlayPauseButton.EmitSignal(BaseButton.SignalName.Pressed);
+        // 11. Tool 2 (Grab) & Tool 3 (Poke) in Play
+        InvokeCmd(ui, "cmd.transport.play_pause");
         await PhysicsFrames(4);
-        ui.ToolButtons[EditorTool.Grab].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.tool.grab");
         var propAPos0 = _editor.Bodies.EntityPoseOf(propAId)!.Value.Origin;
         var propAScreen = _editor.Camera.UnprojectPosition(propAPos0);
         PushMouse(MouseButton.Left, true, propAScreen);
@@ -280,7 +382,7 @@ public partial class EditorSmoke : Node
         var propAPos1 = _editor.Bodies.EntityPoseOf(propAId)!.Value.Origin;
         Check(propAPos1.Y > propAPos0.Y + 0.1f, $"Grab did not lift Crate A ({propAPos0.Y:0.00} -> {propAPos1.Y:0.00})");
 
-        ui.ToolButtons[EditorTool.Poke].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.tool.poke");
         var propBPos0 = _editor.Bodies.EntityPoseOf(propBId)!.Value.Origin;
         var propBScreen = _editor.Camera.UnprojectPosition(propBPos0);
         PushClick(propBScreen);
@@ -288,8 +390,8 @@ public partial class EditorSmoke : Node
         var propBPos1 = _editor.Bodies.EntityPoseOf(propBId)!.Value.Origin;
         Check(propBPos0.DistanceTo(propBPos1) > 0.05f, $"Poke did not displace Crate B ({propBPos0} -> {propBPos1})");
 
-        // 11. Tool 4 (Knife): Wounds > 0 + BloodRenderer drops/patches
-        ui.ToolButtons[EditorTool.Knife].EmitSignal(BaseButton.SignalName.Pressed);
+        // 12. Tool 4 (Knife): Wounds > 0 + BloodRenderer drops/patches
+        InvokeCmd(ui, "cmd.tool.knife");
         int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
         var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin);
         PushClick(torsoScreen);
@@ -299,8 +401,8 @@ public partial class EditorSmoke : Node
         Check(_editor.Blood.DropCount > 0 || _editor.Blood.PatchCount > 0,
             $"Knife cut did not emit visible blood (drops={_editor.Blood.DropCount}, patches={_editor.Blood.PatchCount})");
 
-        // 12. Tool 5 (Weld): two-click CreateJoint + marker + Break/Remove
-        ui.ToolButtons[EditorTool.Weld].EmitSignal(BaseButton.SignalName.Pressed);
+        // 13. Tool 5 (Weld): two-click CreateJoint + marker + Break/Remove
+        InvokeCmd(ui, "cmd.tool.weld");
         var pAScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(propAId)!.Value.Origin);
         var pBScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(propBId)!.Value.Origin);
         PushClick(pAScreen);
@@ -311,44 +413,264 @@ public partial class EditorSmoke : Node
         if (session.Joints.Count > 0)
         {
             Check(_editor.SelectedJointId == session.Joints[0].Id, "Weld did not select created joint");
-            ui.RemoveJointButton.EmitSignal(BaseButton.SignalName.Pressed);
+            InvokeCmd(ui, "cmd.inspector.remove_joint");
             await Frames(1);
-            Check(session.Joints.Count == 0 && _editor.Markers.JointMarkerCount == 0, "RemoveJointButton did not remove joint + marker");
+            Check(session.Joints.Count == 0 && _editor.Markers.JointMarkerCount == 0, "Remove Joint command did not remove joint + marker");
         }
 
         // Re-create joint so CultCache .cc Save/Load tests joints too, then Reset
         PushClick(pAScreen);
         PushClick(pBScreen);
         await Frames(1);
-        ui.ResetButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.transport.reset");
         await Frames(2);
         Check(session.TickIndex == 0 && session.Mode == SandboxMode.Edit, "Reset did not restore Edit tick 0");
         Check(session.GetFellaState("fella-1")!.Value.Wounds == 0, "Reset did not clear Wounds");
 
-        // 13. CultCache .cc Save -> Switch preset -> Load -> Delete round-trip (zero .json)
-        ui.SceneNameEdit.Text = "Arena Smoke";
-        ui.SaveButton.EmitSignal(BaseButton.SignalName.Pressed);
+        // 14. CultCache .cc Save -> Switch preset -> Load -> Delete round-trip (zero .json)
+        InvokeCmd(ui, "cmd.scene.save", captures: new[] { new CapturedInput(ui.SceneNameInputHandle.Id, new TextValue("Arena Smoke")) });
         await Frames(1);
         Check(File.Exists(_storePath), $".cc store file missing at {_storePath}");
         Check(!Directory.EnumerateFiles(_tempDir, "*.json", SearchOption.AllDirectories).Any(), "JSON files must not exist in .cc store directory");
-        Check(ui.SavedPicker.ItemCount == 1, $"expected 1 saved scene in SavedPicker, got {ui.SavedPicker.ItemCount}");
+        Check(ui.CurrentState.SavedScenes.Length == 1, $"expected 1 saved scene in SavedScenes, got {ui.CurrentState.SavedScenes.Length}");
 
-        ui.PresetPicker.Selected = 0; // Empty Floor
-        ui.PresetPicker.EmitSignal(OptionButton.SignalName.ItemSelected, 0);
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:empty-floor")) });
         await Frames(2);
         Check(session.Entities.Count == 0, $"Empty Floor preset should have 0 entities, got {session.Entities.Count}");
 
-        ui.LoadSavedButton.EmitSignal(BaseButton.SignalName.Pressed);
+        string savedKey = ui.CurrentState.SavedScenes[0].Key;
+        InvokeCmd(ui, "cmd.scene.load", items: new[] { savedKey });
         await Frames(2);
         Check(session.Entities.Count == 4, $"Loaded Arena Smoke should have 4 entities, got {session.Entities.Count}");
         Check(session.ExportScene().Name == "Arena Smoke", $"Loaded scene name mismatch: {session.ExportScene().Name}");
 
-        ui.DeleteSavedButton.EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.scene.delete", items: new[] { savedKey });
         await Frames(1);
-        Check(ui.SavedPicker.ItemCount == 0, $"expected 0 saved scenes after Delete, got {ui.SavedPicker.ItemCount}");
+        Check(ui.CurrentState.SavedScenes.Length == 0, $"expected 0 saved scenes after Delete, got {ui.CurrentState.SavedScenes.Length}");
 
         // Restore default 120 Hz before exit
-        ui.TimeScaleButtons[1.0].EmitSignal(BaseButton.SignalName.Pressed);
+        InvokeCmd(ui, "cmd.timescale.1_0");
+    }
+
+    private async Task CheckInputRoutingAndLiveClicksAsync(EditorUi ui)
+    {
+        // WantsPointer must be true on all 4 docks and false on the center viewport hole
+        foreach (var (name, pt) in new (string, Vector2)[]
+        {
+            ("TopToolbar", new Vector2(640f, 20f)),
+            ("HierarchyDock", new Vector2(80f, 360f)),
+            ("InspectorDock", new Vector2(1180f, 360f)),
+            ("AssetBrowser", new Vector2(640f, 680f)),
+        })
+        {
+            ui.HandleInputEvent(new InputEventMouseMotion { Position = pt, GlobalPosition = pt });
+            Check(ui.WantsPointer, $"WantsPointer must be true over {name} at {pt}");
+        }
+
+        var holePt = new Vector2(640f, 360f);
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = holePt, GlobalPosition = holePt });
+        Check(!ui.WantsPointer, $"WantsPointer must be false over transparent viewport hole at {holePt}");
+
+        // Real pointer click on Play button (exercises HandleInputEvent -> Step -> ThingV2Session.DispatchOutbound -> Play)
+        Vector2? playBtn = FindControlPointByCursor(ui, 6, 120, 4, 34, THING_CURSOR_POINTER);
+        Check(playBtn.HasValue, "could not locate Play button via cursor probe");
+        if (playBtn.HasValue)
+        {
+            ClickThing(ui, playBtn.Value);
+            await Frames(1);
+            Check(_editor.Session.Mode == SandboxMode.Play, "Clicking Play button via HandleInputEvent must enter Play mode");
+            CheckThingHealthy("after Play click");
+
+            ClickThing(ui, playBtn.Value);
+            await Frames(1);
+            Check(_editor.Session.Mode == SandboxMode.Pause, "Clicking Pause button via HandleInputEvent must enter Pause mode");
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(1);
+        }
+
+        // Real pointer click on Saved dropdown button opens Overlay cleanly with zero diagnostics
+        Vector2? savedBtn = FindControlPointRightToLeft(ui, 720, 520, 32, 68, THING_CURSOR_POINTER);
+        Check(savedBtn.HasValue, "could not locate Saved dropdown button via cursor probe");
+        if (savedBtn.HasValue)
+        {
+            ClickThing(ui, savedBtn.Value);
+            await Frames(2);
+            Check(ui.CurrentState.SavedMenuOpen, "Clicking Saved dropdown button must open Saved Overlay");
+            CheckThingHealthy("with Saved Overlay open");
+
+            // Click again to close
+            ClickThing(ui, savedBtn.Value);
+            await Frames(1);
+            Check(!ui.CurrentState.SavedMenuOpen, "Clicking Saved dropdown button again must close Saved Overlay");
+        }
+
+        // Focus TextInput (Scene Name in Row 2) -> WantsKeyboard & ImeActive true, suppresses Space/R/1 hotkeys, hole click blurs
+        ui.PushFocus(true);
+        Vector2? sceneInputPos = FindControlPointByCursor(ui, 220, 460, 30, 68, THING_CURSOR_TEXT);
+        Check(sceneInputPos.HasValue, "could not locate Scene Name TextInput via cursor probe");
+        if (sceneInputPos.HasValue)
+        {
+            ClickThing(ui, sceneInputPos.Value);
+            Check(ui.WantsKeyboard && ui.ImeActive, "TextInput click must activate WantsKeyboard and ImeActive");
+
+            // Space key pressed on viewport while TextInput focused must NOT toggle Play
+            GetViewport().PushInput(new InputEventKey { Keycode = Key.Space, Pressed = true, Unicode = ' ' }, inLocalCoords: true);
+            GetViewport().PushInput(new InputEventKey { Keycode = Key.R, Pressed = true, Unicode = 'r' }, inLocalCoords: true);
+            GetViewport().PushInput(new InputEventKey { Keycode = Key.Key2, Pressed = true, Unicode = '2' }, inLocalCoords: true);
+            await Frames(1);
+            Check(_editor.Session.Mode == SandboxMode.Edit, "Space hotkey must be suppressed while TextInput has focus");
+            Check(_editor.Tool == EditorTool.SelectMove, "Tool hotkey '2' must be suppressed while TextInput has focus");
+
+            // Click in viewport hole blurs TextInput
+            bool holeDown = ui.HandleInputEvent(new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = true,
+                Position = holePt,
+                GlobalPosition = holePt,
+                ButtonMask = MouseButtonMask.Left,
+            });
+            ui.HandleInputEvent(new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = false,
+                Position = holePt,
+                GlobalPosition = holePt,
+            });
+            Check(!holeDown, "PointerDown in viewport hole must return false");
+            Check(!ui.WantsKeyboard && !ui.ImeActive, "Hole click must blur TextInput (WantsKeyboard=false, ImeActive=false)");
+        }
+    }
+
+    private void CheckZeroGodotControls(EditorUi ui)
+    {
+        int controlCount = Count(ui, n => n is Control);
+        Check(controlCount == 1, $"expected exactly 1 Control (ThingV2Composite TextureRect) under EditorUi, got {controlCount}");
+        var comp = ui.GetNodeOrNull<TextureRect>("ThingV2Composite");
+        Check(comp is not null && comp.MouseFilter == Control.MouseFilterEnum.Ignore,
+            "EditorUi must host ThingV2Composite TextureRect with MouseFilter == Ignore");
+    }
+
+    private void CheckThingHealthy(string when)
+    {
+        var ui = _editor.Ui;
+        Check(ui.LastCompileError is null, $"{when}: LastCompileError must be null, got {ui.LastCompileError}");
+        Check(ui.CompletedFrameId >= 1, $"{when}: expected CompletedFrameId >= 1, got {ui.CompletedFrameId}");
+        var diags = ui.LastStepResult?.Diagnostics ?? Array.Empty<ThingDiagnosticInfo>();
+        Check(diags.Length == 0, $"{when}: expected 0 ThingCore diagnostics, got {diags.Length} ({string.Join("; ", diags.Select(d => $"{d.Code}:{d.Node}:{d.Detail}"))})");
+    }
+
+    private void CheckReadbackDocksAndHole(EditorUi ui)
+    {
+        bool hasRb = ui.TryReadbackRgba8(out byte[] rgba, out int rw, out int rh, out ulong rbFrame);
+        Check(hasRb, "TryReadbackRgba8 must succeed in windowed forward_plus mode");
+        if (!hasRb) return;
+        Check(rbFrame >= 1, $"readback frameId expected >= 1, got {rbFrame}");
+
+        int topPx = CountAnyNonZeroPixels(rgba, rw, rh, 20, 4, 1260, 62);
+        int leftPx = CountAnyNonZeroPixels(rgba, rw, rh, 4, 120, 216, 580);
+        int rightPx = CountAnyNonZeroPixels(rgba, rw, rh, 1020, 120, 1276, 580);
+        int bottomPx = CountAnyNonZeroPixels(rgba, rw, rh, 20, 630, 1260, 716);
+        int holePx = CountAnyNonZeroPixels(rgba, rw, rh, 360, 180, 920, 540);
+
+        Check(topPx > 200, $"expected > 200 pixels in TopToolbar, got {topPx}");
+        Check(leftPx > 200, $"expected > 200 pixels in HierarchyDock, got {leftPx}");
+        Check(rightPx > 200, $"expected > 200 pixels in InspectorDock, got {rightPx}");
+        Check(bottomPx > 200, $"expected > 200 pixels in AssetBrowser, got {bottomPx}");
+        Check(holePx == 0, $"expected 0 non-zero pixels in transparent center viewport hole (360..920, 180..540), got {holePx}");
+    }
+
+    private void InvokeCmd(
+        EditorUi ui,
+        string commandId,
+        CapturedInput[]? captures = null,
+        string[]? items = null)
+    {
+        var inv = new CommandInvocation(
+            $"smoke-inv-{_wireSeq++}",
+            ui.Surface.Document.RecordKey,
+            ui.Surface.Document.Version,
+            commandId,
+            new RecordPayload(string.Empty, new byte[] { 0x90 }),
+            captures ?? Array.Empty<CapturedInput>(),
+            "smoke.editor",
+            "2026-12-23T00:00:00Z",
+            null,
+            commandId,
+            items ?? Array.Empty<string>());
+
+        byte[] invBytes = ui.Surface.Wire.EncodeInvocation(inv);
+        var (_, resBytes) = ui.Surface.HandleInvocationWire(ui, invBytes, _wireSeq++);
+        CommandResult res = ui.Surface.Wire.DecodeResult(resBytes);
+        Check(res.Outcome is CompletedOutcome, $"Command '{commandId}' did not complete: {res.Outcome?.GetType().Name}");
+        ui.StepAndCompileNow();
+    }
+
+    private static Vector2? FindControlPointByCursor(EditorUi ui, int x0, int x1, int y0, int y1, uint wantCursor)
+    {
+        for (int y = y0; y <= y1; y += 4)
+        {
+            for (int x = x0; x <= x1; x += 8)
+            {
+                ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(x, y), GlobalPosition = new Vector2(x, y) });
+                if (ui.CursorShape == wantCursor)
+                    return new Vector2(x, y);
+            }
+        }
+        return null;
+    }
+
+    private static Vector2? FindControlPointRightToLeft(EditorUi ui, int xMax, int xMin, int y0, int y1, uint wantCursor)
+    {
+        for (int y = y0; y <= y1; y += 4)
+        {
+            for (int x = xMax; x >= xMin; x -= 8)
+            {
+                ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(x, y), GlobalPosition = new Vector2(x, y) });
+                if (ui.CursorShape == wantCursor)
+                    return new Vector2(x, y);
+            }
+        }
+        return null;
+    }
+
+    private static void ClickThing(EditorUi ui, Vector2 pos)
+    {
+        ui.HandleInputEvent(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = true,
+            Position = pos,
+            GlobalPosition = pos,
+            ButtonMask = MouseButtonMask.Left,
+        });
+        ui.HandleInputEvent(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = false,
+            Position = pos,
+            GlobalPosition = pos,
+        });
+    }
+
+    private static int CountAnyNonZeroPixels(byte[] rgba, int w, int h, int x0, int y0, int x1, int y1)
+    {
+        int count = 0;
+        int cx0 = Math.Clamp(x0, 0, w - 1);
+        int cx1 = Math.Clamp(x1, 0, w);
+        int cy0 = Math.Clamp(y0, 0, h - 1);
+        int cy1 = Math.Clamp(y1, 0, h);
+        for (int y = cy0; y < cy1; y++)
+        {
+            int row = y * w * 4;
+            for (int x = cx0; x < cx1; x++)
+            {
+                int idx = row + x * 4;
+                if (rgba[idx] != 0 || rgba[idx + 1] != 0 || rgba[idx + 2] != 0 || rgba[idx + 3] != 0)
+                    count++;
+            }
+        }
+        return count;
     }
 
     private void CheckEngineAndLook()
@@ -425,7 +747,7 @@ public partial class EditorSmoke : Node
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
     }
 
-    private static int Count(Node root, Func<Node, bool> match)
+    private static int Count(Godot.Node root, Func<Godot.Node, bool> match)
     {
         int n = match(root) ? 1 : 0;
         foreach (var child in root.GetChildren()) n += Count(child, match);
