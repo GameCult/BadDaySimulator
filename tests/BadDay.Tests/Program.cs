@@ -1976,6 +1976,265 @@ public static class Program
                 }
             }
         }),
+
+        ("sandbox: determinism across two runs of the same scene and operations", () =>
+        {
+            static (float[] PosX, float[] PosY, float[] PosZ, float[] RotW, SandboxFellaState Fella, BloodView Blood) RunOnce()
+            {
+                using var s = new SandboxSession();
+                s.LoadScene(SandboxPresets.PainBoxChamber());
+                var boxId = s.SpawnProp(SandboxPropShape.Box, (1.5f, 1.0f, 0.2f), (0.2f, 0.2f, 0.2f), density: 400f, id: "crate-1");
+                s.CreateJoint(SandboxJointKind.Pin, boxId, -1, null, null, (1.5f, 1.2f, 0.2f));
+                s.Play();
+                for (int t = 0; t < 240; t++) s.Step();
+                s.Poke(boxId, -1, new BodyPoint(1.5f, 1.0f, 0.2f), new BodyPoint(2.0f, 0.5f, 0f));
+                var hit = s.Raycast(new BodyPoint(0f, 1.3f, 2f), new BodyPoint(0f, 0f, -4f));
+                Check(hit is { IsGround: false, EntityId: "fella-1" }, "expected raycast to hit fella-1");
+                Check(s.Wound(hit!.Value.EntityId, hit.Value.PartIndex, hit.Value.Point, hit.Value.Normal), "wound failed");
+                for (int t = 0; t < 240; t++) s.Step();
+
+                var v = s.View;
+                return (v.PositionX.ToArray(), v.PositionY.ToArray(), v.PositionZ.ToArray(), v.RotationW.ToArray(),
+                    s.GetFellaState("fella-1")!.Value, s.BloodView);
+            }
+
+            var a = RunOnce();
+            var b = RunOnce();
+            Check(a.PosX.Length == b.PosX.Length, "lane count differs");
+            for (int i = 0; i < a.PosX.Length; i++)
+            {
+                Check(a.PosX[i] == b.PosX[i] && a.PosY[i] == b.PosY[i] && a.PosZ[i] == b.PosZ[i] && a.RotW[i] == b.RotW[i],
+                    $"lane {i} diverged between deterministic runs");
+            }
+            Check(a.Fella == b.Fella, "Fella state diverged");
+            Check(a.Blood == b.Blood, "BloodView diverged");
+        }),
+
+        ("sandbox: multi-Fella + prop spawn, duplicate, resize, freeze, and remove with airway sensor teardown", () =>
+        {
+            using var s = new SandboxSession();
+            var fella1 = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, name: "Worker 1");
+            var fella2 = s.SpawnFella((2f, 0f, 0f), FellaBrainKind.Chamber, name: "Worker 2");
+            var prop1 = s.SpawnProp(SandboxPropShape.Sphere, (0f, 3f, 2f), (0.2f, 0.2f, 0.2f), frozen: true, name: "Orb");
+            var prop2 = s.DuplicateEntity(prop1, (1f, 0f, 0f));
+            s.RenameEntity(prop2, "Orb Copy");
+            s.SetPropSize(prop2, (0.35f, 0.35f, 0.35f));
+
+            Check(s.Entities.Count == 4, $"expected 4 entities, got {s.Entities.Count}");
+            Check(s.Entities.Single(e => e.Id == prop2).Name == "Orb Copy", "rename failed");
+
+            s.Play();
+            for (int t = 0; t < 120; t++) s.Step();
+            float frozenY = s.Entities.Single(e => e.Id == prop1).Y;
+            Check(MathF.Abs(frozenY - 3f) < 0.01f, $"frozen prop moved to Y={frozenY}");
+
+            s.SetEntityFrozen(prop1, false);
+            for (int t = 0; t < 60; t++) s.Step();
+            float fallingY = s.Entities.Single(e => e.Id == prop1).Y;
+            Check(fallingY < 2.8f, $"unfrozen prop did not fall (Y={fallingY})");
+
+            // Wound fella1, step, then remove fella1 (including airway sensors) while fella2 survives.
+            var hit1 = s.Raycast(new BodyPoint(0f, 1.3f, 2f), new BodyPoint(0f, 0f, -4f));
+            Check(hit1 is { IsGround: false } && hit1.Value.EntityId == fella1, "did not hit fella1");
+            Check(s.Wound(fella1, hit1!.Value.PartIndex, hit1.Value.Point, hit1.Value.Normal), "wound fella1 failed");
+            for (int t = 0; t < 120; t++) s.Step();
+            Check(s.RemoveEntity(fella1), "RemoveEntity fella1 returned false");
+            Check(s.GetFellaState(fella1) is null, "removed fella1 still returned state");
+
+            // Wound fella2 and step; switch brain via SetFellaBrain to verify fresh Physiology + Blood.ClearWounds.
+            var hit2 = s.Raycast(new BodyPoint(2f, 1.3f, 2f), new BodyPoint(0f, 0f, -4f));
+            Check(hit2 is { IsGround: false } && hit2.Value.EntityId == fella2, "did not hit fella2");
+            Check(s.Wound(fella2, hit2!.Value.PartIndex, hit2.Value.Point, hit2.Value.Normal), "wound fella2 failed");
+            for (int t = 0; t < 120; t++) s.Step();
+            double emittedBefore = s.BloodView.TotalEmitted;
+            Check(emittedBefore > 0.0, "no blood emitted");
+
+            s.SetFellaBrain(fella2, FellaBrainKind.Passive);
+            var st2 = s.GetFellaState(fella2)!.Value;
+            Check(st2.Brain == FellaBrainKind.Passive && st2.BloodLoss == 0.0 && st2.GoalId == "passive", "SetFellaBrain did not reset mind/physiology");
+            Check(s.BloodView.TotalBacklog == 0.0, $"ClearWounds left backlog {s.BloodView.TotalBacklog}");
+            for (int t = 0; t < 120; t++) s.Step();
+            Check(s.BloodView.TotalEmitted == emittedBefore, "cleared wounds continued emitting blood");
+        }),
+
+        ("sandbox: raycast, cursor grab, poke, and wound emit blood and report pick hit metadata", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive);
+            var box = s.SpawnProp(SandboxPropShape.Box, (2f, 0.25f, 0f), (0.25f, 0.25f, 0.25f), density: 200f);
+
+            var groundHit = s.Raycast(new BodyPoint(-3f, 2f, 0f), new BodyPoint(0f, -5f, 0f));
+            Check(groundHit is { IsGround: true, PartIndex: -1, StableId: 1 }, "expected ground pick hit");
+            Check(s.PartOf(1) is null, "ground should not map in PartOf");
+
+            var propHit = s.Raycast(new BodyPoint(2f, 2f, 0f), new BodyPoint(0f, -4f, 0f));
+            Check(propHit is { IsGround: false, PartIndex: -1 } && propHit.Value.EntityId == box, "expected prop pick hit");
+            Check(s.PartOf(propHit!.Value.StableId) == (box, -1), "PartOf failed for prop");
+
+            s.Play();
+            s.BeginGrab(box, -1, propHit.Value.Point, stiffness: 15f, damping: 0.8f, maxForce: 1000f);
+            s.MoveGrab(new BodyPoint(2f, 2.0f, 1.0f));
+            for (int t = 0; t < 60; t++) s.Step();
+            s.EndGrab();
+            var movedProp = s.Entities.Single(e => e.Id == box);
+            Check(movedProp.Y > 1.0f && movedProp.Z > 0.3f, $"grab did not move prop: ({movedProp.X}, {movedProp.Y}, {movedProp.Z})");
+
+            var fellaHit = s.Raycast(new BodyPoint(0f, 1.3f, 2f), new BodyPoint(0f, 0f, -4f));
+            Check(fellaHit is { IsGround: false } && fellaHit.Value.EntityId == fella && fellaHit.Value.PartIndex >= 0, "expected Fella part hit");
+            Check(s.PartOf(fellaHit!.Value.StableId) == (fella, fellaHit.Value.PartIndex), "PartOf failed for Fella");
+
+            s.Poke(fella, fellaHit.Value.PartIndex, fellaHit.Value.Point, new BodyPoint(0f, 0f, -8f));
+            Check(s.Wound(fella, fellaHit.Value.PartIndex, fellaHit.Value.Point, fellaHit.Value.Normal), "Wound failed");
+            for (int t = 0; t < 240; t++) s.Step();
+            Check(s.BloodView.TotalEmitted > 0.0, "wound did not emit blood");
+            Check(s.GetFellaState(fella)!.Value.BloodLoss > 0.0, "physiology did not lose blood");
+        }),
+
+        ("sandbox: user weld joint create, remove, overload-break, and ResetToSetup restore", () =>
+        {
+            using var s = new SandboxSession();
+            var heavy = s.SpawnProp(SandboxPropShape.Box, (0f, 3f, 0f), (0.4f, 0.4f, 0.4f), density: 2000f);
+            var j1 = s.CreateJoint(SandboxJointKind.Weld, heavy, -1, null, null, (0f, 3f, 0f), breakForce: 10f);
+            var j2 = s.CreateJoint(SandboxJointKind.Revolute, heavy, -1, null, null, (0f, 3f, 0f));
+            Check(s.Joints.Count == 2, "expected 2 user joints");
+            Check(s.RemoveJoint(j2) && s.Joints.Count == 1, "RemoveJoint failed");
+
+            s.Play();
+            for (int t = 0; t < 40; t++) s.Step();
+            Check(s.Joints.Count == 0, $"expected overloaded weld '{j1}' to break, still have {s.Joints.Count}");
+            for (int t = 0; t < 120; t++) s.Step();
+            float fallenY = s.Entities.Single(e => e.Id == heavy).Y;
+            Check(fallenY < 2.2f, $"prop did not fall after joint broke (Y={fallenY})");
+
+            s.ResetToSetup();
+            Check(s.Mode == SandboxMode.Edit && s.TickIndex == 0, "ResetToSetup did not reset mode/tick");
+            Check(s.Joints.Count == 1 && s.Joints[0].Id == j1, "ResetToSetup did not restore authored joint");
+            Check(MathF.Abs(s.Entities.Single(e => e.Id == heavy).Y - 3f) < 1e-4f, "ResetToSetup did not restore prop position");
+        }),
+
+        ("sandbox: ResetToSetup restores Play-mode ReleaseFellaRestraints, moved props, and clears blood", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: true);
+            var prop = s.SpawnProp(SandboxPropShape.Capsule, (2f, 1.5f, 0f), (0.15f, 0.3f, 0f));
+
+            s.Play();
+            s.ReleaseFellaRestraints(fella);
+            Check(!s.GetFellaState(fella)!.Value.Restrained, "Play-mode ReleaseFellaRestraints did not release");
+            s.Poke(prop, -1, new BodyPoint(2f, 1.5f, 0f), new BodyPoint(5f, 2f, 0f));
+            var hit = s.Raycast(new BodyPoint(0f, 1.3f, 2f), new BodyPoint(0f, 0f, -4f));
+            Check(hit is not null && s.Wound(fella, hit.Value.PartIndex, hit.Value.Point, hit.Value.Normal), "wound failed");
+            for (int t = 0; t < 360; t++) s.Step();
+            Check(s.BloodView.TotalEmitted > 0.0, "expected blood emitted");
+
+            s.ResetToSetup();
+            var st = s.GetFellaState(fella)!.Value;
+            Check(st.Restrained, "ResetToSetup did not restore Fella restraint");
+            var restoredProp = s.Entities.Single(e => e.Id == prop);
+            Check(MathF.Abs(restoredProp.X - 2f) < 1e-4f && MathF.Abs(restoredProp.Y - 1.5f) < 1e-4f, "ResetToSetup did not restore prop");
+            Check(s.BloodView.LiveDrops == 0 && s.BloodView.WetCount == 0 && s.BloodView.TotalEmitted == 0.0, "ResetToSetup did not clear Blood");
+        }),
+
+        ("sandbox: all 3 presets load and step (PainBoxChamber pain/break, Office arousal)", () =>
+        {
+            using (var empty = new SandboxSession())
+            {
+                empty.LoadScene(SandboxPresets.EmptyFloor());
+                Check(empty.Entities.Count == 0, "EmptyFloor should have 0 entities");
+                empty.Play();
+                for (int t = 0; t < 60; t++) empty.Step();
+                Check(empty.TickIndex == 60, "EmptyFloor did not step");
+            }
+
+            using (var chamber = new SandboxSession())
+            {
+                chamber.LoadScene(SandboxPresets.PainBoxChamber());
+                chamber.Play();
+                double maxPain = 0.0;
+                for (int t = 0; t < 2400; t++)
+                {
+                    chamber.Step();
+                    var st = chamber.GetFellaState("fella-1")!.Value;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                    if (st.WillBroken && st.GoalId == ChamberBrain.WithdrawId) break;
+                }
+                var finalSt = chamber.GetFellaState("fella-1")!.Value;
+                Check(maxPain > 0.0, "PainBoxChamber pain never rose");
+                Check(finalSt.WillBroken && finalSt.GoalId == ChamberBrain.WithdrawId,
+                    $"PainBoxChamber did not break and withdraw (WillBroken={finalSt.WillBroken}, Goal={finalSt.GoalId})");
+            }
+
+            using (var office = new SandboxSession())
+            {
+                office.LoadScene(SandboxPresets.Office());
+                Check(office.Entities.Count == 5, $"expected 5 entities in Office preset, got {office.Entities.Count}");
+                office.Play();
+                double maxArousal = 0.0;
+                for (int t = 0; t < 1200; t++)
+                {
+                    office.Step();
+                    var st = office.GetFellaState("fella-1")!.Value;
+                    if (st.Arousal > maxArousal) maxArousal = st.Arousal;
+                }
+                Check(maxArousal > 0.0, $"Office arousal never rose (max={maxArousal})");
+            }
+        }),
+
+        ("sandbox: CultCache .cc SaveScene, reopen, ListSavedScenes, LoadSavedScene, deterministic sim, and DeleteSavedScene", () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"bds-cc-{Guid.NewGuid():N}");
+            string storePath = Path.Combine(tempDir, "scenes.cc");
+            try
+            {
+                SandboxFellaState refFella;
+                float refPropY;
+                using (var store = new SandboxSceneStore(storePath))
+                using (var s = new SandboxSession(store))
+                {
+                    s.LoadScene(SandboxPresets.PainBoxChamber());
+                    var prop = s.SpawnProp(SandboxPropShape.Box, (1f, 2f, 0f), (0.2f, 0.2f, 0.2f), id: "crate-1");
+                    s.CreateJoint(SandboxJointKind.Weld, prop, -1, null, null, (1f, 2f, 0f), id: "weld-1");
+                    s.SaveScene("arena-1", "My Arena");
+                    s.Play();
+                    for (int t = 0; t < 180; t++) s.Step();
+                    refFella = s.GetFellaState("fella-1")!.Value;
+                    refPropY = s.Entities.Single(e => e.Id == "crate-1").Y;
+                }
+
+                Check(File.Exists(storePath), ".cc store file was not created");
+                Check(!Directory.EnumerateFiles(tempDir, "*.json").Any(), "JSON file should not exist in store directory");
+
+                using (var store2 = new SandboxSceneStore(storePath))
+                using (var s2 = new SandboxSession(store2))
+                {
+                    var list = s2.ListSavedScenes();
+                    Check(list.Count == 1 && list[0].Key == "arena-1" && list[0].Name == "My Arena",
+                        $"unexpected scene list count={list.Count}");
+                    Check(s2.LoadSavedScene("arena-1"), "LoadSavedScene returned false");
+                    Check(s2.Entities.Count == 3 && s2.Joints.Count == 1, "loaded entity/joint count mismatch");
+
+                    s2.Play();
+                    for (int t = 0; t < 180; t++) s2.Step();
+                    Check(s2.GetFellaState("fella-1")!.Value == refFella, "reloaded scene simulation diverged");
+                    Check(s2.Entities.Single(e => e.Id == "crate-1").Y == refPropY, "reloaded prop Y diverged");
+
+                    Check(s2.DeleteSavedScene("arena-1"), "DeleteSavedScene returned false");
+                    Check(s2.ListSavedScenes().Count == 0, "scene list not empty after delete");
+                }
+
+                using (var store3 = new SandboxSceneStore(storePath))
+                {
+                    Check(store3.List().Count == 0 && store3.Load("arena-1") is null, "deleted scene survived store reopen");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
+        }),
     };
 
     private static readonly float[] Point = new float[1], Strengths = new float[1];
