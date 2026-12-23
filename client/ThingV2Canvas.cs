@@ -25,12 +25,20 @@ public partial class ThingV2Canvas : CanvasLayer
     private Texture2Drd? _texture2Drd;
     private RenderingDevice? _rd;
 
-    private readonly object _syncLock = new();
-    private readonly Queue<ThingGpuFrameSnapshot> _frameQueue = new();
-    private long _completedFrameId;
+    private readonly record struct QueuedGpuFrame(
+        ThingGpuFrameSnapshot Snapshot,
+        Vector2 LogicalSize,
+        Vector2I PhysSize);
 
-    private readonly byte[] _atlasMirror = new byte[ThingV2Session.AtlasByteSize];
+    private readonly object _syncLock = new();
+    private readonly Queue<QueuedGpuFrame> _frameQueue = new();
+    private long _completedFrameId;
+    private int _exited;
+
+    private byte[] _atlasMirror = Array.Empty<byte>();
     private bool _atlasMirrorInitialized;
+    private uint _atlasTexW;
+    private uint _atlasTexH;
 
     private bool _dirty = true;
     private bool _needsGpuCompile;
@@ -143,7 +151,7 @@ public partial class ThingV2Canvas : CanvasLayer
 
     public override void _Process(double delta)
     {
-        if (_session is null) return;
+        if (Volatile.Read(ref _exited) != 0 || _session is null) return;
 
         var (logicalSize, physSize, scale) = ReadViewportMetrics();
         if (logicalSize != _lastViewportLogical || physSize != _lastViewportPhys)
@@ -163,7 +171,7 @@ public partial class ThingV2Canvas : CanvasLayer
 
     public override void _Notification(int what)
     {
-        if (_session is null) return;
+        if (Volatile.Read(ref _exited) != 0 || _session is null) return;
 
         if (what == NotificationApplicationFocusIn || what == NotificationWMWindowFocusIn)
         {
@@ -175,9 +183,9 @@ public partial class ThingV2Canvas : CanvasLayer
         }
     }
 
-    private void PushFocus(bool focused)
+    internal void PushFocus(bool focused)
     {
-        if (_session is null) return;
+        if (Volatile.Read(ref _exited) != 0 || _session is null) return;
         _session.PushInput(new ThingInput
         {
             kind = THING_INPUT_FOCUS,
@@ -199,7 +207,7 @@ public partial class ThingV2Canvas : CanvasLayer
     /// </summary>
     internal bool HandleInputEvent(InputEvent e)
     {
-        if (_session is null || e is null) return false;
+        if (Volatile.Read(ref _exited) != 0 || _session is null || e is null) return false;
 
         switch (e)
         {
@@ -283,7 +291,7 @@ public partial class ThingV2Canvas : CanvasLayer
 
                 uint mods = ToThingModifiers(key);
                 uint unicode = (uint)key.Unicode;
-                if (TryMapGodotKey(key.Keycode, unicode, out uint keyKind, out uint keyCode))
+                if (TryMapGodotKey(key.Keycode, unicode, key.CtrlPressed, out uint keyKind, out uint keyCode))
                 {
                     _session.PushInput(new ThingInput
                     {
@@ -370,6 +378,8 @@ public partial class ThingV2Canvas : CanvasLayer
 
     private bool CompileAndDispatchInternal(Vector2I physSize, Vector2 logicalSize)
     {
+        if (Volatile.Read(ref _exited) != 0) return false;
+
         var session = EnsureSession();
         ulong completed = CompletedFrameId;
         if (!session.TryCompileGpu(completed, out ThingGpuFrameSnapshot? snapshot, out ThingCompileFailure? err))
@@ -386,14 +396,15 @@ public partial class ThingV2Canvas : CanvasLayer
         if (_rd is null)
         {
             // Headless null-RD fallback: apply delta to CPU mirror and advance completed_frame_id monotonically.
-            ApplyAtlasDeltaToMirror(snapshot.AtlasDelta);
+            ApplyAtlasDeltaToMirror(snapshot.AtlasDelta, checked((int)((long)snapshot.AtlasTotalTexels * 8L)));
             RetireCompletedFrameId(snapshot.FrameId);
             return true;
         }
 
         lock (_syncLock)
         {
-            _frameQueue.Enqueue(snapshot);
+            if (Volatile.Read(ref _exited) != 0) return false;
+            _frameQueue.Enqueue(new QueuedGpuFrame(snapshot, logicalSize, physSize));
         }
 
         RenderingServer.CallOnRenderThread(Callable.From(RenderOnRenderThread));
@@ -433,26 +444,31 @@ public partial class ThingV2Canvas : CanvasLayer
 
     private void RenderOnRenderThread()
     {
-        if (_rd is null || _gpuInitFailed) return;
+        if (Volatile.Read(ref _exited) != 0 || _rd is null || _gpuInitFailed) return;
 
-        List<ThingGpuFrameSnapshot> batch;
+        List<QueuedGpuFrame> batch;
         lock (_syncLock)
         {
-            if (_frameQueue.Count == 0) return;
-            batch = new List<ThingGpuFrameSnapshot>(_frameQueue.Count);
+            if (Volatile.Read(ref _exited) != 0 || _frameQueue.Count == 0) return;
+            batch = new List<QueuedGpuFrame>(_frameQueue.Count);
             while (_frameQueue.Count > 0)
                 batch.Add(_frameQueue.Dequeue());
         }
 
-        var (logicalSize, physSize, _) = ReadViewportMetrics();
-        if (!EnsureGpuPipelineAndTargets(physSize.X, physSize.Y))
+        QueuedGpuFrame latestFrame = batch[^1];
+        ThingGpuFrameSnapshot latest = latestFrame.Snapshot;
+        Vector2 logicalSize = latestFrame.LogicalSize;
+        Vector2I physSize = latestFrame.PhysSize;
+
+        if (!EnsureGpuPipelineAndTargets(physSize.X, physSize.Y, latest.AtlasTex2DWidth, latest.AtlasTex2DHeight))
             return;
 
         // Apply EVERY queued AtlasDelta in ascending frame_id order so no chunk/reset is lost.
         bool atlasDirty = false;
-        foreach (ThingGpuFrameSnapshot snap in batch)
+        foreach (QueuedGpuFrame queued in batch)
         {
-            if (ApplyAtlasDeltaToMirror(snap.AtlasDelta))
+            ThingGpuFrameSnapshot snap = queued.Snapshot;
+            if (ApplyAtlasDeltaToMirror(snap.AtlasDelta, checked((int)((long)snap.AtlasTotalTexels * 8L))))
                 atlasDirty = true;
         }
 
@@ -462,8 +478,6 @@ public partial class ThingV2Canvas : CanvasLayer
             if (err != Error.Ok)
                 GD.PushError($"ThingV2Canvas: atlas TextureUpdate failed: {err}");
         }
-
-        ThingGpuFrameSnapshot latest = batch[^1];
         EnsureSsboCapacities(latest);
 
         if (latest.InstanceWords.Length > 0)
@@ -551,9 +565,15 @@ public partial class ThingV2Canvas : CanvasLayer
         RetireCompletedFrameId(latest.FrameId);
     }
 
-    private bool ApplyAtlasDeltaToMirror(ThingAtlasDeltaSnapshot delta)
+    private bool ApplyAtlasDeltaToMirror(ThingAtlasDeltaSnapshot delta, int atlasByteSize)
     {
         bool changed = false;
+        if (_atlasMirror.Length != atlasByteSize)
+        {
+            _atlasMirror = new byte[atlasByteSize];
+            _atlasMirrorInitialized = false;
+        }
+
         if (!_atlasMirrorInitialized || delta.FullReset)
         {
             Array.Clear(_atlasMirror);
@@ -609,17 +629,34 @@ public partial class ThingV2Canvas : CanvasLayer
         return false;
     }
 
-    private bool EnsureGpuPipelineAndTargets(int physW, int physH)
+    private bool EnsureGpuPipelineAndTargets(int physW, int physH, uint atlasW, uint atlasH)
     {
         if (_rd is null) return false;
 
+        if (_atlasTexRid.IsValid && (_atlasTexW != atlasW || _atlasTexH != atlasH))
+        {
+            if (_uniformSetRid.IsValid) { _rd.FreeRid(_uniformSetRid); _uniformSetRid = default; }
+            if (_pipelineRid.IsValid) { _rd.FreeRid(_pipelineRid); _pipelineRid = default; }
+            if (_shaderRid.IsValid) { _rd.FreeRid(_shaderRid); _shaderRid = default; }
+            _rd.FreeRid(_atlasTexRid);
+            _atlasTexRid = default;
+            _atlasMirrorInitialized = false;
+        }
+
         if (!_atlasTexRid.IsValid)
         {
+            int expectedBytes = checked((int)((long)atlasW * atlasH * 8L));
+            if (_atlasMirror.Length != expectedBytes)
+            {
+                _atlasMirror = new byte[expectedBytes];
+                _atlasMirrorInitialized = false;
+            }
+
             var atlasFmt = new RDTextureFormat
             {
                 Format = RenderingDevice.DataFormat.R16G16B16A16Sint,
-                Width = ThingV2Session.AtlasTex2DWidth,
-                Height = ThingV2Session.AtlasTex2DHeight,
+                Width = atlasW,
+                Height = atlasH,
                 Depth = 1u,
                 ArrayLayers = 1u,
                 Mipmaps = 1u,
@@ -636,6 +673,8 @@ public partial class ThingV2Canvas : CanvasLayer
                 GD.PushError("ThingV2Canvas: failed to create R16G16B16A16Sint atlas texture.");
                 return false;
             }
+            _atlasTexW = atlasW;
+            _atlasTexH = atlasH;
             _rd.TextureUpdate(_atlasTexRid, 0, _atlasMirror);
         }
 
@@ -696,7 +735,7 @@ public partial class ThingV2Canvas : CanvasLayer
             {
                 Language = RenderingDevice.ShaderLanguage.Glsl,
                 SourceVertex = BuildVertexShaderSource(),
-                SourceFragment = BuildFragmentShaderSource(),
+                SourceFragment = BuildFragmentShaderSource(atlasW),
             };
             RDShaderSpirV spirv = _rd.ShaderCompileSpirVFromSource(src, allowCache: true);
             if (!string.IsNullOrEmpty(spirv.CompileErrorVertex) || !string.IsNullOrEmpty(spirv.CompileErrorFragment))
@@ -963,18 +1002,21 @@ public partial class ThingV2Canvas : CanvasLayer
             """;
     }
 
-    internal static string BuildFragmentShaderSource()
+    internal static string BuildFragmentShaderSource(uint atlasWidth = ThingV2Session.AtlasTex2DWidth)
     {
+        if (atlasWidth == 0)
+            throw new ArgumentOutOfRangeException(nameof(atlasWidth), "Atlas width must be positive.");
+
         string fragShared = GetShaderSource(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_SHARED, THING_SHADER_LANG_GLSL);
         string fragDraw = GetShaderSource(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_DRAW, THING_SHADER_LANG_GLSL);
         string fragPaint = GetShaderSource(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_PAINT, THING_SHADER_LANG_GLSL);
 
         string patchedShared = fragShared
             .Replace("uniform highp isampler2D hb_gpu_atlas;", "layout(set = 0, binding = 0) uniform highp isampler2D hb_gpu_atlas;", StringComparison.Ordinal)
-            .Replace("uniform int hb_gpu_atlas_width;", $"const int hb_gpu_atlas_width = {ThingV2Session.AtlasTex2DWidth};", StringComparison.Ordinal);
+            .Replace("uniform int hb_gpu_atlas_width;", $"const int hb_gpu_atlas_width = {atlasWidth};", StringComparison.Ordinal);
 
         if (!patchedShared.Contains("layout(set = 0, binding = 0) uniform highp isampler2D hb_gpu_atlas;", StringComparison.Ordinal)
-            || !patchedShared.Contains($"const int hb_gpu_atlas_width = {ThingV2Session.AtlasTex2DWidth};", StringComparison.Ordinal)
+            || !patchedShared.Contains($"const int hb_gpu_atlas_width = {atlasWidth};", StringComparison.Ordinal)
             || Regex.IsMatch(patchedShared, @"hb_gpu_atlas_width\s*;\s*$", RegexOptions.Multiline))
         {
             throw new InvalidOperationException("Failed to patch HarfBuzz shared fragment shader uniforms for Vulkan GLSL.");
@@ -1168,19 +1210,22 @@ public partial class ThingV2Canvas : CanvasLayer
                         : inst_color;
                     o_color = vec4(fill_rgba.rgb * fill_rgba.a, fill_rgba.a) * (inst_opacity * cov * clip_cov);
                 } else if (pc.batch_kind == 2u) {
-                    float ppem = hb_gpu_ppem(v_texcoord, atlas_offset);
                     float cov = ((flags & 1u) != 0u && shadow_blur_px > 0.0)
                         ? _hb_gpu_slug(v_texcoord, pixelsPerEm / (1.0 + shadow_blur_px), atlas_offset)
                         : hb_gpu_draw(v_texcoord, atlas_offset);
 
-                    if ((flags & 1u) == 0u && cov > 0.0 && cov < 1.0) {
-                        float brightness = dot(inst_color.rgb, vec3(0.299, 0.587, 0.114));
-                        cov = hb_gpu_stem_darken(cov, brightness, ppem);
-                    }
-
                     vec4 fill_rgba = (data_len > 0u)
                         ? _thing_eval_gradient(flags, data_offset, data_len, gradient, v_texcoord)
                         : inst_color;
+
+                    if ((flags & 1u) == 0u) {
+                        float ppem = hb_gpu_ppem(v_texcoord, atlas_offset);
+                        if (cov > 0.0 && cov < 1.0) {
+                            float brightness = dot(fill_rgba.rgb, vec3(0.299, 0.587, 0.114));
+                            cov = hb_gpu_stem_darken(cov, brightness, ppem);
+                        }
+                    }
+
                     o_color = vec4(fill_rgba.rgb * fill_rgba.a, fill_rgba.a) * (inst_opacity * cov * clip_cov);
                 } else if (pc.batch_kind == 3u) {
                     float paint_cov = 0.0;
@@ -1203,7 +1248,7 @@ public partial class ThingV2Canvas : CanvasLayer
         return bits;
     }
 
-    private static bool TryMapGodotKey(Key keycode, uint unicode, out uint keyKind, out uint keyCode)
+    private static bool TryMapGodotKey(Key keycode, uint unicode, bool ctrlPressed, out uint keyKind, out uint keyCode)
     {
         keyCode = 0u;
         switch (keycode)
@@ -1258,6 +1303,12 @@ public partial class ThingV2Canvas : CanvasLayer
                     keyCode = (uint)(keycode - Key.F1 + 1);
                     return true;
                 }
+                if (ctrlPressed && unicode < 0x20u && keycode >= Key.A && keycode <= Key.Z)
+                {
+                    keyKind = THING_KEY_CHAR;
+                    keyCode = (uint)('a' + (keycode - Key.A));
+                    return true;
+                }
                 if (unicode >= 0x20u && unicode != 0x7Fu)
                 {
                     keyKind = THING_KEY_CHAR;
@@ -1271,7 +1322,18 @@ public partial class ThingV2Canvas : CanvasLayer
 
     public override void _ExitTree()
     {
-        CleanupGpuResources();
+        Interlocked.Exchange(ref _exited, 1);
+        lock (_syncLock)
+        {
+            _frameQueue.Clear();
+        }
+
+        if (_texture2Drd is not null)
+            _texture2Drd.TextureRdRid = default;
+
+        if (_rd is not null)
+            RenderingServer.CallOnRenderThread(Callable.From(CleanupGpuResources));
+
         if (_ownsSession)
         {
             _session?.Dispose();
@@ -1283,24 +1345,15 @@ public partial class ThingV2Canvas : CanvasLayer
     {
         if (_rd is null) return;
 
-        void FreeAll()
-        {
-            if (_rd is null) return;
-            if (_uniformSetRid.IsValid) { _rd.FreeRid(_uniformSetRid); _uniformSetRid = default; }
-            if (_pipelineRid.IsValid) { _rd.FreeRid(_pipelineRid); _pipelineRid = default; }
-            if (_shaderRid.IsValid) { _rd.FreeRid(_shaderRid); _shaderRid = default; }
-            if (_framebufferRid.IsValid) { _rd.FreeRid(_framebufferRid); _framebufferRid = default; }
-            if (_colorTexRid.IsValid) { _rd.FreeRid(_colorTexRid); _colorTexRid = default; }
-            if (_atlasTexRid.IsValid) { _rd.FreeRid(_atlasTexRid); _atlasTexRid = default; }
-            if (_samplerRid.IsValid) { _rd.FreeRid(_samplerRid); _samplerRid = default; }
-            if (_instSsboRid.IsValid) { _rd.FreeRid(_instSsboRid); _instSsboRid = default; }
-            if (_clipSsboRid.IsValid) { _rd.FreeRid(_clipSsboRid); _clipSsboRid = default; }
-            if (_stopSsboRid.IsValid) { _rd.FreeRid(_stopSsboRid); _stopSsboRid = default; }
-        }
-
-        if (_texture2Drd is not null)
-            _texture2Drd.TextureRdRid = default;
-
-        FreeAll();
+        if (_uniformSetRid.IsValid) { _rd.FreeRid(_uniformSetRid); _uniformSetRid = default; }
+        if (_pipelineRid.IsValid) { _rd.FreeRid(_pipelineRid); _pipelineRid = default; }
+        if (_shaderRid.IsValid) { _rd.FreeRid(_shaderRid); _shaderRid = default; }
+        if (_framebufferRid.IsValid) { _rd.FreeRid(_framebufferRid); _framebufferRid = default; }
+        if (_colorTexRid.IsValid) { _rd.FreeRid(_colorTexRid); _colorTexRid = default; }
+        if (_atlasTexRid.IsValid) { _rd.FreeRid(_atlasTexRid); _atlasTexRid = default; }
+        if (_samplerRid.IsValid) { _rd.FreeRid(_samplerRid); _samplerRid = default; }
+        if (_instSsboRid.IsValid) { _rd.FreeRid(_instSsboRid); _instSsboRid = default; }
+        if (_clipSsboRid.IsValid) { _rd.FreeRid(_clipSsboRid); _clipSsboRid = default; }
+        if (_stopSsboRid.IsValid) { _rd.FreeRid(_stopSsboRid); _stopSsboRid = default; }
     }
 }

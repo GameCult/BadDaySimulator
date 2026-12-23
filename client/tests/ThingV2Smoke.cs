@@ -41,7 +41,10 @@ public partial class ThingV2Smoke : Godot.Node
         public StateHandle<ThingV2SmokeState> StateHandle = null!;
         public ThingV2SmokeState State = new();
         public int ButtonClicks;
+        public string? PrimarySurfaceKey;
         public string? DeferredTargetKey;
+        public bool SwitchWasDeferredWhilePending;
+        public bool SwitchStayedPrimaryInHandler;
     }
 
     private readonly List<string> _failures = new();
@@ -90,6 +93,8 @@ public partial class ThingV2Smoke : Godot.Node
 
             CheckNativeAbiAndShaders();
             await RunCanvasScenarioAsync();
+            await CheckCustomAtlasCanvasAndExitTreeAsync();
+            CheckDispatchOutboundExceptionRecovery();
             CheckStrokedPathErrorAndMonotonicFrameId();
             CheckEmptyChunksFullResetGuard();
         }
@@ -131,6 +136,16 @@ public partial class ThingV2Smoke : Godot.Node
         int aIdx = builtFrag.IndexOf("#define HB_GPU_ATLAS_2D", StringComparison.Ordinal);
         Check(vIdx >= 0 && mIdx > vIdx && aIdx > vIdx, "#version 450 must precede HB_GPU_NO_MSAA and HB_GPU_ATLAS_2D");
         Check(!Regex.IsMatch(builtFrag, @"hb_gpu_atlas_width\s*;\s*$", RegexOptions.Multiline), "raw uniform int hb_gpu_atlas_width must be patched out");
+
+        string customFrag = ThingV2Canvas.BuildFragmentShaderSource(256);
+        Check(customFrag.Contains("const int hb_gpu_atlas_width = 256;", StringComparison.Ordinal),
+            "BuildFragmentShaderSource(256) must emit const int hb_gpu_atlas_width = 256;");
+        int fillIdx = customFrag.IndexOf("vec4 fill_rgba =", StringComparison.Ordinal);
+        int stemIdx = customFrag.IndexOf("hb_gpu_stem_darken(", StringComparison.Ordinal);
+        int ppemIdx = customFrag.IndexOf("hb_gpu_ppem(", StringComparison.Ordinal);
+        int nonShadowGuardIdx = customFrag.IndexOf("if ((flags & 1u) == 0u)", StringComparison.Ordinal);
+        Check(fillIdx > 0 && stemIdx > fillIdx, "fill_rgba must be evaluated before hb_gpu_stem_darken");
+        Check(nonShadowGuardIdx > 0 && ppemIdx > nonShadowGuardIdx, "hb_gpu_ppem must be guarded against shadow instances");
 
         string builtVert = ThingV2Canvas.BuildVertexShaderSource();
         Check(builtVert.StartsWith("#version 450", StringComparison.Ordinal), "vertex shader must emit #version 450 first");
@@ -245,7 +260,11 @@ public partial class ThingV2Smoke : Godot.Node
 
                             btns.Button("Switch Deferred", (c, _) =>
                             {
+                                c.SwitchWasDeferredWhilePending = c.Session.HasPendingResultsToDrain;
                                 c.Session.ShowSurface(providerId, c.DeferredTargetKey!);
+                                c.SwitchStayedPrimaryInHandler =
+                                    string.Equals(c.Session.ActiveSurfaceKey, c.PrimarySurfaceKey, StringComparison.Ordinal)
+                                    && c.Session.HasDeferredSurfaceSwitch;
                                 return Reply.Complete();
                             }, id: "smoke-switch-btn");
                         }, new LayoutStyle { Gap = 8 }, id: "btn-row");
@@ -287,6 +306,7 @@ public partial class ThingV2Smoke : Godot.Node
             },
             wire);
 
+        ctx.PrimarySurfaceKey = primarySurface.Document.RecordKey;
         ctx.DeferredTargetKey = secondarySurface.Document.RecordKey;
 
         _canvas.Session.RegisterSurface(primarySurface, ctx, show: true);
@@ -339,7 +359,8 @@ public partial class ThingV2Smoke : Godot.Node
         }
 
         // Locate TextInput and Buttons dynamically from compiled GPU instances by y-order / bounds.
-        // We step once and inspect instances via a helper compile or hit-test scan across the card column.
+        // Push window focus true first so windowed runs launched unfocused keep focus.window == true for IME.
+        _canvas.PushFocus(true);
         Vector2? inputPos = FindControlPointByCursor(40, 360, 80, 420, THING_CURSOR_TEXT);
         Check(inputPos.HasValue, "could not locate TextInput control via cursor probe");
         if (inputPos.HasValue)
@@ -354,6 +375,37 @@ public partial class ThingV2Smoke : Godot.Node
             Check(_canvas.HandleInputEvent(endKey), "End key must be handled when WantsKeyboard is true");
             Check(_canvas.HandleInputEvent(bangKey), "'!' key must be handled when WantsKeyboard is true");
             Check(_canvas.CurrentIme.Text.Contains('!'), $"expected IME text to contain '!', got '{_canvas.CurrentIme.Text}'");
+
+            // Pin Ctrl+A/C/X/Z/Y shortcuts when Godot clears Unicode (< 0x20).
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.Z, CtrlPressed = true, Unicode = 0, Pressed = true }),
+                "Ctrl+Z must be handled");
+            Check(_canvas.CurrentIme.Text == "hello", $"Ctrl+Z expected 'hello', got '{_canvas.CurrentIme.Text}'");
+
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.Y, CtrlPressed = true, Unicode = 25, Pressed = true }),
+                "Ctrl+Y must be handled");
+            Check(_canvas.CurrentIme.Text == "hello!", $"Ctrl+Y expected 'hello!', got '{_canvas.CurrentIme.Text}'");
+
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.A, CtrlPressed = true, Unicode = 0, Pressed = true }),
+                "Ctrl+A must be handled");
+            Check(_canvas.CurrentIme.SelectionStart == 0 && _canvas.CurrentIme.SelectionEnd == (uint)_canvas.CurrentIme.Text.Length,
+                $"Ctrl+A expected full selection [0..{_canvas.CurrentIme.Text.Length}], got [{_canvas.CurrentIme.SelectionStart}..{_canvas.CurrentIme.SelectionEnd}]");
+
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.C, CtrlPressed = true, Unicode = 3, Pressed = true }),
+                "Ctrl+C must be handled");
+            Check(_canvas.LastStepResult?.Clipboard == "hello!",
+                $"Ctrl+C expected clipboard 'hello!', got '{_canvas.LastStepResult?.Clipboard}'");
+
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.X, CtrlPressed = true, Unicode = 24, Pressed = true }),
+                "Ctrl+X must be handled");
+            Check(_canvas.LastStepResult?.Clipboard == "hello!",
+                $"Ctrl+X expected clipboard 'hello!', got '{_canvas.LastStepResult?.Clipboard}'");
+            Check(_canvas.CurrentIme.Text.Length == 0,
+                $"Ctrl+X expected empty text after cut, got '{_canvas.CurrentIme.Text}'");
+
+            Check(_canvas.HandleInputEvent(new InputEventKey { Keycode = Key.Z, CtrlPressed = true, Unicode = 26, Pressed = true }),
+                "Ctrl+Z restore after cut must be handled");
+            Check(_canvas.CurrentIme.Text == "hello!",
+                $"Ctrl+Z after cut expected 'hello!', got '{_canvas.CurrentIme.Text}'");
 
             // Click in transparent hole: must return false (passthrough) AND blur TextInput!
             var holeDown = new InputEventMouseButton
@@ -391,10 +443,17 @@ public partial class ThingV2Smoke : Godot.Node
 
             // Probe "Switch Deferred" button to the right of Run Command button (deferred until CommandResult drains).
             Vector2? switchPos = FindControlPointByCursor((int)btnPos.Value.X + 90, 420, (int)btnPos.Value.Y - 6, (int)btnPos.Value.Y + 6, THING_CURSOR_POINTER);
+            Check(switchPos.HasValue, "could not locate Switch Deferred button via cursor probe");
             if (switchPos.HasValue)
             {
                 ClickAt(switchPos.Value);
                 await Frames(2);
+                Check(ctx.SwitchWasDeferredWhilePending, "ShowSurface must observe _pendingResultsToDrain > 0 inside CommandHandler");
+                Check(ctx.SwitchStayedPrimaryInHandler, "ShowSurface must defer switch while CommandResult drains");
+                Check(!_canvas.Session.HasPendingResultsToDrain, "pending CommandResult count must drain to 0");
+                Check(!_canvas.Session.HasDeferredSurfaceSwitch, "deferred surface switch must flush after CommandResult drains");
+                Check(_canvas.Session.ActiveSurfaceKey == ctx.DeferredTargetKey,
+                    $"expected secondarySurface '{ctx.DeferredTargetKey}' active after drain, got '{_canvas.Session.ActiveSurfaceKey}'");
                 Check(_canvas.LastCompileError is null, "deferred surface switch must step and compile cleanly");
             }
         }
@@ -447,6 +506,86 @@ public partial class ThingV2Smoke : Godot.Node
             Position = pos,
             GlobalPosition = pos,
         });
+    }
+
+    private async Task CheckCustomAtlasCanvasAndExitTreeAsync()
+    {
+        using var customSession = new ThingV2Session(16_384, 12_288, 10_240, 256, "renderer.custom_atlas", 5000);
+        var gradSurface = ProviderSurface.Define("bds.custom", "grad", 1, "Gradient", ui =>
+        {
+            ui.Path(
+                48,
+                48,
+                new PathOp[] { new PathCircle(24, 24, 20, null) },
+                cacheKey: 202,
+                fill: new GameCult.Thing.Contract.Gradient(
+                    new LinearGradient(0, 0, 48, 48),
+                    new[]
+                    {
+                        new GradientStop(0.0, ColorToken.FromRgba(240, 90, 60, 255)),
+                        new GradientStop(1.0, ColorToken.FromRgba(60, 140, 255, 255)),
+                    }),
+                stroke: null,
+                id: "custom-grad-path");
+        });
+        customSession.RegisterSurface(gradSurface, show: true);
+
+        var tempCanvas = new ThingV2Canvas { Name = "ThingV2CustomTemp" };
+        tempCanvas.AttachSession(customSession, takeOwnership: false);
+        AddChild(tempCanvas);
+        await Frames(3);
+
+        Check(tempCanvas.LastCompileError is null, $"custom atlas canvas compile error: {tempCanvas.LastCompileError}");
+        Check(tempCanvas.CompletedFrameId >= 1, $"custom atlas canvas CompletedFrameId expected >= 1, got {tempCanvas.CompletedFrameId}");
+
+        // Queue a render frame right before removing from SceneTree to exercise _ExitTree guard & render-thread teardown.
+        tempCanvas.MarkDirty();
+        tempCanvas.StepAndCompileNow();
+        RemoveChild(tempCanvas);
+        tempCanvas.QueueFree();
+        await Frames(3);
+    }
+
+    private void CheckDispatchOutboundExceptionRecovery()
+    {
+        using var session = new ThingV2Session("renderer.dispatch_recovery");
+        var surfA = ProviderSurface.Define("bds.err", "a", 1, "A", ui =>
+        {
+            ui.Column(col =>
+            {
+                col.Button("Throw", _ => throw new NotSupportedException("intentional handler failure"), id: "err-btn");
+            }, new LayoutStyle { Padding = Pad.All(8) }, id: "err-col");
+        });
+        var surfB = ProviderSurface.Define("bds.err", "b", 1, "B", ui => ui.Text("Recovered", TextToken.Body, id: "ok-txt"));
+
+        session.RegisterSurface(surfA, show: true);
+        session.RegisterSurface(surfB, show: false);
+        session.StepAndCompileGpu(10, 320, 240, 1f, 0, out _, out _);
+
+        session.PushInput(new ThingInput { kind = THING_INPUT_POINTER_DOWN, x = 24f, y = 20f, button = THING_BUTTON_PRIMARY });
+        session.Step(20, 320, 240, 1f);
+        session.PushInput(new ThingInput { kind = THING_INPUT_POINTER_UP, x = 24f, y = 20f, button = THING_BUTTON_PRIMARY });
+        ThingStepResult step = session.Step(30, 320, 240, 1f);
+        Check(step.OutboundInvocations.Length == 1, $"expected 1 outbound invocation from Throw button, got {step.OutboundInvocations.Length}");
+
+        bool threw = false;
+        try
+        {
+            session.DispatchOutbound(step);
+        }
+        catch (NotSupportedException ex) when (ex.Message == "intentional handler failure")
+        {
+            threw = true;
+        }
+        Check(threw, "DispatchOutbound must propagate handler exception");
+        Check(!session.HasPendingResultsToDrain, "DispatchOutbound exception must not leak _pendingResultsToDrain > 0");
+
+        session.ShowSurface(surfB.Document.ProviderId, surfB.Document.RecordKey);
+        Check(session.ActiveSurfaceKey == surfB.Document.RecordKey && !session.HasDeferredSurfaceSwitch,
+            $"ShowSurface after failed DispatchOutbound must switch immediately to '{surfB.Document.RecordKey}', got '{session.ActiveSurfaceKey}' (deferred={session.HasDeferredSurfaceSwitch})");
+
+        session.StepAndCompileGpu(40, 320, 240, 1f, 1, out var snapB, out var errB);
+        Check(snapB is not null && errB is null, $"recovered surface B failed to compile: {errB}");
     }
 
     private void CheckStrokedPathErrorAndMonotonicFrameId()

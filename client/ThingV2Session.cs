@@ -92,7 +92,9 @@ internal sealed class ThingGpuFrameSnapshot
     public required ulong FrameId { get; init; }
     public required ulong AtlasEpoch { get; init; }
     public required uint AtlasLayout { get; init; }
+    public required uint AtlasTotalTexels { get; init; }
     public required uint AtlasTex2DWidth { get; init; }
+    public required uint AtlasTex2DHeight { get; init; }
     public required ThingGpuBatch[] Batches { get; init; }
     public required uint[] InstanceWords { get; init; }
     public required uint[] ClipWords { get; init; }
@@ -147,6 +149,14 @@ internal sealed unsafe class ThingV2Session : IDisposable
     private (string ProviderId, string SurfaceKey)? _deferredSurfaceSwitch;
     private readonly Dictionary<string, int> _invocationSeqs = new(StringComparer.Ordinal);
 
+    internal uint AtlasTotalTexelsCount { get; }
+    internal uint AtlasWidth { get; }
+    internal uint AtlasHeight { get; }
+    internal int AtlasByteCount { get; }
+    internal string? ActiveSurfaceKey => _activeSurface?.SurfaceKey;
+    internal bool HasPendingResultsToDrain => _pendingResultsToDrain > 0;
+    internal bool HasDeferredSurfaceSwitch => _deferredSurfaceSwitch.HasValue;
+
     internal uint UiFaceId { get; private set; }
     internal uint UiFontId { get; private set; }
     internal uint MonoFaceId { get; private set; }
@@ -166,6 +176,16 @@ internal sealed unsafe class ThingV2Session : IDisposable
         string clientName = "renderer.godot",
         uint commandTimeoutMs = 15_000)
     {
+        if (tex2dWidth == 0)
+            throw new ArgumentOutOfRangeException(nameof(tex2dWidth), "Atlas width must be positive.");
+        if (totalTexels < tex2dWidth || totalTexels % tex2dWidth != 0)
+            throw new ArgumentOutOfRangeException(nameof(totalTexels), $"totalTexels ({totalTexels}) must be a positive multiple of tex2dWidth ({tex2dWidth}).");
+
+        AtlasTotalTexelsCount = totalTexels;
+        AtlasWidth = tex2dWidth;
+        AtlasHeight = totalTexels / tex2dWidth;
+        AtlasByteCount = checked((int)((long)totalTexels * 8L));
+
         VerifyAbiLayout();
         HarfbuzzVersion = GetHarfbuzzVersion();
 
@@ -771,30 +791,37 @@ internal sealed unsafe class ThingV2Session : IDisposable
         int dispatched = 0;
         if (stepResult.OutboundInvocations.Length > 0)
         {
-            _pendingResultsToDrain += stepResult.OutboundInvocations.Length;
+            int remainingInBatch = stepResult.OutboundInvocations.Length;
+            _pendingResultsToDrain += remainingInBatch;
             try
             {
                 foreach (byte[] invBytes in stepResult.OutboundInvocations)
                 {
-                    RegisteredSurfaceEntry? target = ResolveSurfaceForInvocation(invBytes);
-                    if (target is null)
+                    try
                     {
-                        _pendingResultsToDrain--;
-                        continue;
+                        RegisteredSurfaceEntry? target = ResolveSurfaceForInvocation(invBytes);
+                        if (target is null)
+                            continue;
+
+                        CommandInvocation inv = target.Wire.DecodeInvocation(invBytes);
+                        int seq = _invocationSeqs.TryGetValue(inv.InvocationId, out int prevSeq) ? prevSeq + 1 : 1;
+                        _invocationSeqs[inv.InvocationId] = seq;
+
+                        var (resKey, resPayload) = target.HandleInvocationWire(invBytes, seq);
+                        AdmitContract(target.ProviderId, CommandResultContractSchema, resKey, resPayload);
+                        dispatched++;
                     }
-
-                    CommandInvocation inv = target.Wire.DecodeInvocation(invBytes);
-                    int seq = _invocationSeqs.TryGetValue(inv.InvocationId, out int prevSeq) ? prevSeq + 1 : 1;
-                    _invocationSeqs[inv.InvocationId] = seq;
-
-                    var (resKey, resPayload) = target.HandleInvocationWire(invBytes, seq);
-                    AdmitContract(target.ProviderId, CommandResultContractSchema, resKey, resPayload);
-                    dispatched++;
-                    _pendingResultsToDrain--;
+                    finally
+                    {
+                        remainingInBatch--;
+                        _pendingResultsToDrain--;
+                    }
                 }
             }
             finally
             {
+                if (remainingInBatch > 0)
+                    _pendingResultsToDrain -= remainingInBatch;
                 if (_pendingResultsToDrain <= 0)
                 {
                     _pendingResultsToDrain = 0;
@@ -900,7 +927,7 @@ internal sealed unsafe class ThingV2Session : IDisposable
             throw new InvalidOperationException("thing_host_compile_gpu returned null ThingGpuFrameView.");
 
         compileError = null;
-        snapshot = CopyGpuFrameSnapshot(frameId, view);
+        snapshot = CopyGpuFrameSnapshot(frameId, view, AtlasTotalTexelsCount, AtlasHeight);
         return true;
     }
 
@@ -920,7 +947,11 @@ internal sealed unsafe class ThingV2Session : IDisposable
         return step;
     }
 
-    private static ThingGpuFrameSnapshot CopyGpuFrameSnapshot(ulong frameId, ThingGpuFrameView* view)
+    private static ThingGpuFrameSnapshot CopyGpuFrameSnapshot(
+        ulong frameId,
+        ThingGpuFrameView* view,
+        uint atlasTotalTexels,
+        uint atlasTex2DHeight)
     {
         var batches = view->batches_len > 0 && view->batches_ptr is not null
             ? new ThingGpuBatch[view->batches_len]
@@ -1004,7 +1035,9 @@ internal sealed unsafe class ThingV2Session : IDisposable
             FrameId = frameId,
             AtlasEpoch = view->atlas_epoch,
             AtlasLayout = view->atlas_layout,
+            AtlasTotalTexels = atlasTotalTexels,
             AtlasTex2DWidth = view->atlas_tex2d_width,
+            AtlasTex2DHeight = atlasTex2DHeight,
             Batches = batches,
             InstanceWords = instWords,
             ClipWords = clipWords,

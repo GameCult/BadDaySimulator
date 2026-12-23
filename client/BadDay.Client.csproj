@@ -17,20 +17,13 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\BadDay.Ymir\BadDay.Ymir.csproj" />
-    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" AdditionalProperties="CultLibRoot=$(CultLibRoot)" />
+    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="$(ThingFfiDll)" Link="$(ThingFfiFileName)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSans%5Bwdth,wght%5D.ttf" Link="fonts\UbuntuSans[wdth,wght].ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSansMono.ttf" Link="fonts\UbuntuSansMono.ttf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <Target Name="RestoreThingContract"
-          BeforeTargets="PrepareProjectReferences"
-          Condition="'$(DesignTimeBuild)' != 'true' and (!Exists('$(ThingRoot)\packages\GameCult.Thing.Contract\obj\project.assets.json') or !$([System.IO.File]::ReadAllText('$(ThingRoot)\packages\GameCult.Thing.Contract\obj\project.assets.json').Contains('GameCult.Caching')))">
-    <MSBuild Projects="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj"
-             Targets="Restore"
-             Properties="CultLibRoot=$(CultLibRoot)" />
-  </Target>
   <Target Name="BuildThingFfiNative"
           BeforeTargets="AssignTargetPaths;PrepareForBuild"
           Condition="'$(DesignTimeBuild)' != 'true' and (!Exists('$(ThingFfiDll)') or '$(ThingRebuildNative)' == 'true')">
