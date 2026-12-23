@@ -179,17 +179,19 @@ public sealed class SandboxSceneDef
         return copy;
     }
 
+    private static readonly int FellaPartCount = BodyPlans.Humanoid().Parts.Count;
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Name))
             throw new ArgumentException("Scene Name must be non-empty.", nameof(Name));
 
-        var entityIds = new HashSet<string>(StringComparer.Ordinal);
+        var entitiesById = new Dictionary<string, SandboxEntityDef>(StringComparer.Ordinal);
         foreach (var e in Entities)
         {
             if (e is null) throw new ArgumentException("Scene contains a null entity.");
             if (string.IsNullOrWhiteSpace(e.Id)) throw new ArgumentException("Entity Id must be non-empty.");
-            if (!entityIds.Add(e.Id)) throw new ArgumentException($"Duplicate entity Id '{e.Id}'.");
+            if (!entitiesById.TryAdd(e.Id, e)) throw new ArgumentException($"Duplicate entity Id '{e.Id}'.");
             if (!float.IsFinite(e.X) || !float.IsFinite(e.Y) || !float.IsFinite(e.Z))
                 throw new ArgumentException($"Entity '{e.Id}' has non-finite position.");
 
@@ -262,9 +264,27 @@ public sealed class SandboxSceneDef
             if (j is null) throw new ArgumentException("Scene contains a null joint.");
             if (string.IsNullOrWhiteSpace(j.Id)) throw new ArgumentException("Joint Id must be non-empty.");
             if (!jointIds.Add(j.Id)) throw new ArgumentException($"Duplicate joint Id '{j.Id}'.");
-            if (!entityIds.Contains(j.EntityAId)) throw new ArgumentException($"Joint '{j.Id}' references unknown EntityAId '{j.EntityAId}'.");
-            if (j.EntityBId is not null && !entityIds.Contains(j.EntityBId))
-                throw new ArgumentException($"Joint '{j.Id}' references unknown EntityBId '{j.EntityBId}'.");
+            if (j.Kind is not (SandboxJointKind.Weld or SandboxJointKind.Revolute or SandboxJointKind.Pin))
+                throw new ArgumentOutOfRangeException(nameof(j.Kind), j.Kind, $"Joint '{j.Id}' has unknown kind {j.Kind}.");
+            if (string.IsNullOrWhiteSpace(j.EntityAId) || !entitiesById.TryGetValue(j.EntityAId, out var entityA))
+                throw new ArgumentException($"Joint '{j.Id}' references unknown EntityAId '{j.EntityAId}'.");
+            if (entityA.Kind is not (SandboxEntityKind.Fella or SandboxEntityKind.Prop))
+                throw new ArgumentException($"Joint '{j.Id}' EntityAId '{j.EntityAId}' has kind {entityA.Kind}, which cannot be jointed.");
+            if (entityA.Kind == SandboxEntityKind.Fella && (j.PartAIndex < 0 || j.PartAIndex >= FellaPartCount))
+                throw new ArgumentOutOfRangeException(nameof(j.PartAIndex), j.PartAIndex, $"Joint '{j.Id}' Fella PartAIndex must be in [0, {FellaPartCount - 1}].");
+
+            if (j.EntityBId is not null)
+            {
+                if (string.IsNullOrWhiteSpace(j.EntityBId) || !entitiesById.TryGetValue(j.EntityBId, out var entityB))
+                    throw new ArgumentException($"Joint '{j.Id}' references unknown EntityBId '{j.EntityBId}'.");
+                if (j.EntityAId == j.EntityBId)
+                    throw new ArgumentException($"Joint '{j.Id}' cannot attach entity '{j.EntityAId}' to itself.");
+                if (entityB.Kind is not (SandboxEntityKind.Fella or SandboxEntityKind.Prop))
+                    throw new ArgumentException($"Joint '{j.Id}' EntityBId '{j.EntityBId}' has kind {entityB.Kind}, which cannot be jointed.");
+                if (entityB.Kind == SandboxEntityKind.Fella && (j.PartBIndex is not int partB || partB < 0 || partB >= FellaPartCount))
+                    throw new ArgumentOutOfRangeException(nameof(j.PartBIndex), j.PartBIndex, $"Joint '{j.Id}' Fella PartBIndex must be in [0, {FellaPartCount - 1}].");
+            }
+
             if (!float.IsFinite(j.AnchorX) || !float.IsFinite(j.AnchorY) || !float.IsFinite(j.AnchorZ))
                 throw new ArgumentException($"Joint '{j.Id}' has non-finite anchor.");
             float axisLen2 = j.AxisX * j.AxisX + j.AxisY * j.AxisY + j.AxisZ * j.AxisZ;

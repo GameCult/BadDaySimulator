@@ -2235,6 +2235,284 @@ public static class Program
                 }
             }
         }),
+
+        ("sandbox: Validate rejects non-body joints, self-joints, and out-of-range Fella parts; LoadScene is atomic on failure", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.PainBoxChamber());
+            var crate = s.SpawnProp(SandboxPropShape.Box, (1.5f, 1.0f, 0f), (0.2f, 0.2f, 0.2f), id: "crate-1");
+            s.CreateJoint(SandboxJointKind.Weld, crate, -1, null, null, (1.5f, 1.0f, 0f), id: "weld-1");
+            var beforeSetup = s.ExportScene();
+
+            static SandboxSceneDef MakeBaseScene(SandboxJointDef badJoint)
+            {
+                var scene = SandboxPresets.Office();
+                scene.Entities.Add(new SandboxEntityDef
+                {
+                    Id = "prop-1",
+                    Name = "Prop",
+                    Kind = SandboxEntityKind.Prop,
+                    Shape = SandboxPropShape.Box,
+                    X = 1f, Y = 1f, Z = 0f,
+                    SizeX = 0.2f, SizeY = 0.2f, SizeZ = 0.2f,
+                });
+                scene.Entities.Add(new SandboxEntityDef
+                {
+                    Id = "pain-1",
+                    Name = "Pain",
+                    Kind = SandboxEntityKind.PainBox,
+                    X = 0f, Y = 1f, Z = 0.5f,
+                    SizeX = 0.2f, SizeY = 0.2f, SizeZ = 0.2f,
+                });
+                scene.Joints.Add(badJoint);
+                return scene;
+            }
+
+            var emitterId = SandboxPresets.Office().Entities.First(e => e.Kind == SandboxEntityKind.Emitter).Id;
+            var invalidJoints = new SandboxJointDef[]
+            {
+                new() { Id = "j-pain-a", EntityAId = "pain-1", PartAIndex = -1 },
+                new() { Id = "j-emit-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = emitterId, PartBIndex = -1 },
+                new() { Id = "j-self-prop", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "prop-1", PartBIndex = -1 },
+                new() { Id = "j-self-fella", EntityAId = "fella-1", PartAIndex = 0, EntityBId = "fella-1", PartBIndex = 2 },
+                new() { Id = "j-fella-neg-a", EntityAId = "fella-1", PartAIndex = -1 },
+                new() { Id = "j-fella-oob-a", EntityAId = "fella-1", PartAIndex = 19 },
+                new() { Id = "j-fella-null-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "fella-1", PartBIndex = null },
+                new() { Id = "j-fella-oob-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "fella-1", PartBIndex = 19 },
+            };
+
+            foreach (var badJoint in invalidJoints)
+            {
+                var badScene = MakeBaseScene(badJoint);
+                bool validateThrew = false;
+                try { badScene.Validate(); } catch (ArgumentException) { validateThrew = true; }
+                Check(validateThrew, $"Validate did not reject invalid joint '{badJoint.Id}'");
+
+                bool loadThrew = false;
+                try { s.LoadScene(badScene); } catch (ArgumentException) { loadThrew = true; }
+                Check(loadThrew, $"LoadScene did not reject invalid joint '{badJoint.Id}'");
+
+                Check(s.Entities.Count == 3 && s.Joints.Count == 1,
+                    $"failed LoadScene '{badJoint.Id}' mutated live world (entities={s.Entities.Count}, joints={s.Joints.Count})");
+                var currentSetup = s.ExportScene();
+                Check(currentSetup.Name == beforeSetup.Name && currentSetup.Entities.Count == beforeSetup.Entities.Count && currentSetup.Joints.Count == beforeSetup.Joints.Count,
+                    $"failed LoadScene '{badJoint.Id}' mutated _setup");
+            }
+
+            // Valid Fella-to-Prop joint with part index in 0..18 loads cleanly.
+            var validScene = MakeBaseScene(new SandboxJointDef
+            {
+                Id = "j-valid-fella",
+                Kind = SandboxJointKind.Pin,
+                EntityAId = "fella-1",
+                PartAIndex = 0,
+                EntityBId = "prop-1",
+                PartBIndex = -1,
+                AnchorX = 0f, AnchorY = 1.11f, AnchorZ = 0f,
+            });
+            s.LoadScene(validScene);
+            Check(s.Joints.Count == 1 && s.Joints[0].Id == "j-valid-fella", "valid Fella-to-Prop joint failed to load");
+        }),
+
+        ("sandbox: SetFellaBrain clears airway Expel backlog and prevents phantom drops", () =>
+        {
+            using var s = new SandboxSession(blood: new BloodParameters { MaxDropsPerTick = 1 });
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office);
+            int headPart = SeatedPuppet.Plan.PartIndex("Head");
+            var v = s.View;
+            int headLane = -1;
+            for (int i = 0; i < v.Count; i++)
+            {
+                if (s.PartOf(v.StableId[i]) == (fella, headPart)) { headLane = i; break; }
+            }
+            Check(headLane >= 0, "could not locate Head lane");
+            var q = new Quat(v.RotationX[headLane], v.RotationY[headLane], v.RotationZ[headLane], v.RotationW[headLane]);
+            q.Rotate(0f, -0.0778f, 0.0778f, out float ox, out float oy, out float oz);
+            q.Rotate(0f, -0.70710677f, 0.70710677f, out float nx, out float ny, out float nz);
+            var hitPoint = new BodyPoint(v.PositionX[headLane] + ox, v.PositionY[headLane] + oy, v.PositionZ[headLane] + oz);
+            var hitNormal = new BodyPoint(nx, ny, nz);
+            Check(s.Wound(fella, headPart, hitPoint, hitNormal), "larynx wound failed");
+
+            s.Play();
+            for (int t = 0; t < 1200; t++)
+            {
+                s.Step();
+                if (s.BloodView.TotalExpelBacklog > 2.0 * new BloodParameters().DropVolume) break;
+            }
+            Check(s.BloodView.TotalExpelBacklog > 0.0, $"expected airway expel backlog > 0, got {s.BloodView.TotalExpelBacklog}");
+
+            double emittedBefore = s.BloodView.TotalEmitted;
+            double expelledBefore = s.BloodView.TotalExpelled;
+            s.SetFellaBrain(fella, FellaBrainKind.Passive);
+
+            Check(s.BloodView.TotalBacklog == 0.0, $"SetFellaBrain left wound backlog {s.BloodView.TotalBacklog}");
+            Check(s.BloodView.TotalExpelBacklog == 0.0, $"SetFellaBrain left airway expel backlog {s.BloodView.TotalExpelBacklog}");
+
+            for (int t = 0; t < 120; t++) s.Step();
+            Check(s.BloodView.TotalExpelled == expelledBefore, $"phantom airway drops expelled after SetFellaBrain ({expelledBefore} -> {s.BloodView.TotalExpelled})");
+            Check(s.BloodView.TotalEmitted == emittedBefore, $"phantom drops emitted after SetFellaBrain ({emittedBefore} -> {s.BloodView.TotalEmitted})");
+        }),
+
+        ("sandbox: DuplicateEntity followed by SaveScene, reopen, and LoadSavedScene preserves distinct ElementIds", () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"bds-dup-cc-{Guid.NewGuid():N}");
+            string storePath = Path.Combine(tempDir, "scenes.cc");
+            try
+            {
+                string prop1, prop2;
+                using (var store1 = new SandboxSceneStore(storePath))
+                using (var s1 = new SandboxSession(store1))
+                {
+                    prop1 = s1.SpawnProp(SandboxPropShape.Box, (0f, 1f, 0f), (0.2f, 0.2f, 0.2f), id: "crate-orig");
+                    s1.SaveScene("base-scene", "Base");
+                }
+
+                using (var store2 = new SandboxSceneStore(storePath))
+                using (var s2 = new SandboxSession(store2))
+                {
+                    Check(s2.LoadSavedScene("base-scene"), "failed to load base-scene");
+                    prop2 = s2.DuplicateEntity(prop1, (1f, 0f, 0f), newId: "crate-dup");
+                    s2.SaveScene("dup-scene", "Duplicated");
+                }
+
+                using (var store3 = new SandboxSceneStore(storePath))
+                using (var s3 = new SandboxSession(store3))
+                {
+                    Check(s3.LoadSavedScene("dup-scene"), "failed to load dup-scene");
+                    Check(s3.Entities.Count == 2, $"expected 2 entities after reload, got {s3.Entities.Count}");
+                    var e1 = s3.Entities.Single(e => e.Id == prop1);
+                    var e2 = s3.Entities.Single(e => e.Id == prop2);
+                    Check(MathF.Abs(e1.X - 0f) < 1e-4f && MathF.Abs(e2.X - 1f) < 1e-4f, "loaded entity positions mismatch");
+                }
+
+                var reg = global::GameCult.Caching.CultDocumentRegistry.ForTypes(new[] { typeof(SandboxSceneDef) });
+                using (var rawCache = global::GameCult.Caching.MessagePack.CultCacheMessagePack.Create(
+                    storePath,
+                    new global::GameCult.Caching.MessagePack.CultCacheOpenOptions { Registry = reg }))
+                {
+                    var doc = rawCache.Get<SandboxSceneDef>(new global::GameCult.Caching.CultRecordKey("dup-scene"));
+                    Check(doc is not null && doc.Entities.Count == 2, "raw CultCache document missing duplicated entities");
+                    string eid1 = doc!.Entities[0].ElementId;
+                    string eid2 = doc.Entities[1].ElementId;
+                    Check(!string.IsNullOrWhiteSpace(eid1) && !string.IsNullOrWhiteSpace(eid2) && eid1 != eid2,
+                        $"expected distinct non-empty ElementIds, got '{eid1}' and '{eid2}'");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
+        }),
+
+        ("sandbox: failed SaveScene does not mutate setup Name", () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"bds-save-name-{Guid.NewGuid():N}");
+            string storePath = Path.Combine(tempDir, "scenes.cc");
+            try
+            {
+                using var store = new SandboxSceneStore(storePath);
+                using var s = new SandboxSession(store);
+                s.LoadScene(SandboxPresets.PainBoxChamber());
+                string originalName = s.ExportScene().Name;
+
+                bool threw = false;
+                try { s.SaveScene("   ", "Mutated Name"); }
+                catch (ArgumentException) { threw = true; }
+                Check(threw, "SaveScene with whitespace key did not throw");
+                Check(s.ExportScene().Name == originalName,
+                    $"failed SaveScene mutated _setup.Name: '{originalName}' -> '{s.ExportScene().Name}'");
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
+
+            using var storeless = new SandboxSession();
+            storeless.LoadScene(SandboxPresets.Office());
+            bool missingStoreThrew = false;
+            try { storeless.SaveScene("k", "Mutated"); }
+            catch (InvalidOperationException) { missingStoreThrew = true; }
+            Check(missingStoreThrew, "storeless SaveScene did not throw");
+            Check(storeless.ExportScene().Name == "Bad Day at the Office", "storeless SaveScene mutated _setup.Name");
+        }),
+
+        ("sandbox: SetEntityTransform normalizes finite non-zero quaternions and rejects invalid rotations", () =>
+        {
+            using var s = new SandboxSession();
+            var prop = s.SpawnProp(SandboxPropShape.Box, (0f, 1f, 0f), (0.2f, 0.2f, 0.2f));
+            s.SetEntityTransform(prop, (1f, 2f, 3f), (0f, 0f, 0f, 2f));
+            var snap = s.Entities.Single(e => e.Id == prop);
+            float len = MathF.Sqrt(snap.RotX * snap.RotX + snap.RotY * snap.RotY + snap.RotZ * snap.RotZ + snap.RotW * snap.RotW);
+            Check(MathF.Abs(len - 1f) < 1e-5f && MathF.Abs(snap.RotW - 1f) < 1e-5f,
+                $"expected unit quaternion (0,0,0,1), got ({snap.RotX},{snap.RotY},{snap.RotZ},{snap.RotW})");
+
+            s.SetEntityTransform(prop, (1f, 2f, 3f), (0f, 3f, 0f, 4f));
+            snap = s.Entities.Single(e => e.Id == prop);
+            Check(MathF.Abs(snap.RotY - 0.6f) < 1e-5f && MathF.Abs(snap.RotW - 0.8f) < 1e-5f,
+                $"expected normalized (0,0.6,0,0.8), got ({snap.RotX},{snap.RotY},{snap.RotZ},{snap.RotW})");
+
+            foreach (var badRot in new (float, float, float, float)[]
+            {
+                (0f, 0f, 0f, 0f),
+                (float.NaN, 0f, 0f, 1f),
+                (float.PositiveInfinity, 0f, 0f, 1f),
+            })
+            {
+                bool threw = false;
+                try { s.SetEntityTransform(prop, (1f, 2f, 3f), badRot); }
+                catch (ArgumentException) { threw = true; }
+                Check(threw, $"SetEntityTransform did not reject invalid rotation {badRot}");
+            }
+
+            s.Play();
+            for (int t = 0; t < 10; t++) s.Step();
+        }),
+
+        ("sandbox: Fella traitSeed derives from Entity Id so removing an earlier Fella survives save/reload deterministically", () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"bds-fella-seed-{Guid.NewGuid():N}");
+            string storePath = Path.Combine(tempDir, "scenes.cc");
+            try
+            {
+                SandboxFellaState before;
+                string f2;
+                using (var store1 = new SandboxSceneStore(storePath))
+                using (var s1 = new SandboxSession(store1))
+                {
+                    var f1 = s1.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, id: "fella-a");
+                    f2 = s1.SpawnFella((2f, 0f, 0f), FellaBrainKind.Office, id: "fella-b");
+                    Check(s1.RemoveEntity(f1), "failed to remove first Fella");
+                    s1.SpawnEmitter(Lodur.Channel.Audio, (2f, 1.6f, 1f), intensity: 0.5, id: "emit-1");
+                    s1.SaveScene("det-f2", "Det F2");
+                    s1.Play();
+                    for (int t = 0; t < 240; t++) s1.Step();
+                    before = s1.GetFellaState(f2)!.Value;
+                }
+
+                using (var store2 = new SandboxSceneStore(storePath))
+                using (var s2 = new SandboxSession(store2))
+                {
+                    Check(s2.LoadSavedScene("det-f2"), "failed to load det-f2");
+                    s2.Play();
+                    for (int t = 0; t < 240; t++) s2.Step();
+                    var after = s2.GetFellaState(f2)!.Value;
+                    Check(before == after, $"Fella state diverged after remove-first + save + reload: {before} vs {after}");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
+        }),
     };
 
     private static readonly float[] Point = new float[1], Strengths = new float[1];

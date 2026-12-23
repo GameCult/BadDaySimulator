@@ -146,7 +146,6 @@ public sealed class SandboxSession : IDisposable
     private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
     private ulong _nextStableId = FirstEntityStableId;
     private int _idCounter;
-    private int _fellaSpawnOrdinal;
     private long _tickIndex;
     private bool _disposed;
 
@@ -323,7 +322,6 @@ public sealed class SandboxSession : IDisposable
         Live();
         ClearLiveWorld();
         _tickIndex = 0;
-        _fellaSpawnOrdinal = 0;
         _events.Clear();
         Mode = SandboxMode.Edit;
         BuildFromSetup();
@@ -333,8 +331,9 @@ public sealed class SandboxSession : IDisposable
     {
         Live();
         if (scene is null) throw new ArgumentNullException(nameof(scene));
-        scene.Validate();
-        _setup = scene.Clone();
+        var validated = scene.Clone();
+        validated.Validate();
+        _setup = validated;
         ResetToSetup();
     }
 
@@ -350,11 +349,10 @@ public sealed class SandboxSession : IDisposable
         var store = RequireStore();
         var toSave = _setup.Clone();
         if (!string.IsNullOrWhiteSpace(name))
-        {
             toSave.Name = name;
-            _setup.Name = name;
-        }
         store.Save(key, toSave);
+        if (!string.IsNullOrWhiteSpace(name))
+            _setup.Name = name;
     }
 
     public bool LoadSavedScene(string key)
@@ -624,15 +622,18 @@ public sealed class SandboxSession : IDisposable
         Live();
         if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
             throw new ArgumentException("Position must be finite.", nameof(position));
+        (float X, float Y, float Z, float W)? normalizedRotation = null;
         if (rotation is { } r)
         {
             float len2 = r.X * r.X + r.Y * r.Y + r.Z * r.Z + r.W * r.W;
             if (!float.IsFinite(len2) || len2 <= 0f) throw new ArgumentException("Rotation must be finite and non-zero.", nameof(rotation));
+            var u = NormalizeQuat(r);
+            normalizedRotation = (u.X, u.Y, u.Z, u.W);
         }
 
         if (_props.TryGetValue(id, out var prop))
         {
-            var q = rotation ?? (prop.Def.RotX, prop.Def.RotY, prop.Def.RotZ, prop.Def.RotW);
+            var q = normalizedRotation ?? NormalizeTuple((prop.Def.RotX, prop.Def.RotY, prop.Def.RotZ, prop.Def.RotW));
             bool wasFrozen = prop.Def.Frozen;
             if (wasFrozen) UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
             _world.SetBodyMotion(prop.Body, position: position, rotation: q, linearVelocity: (0f, 0f, 0f), angularVelocity: (0f, 0f, 0f));
@@ -651,7 +652,7 @@ public sealed class SandboxSession : IDisposable
         if (_painBoxes.TryGetValue(id, out var pb))
         {
             pb.Def.X = position.X; pb.Def.Y = position.Y; pb.Def.Z = position.Z;
-            if (rotation is { } rot) { pb.Def.RotX = rot.X; pb.Def.RotY = rot.Y; pb.Def.RotZ = rot.Z; pb.Def.RotW = rot.W; }
+            if (normalizedRotation is { } rot) { pb.Def.RotX = rot.X; pb.Def.RotY = rot.Y; pb.Def.RotZ = rot.Z; pb.Def.RotW = rot.W; }
             if (Mode == SandboxMode.Edit)
             {
                 var s = FindSetupEntity(id)!;
@@ -664,7 +665,7 @@ public sealed class SandboxSession : IDisposable
         if (_emitters.TryGetValue(id, out var em))
         {
             em.Def.X = position.X; em.Def.Y = position.Y; em.Def.Z = position.Z;
-            if (rotation is { } rot) { em.Def.RotX = rot.X; em.Def.RotY = rot.Y; em.Def.RotZ = rot.Z; em.Def.RotW = rot.W; }
+            if (normalizedRotation is { } rot) { em.Def.RotX = rot.X; em.Def.RotY = rot.Y; em.Def.RotZ = rot.Z; em.Def.RotW = rot.W; }
             if (Mode == SandboxMode.Edit)
             {
                 var s = FindSetupEntity(id)!;
@@ -679,7 +680,7 @@ public sealed class SandboxSession : IDisposable
             if (Mode != SandboxMode.Edit)
                 throw new InvalidOperationException("Cannot reposition a Fella via SetEntityTransform outside Edit mode; use grab or ResetToSetup.");
             var s = FindSetupEntity(id)!;
-            var q = rotation ?? (s.RotX, s.RotY, s.RotZ, s.RotW);
+            var q = normalizedRotation ?? NormalizeTuple((s.RotX, s.RotY, s.RotZ, s.RotW));
             s.X = position.X; s.Y = position.Y; s.Z = position.Z;
             s.RotX = q.X; s.RotY = q.Y; s.RotZ = q.Z; s.RotW = q.W;
             fella.Def.X = position.X; fella.Def.Y = position.Y; fella.Def.Z = position.Z;
@@ -1358,10 +1359,7 @@ public sealed class SandboxSession : IDisposable
 
         _blood.AddRagdoll(ragdoll);
 
-        ulong traitSeed = _fellaSpawnOrdinal == 0
-            ? _setup.Seed
-            : MixSeed(_setup.Seed, (ulong)_fellaSpawnOrdinal + 1);
-        _fellaSpawnOrdinal++;
+        ulong traitSeed = MixSeed(_setup.Seed, HashString(def.Id) ^ 0xD6E8FEB86659FD93UL);
 
         var (phys, actor) = CreateFellaMind(def, traitSeed);
         var state = new FellaState
@@ -1590,6 +1588,9 @@ public sealed class SandboxSession : IDisposable
 
     private void CreateUserJointInternal(SandboxJointDef def, bool updateSetup)
     {
+        if (def.EntityBId is not null && def.EntityAId == def.EntityBId)
+            throw new ArgumentException($"Joint '{def.Id}' cannot attach entity '{def.EntityAId}' to itself.");
+
         int resolvedA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
         int bodyA, bodyB;
         if (def.EntityBId is null)
@@ -1664,10 +1665,9 @@ public sealed class SandboxSession : IDisposable
         if (_props.TryGetValue(entityId, out var prop)) return prop.Body.Lane;
         if (_fellas.TryGetValue(entityId, out var fella))
         {
-            int p = partIndex < 0 ? _pelvisPart : partIndex;
-            if ((uint)p >= (uint)fella.PartBodies.Length)
+            if ((uint)partIndex >= (uint)fella.PartBodies.Length)
                 throw new ArgumentOutOfRangeException(nameof(partIndex));
-            return fella.PartBodies[p].Lane;
+            return fella.PartBodies[partIndex].Lane;
         }
         throw new ArgumentException($"Entity '{entityId}' cannot be jointed (unknown or not a Fella/Prop).", nameof(entityId));
     }
@@ -1721,6 +1721,12 @@ public sealed class SandboxSession : IDisposable
 
     private static bool IsIdentityRotation(SandboxEntityDef def) =>
         def.RotX == 0f && def.RotY == 0f && def.RotZ == 0f && (def.RotW == 1f || def.RotW == 0f);
+
+    private static (float X, float Y, float Z, float W) NormalizeTuple((float X, float Y, float Z, float W) q)
+    {
+        var u = NormalizeQuat(q);
+        return (u.X, u.Y, u.Z, u.W);
+    }
 
     private static Quat NormalizeQuat((float X, float Y, float Z, float W) q)
     {

@@ -216,7 +216,11 @@ public sealed class Blood
         int kept = 0;
         for (int i = 0; i < _pointCount; i++)
         {
-            if (ReferenceEquals(_points[i].Owner, ragdoll) && !_points[i].Expel) continue;
+            if (ReferenceEquals(_points[i].Owner, ragdoll))
+            {
+                if (!_points[i].Expel) continue;
+                _points[i].Volume = 0.0;
+            }
             _points[kept++] = _points[i];
         }
         Array.Clear(_points, kept, _pointCount - kept);
