@@ -39,8 +39,8 @@ public partial class FellaSkin : Node3D
 
     private SkinTemplate _t = null!;
     private Vector3[] _rest = Array.Empty<Vector3>();
-    private Vector3[] _restNormal = Array.Empty<Vector3>();
     private Vector3[] _drawn = Array.Empty<Vector3>();
+    private int[] _indices = Array.Empty<int>();
     private int[] _partA = Array.Empty<int>(), _partB = Array.Empty<int>();
     private float[] _weightA = Array.Empty<float>(), _weightB = Array.Empty<float>();
     private int[][] _rings = Array.Empty<int[]>();
@@ -203,8 +203,8 @@ public partial class FellaSkin : Node3D
     {
         _t = LoadTemplate();
         _rest = _t.Rest;
-        _restNormal = _t.RestNormal;
         _drawn = (Vector3[])_rest.Clone();
+        _indices = _t.Indices;
         _partA = _t.PartA;
         _partB = _t.PartB;
         _weightA = _t.WeightA;
@@ -215,17 +215,30 @@ public partial class FellaSkin : Node3D
         _skin = new Transform3D[_inverseCreation.Length];
         for (int p = 0; p < _skin.Length; p++) _skin[p] = Transform3D.Identity;
 
+        int drawCount = _indices.Length;
+        var flatVerts = new Vector3[drawCount];
+        var flatNormals = new Vector3[drawCount];
+        var flatUvs = new Vector2[drawCount];
+        for (int k = 0; k < drawCount; k += 3)
+        {
+            int i0 = _indices[k], i1 = _indices[k + 1], i2 = _indices[k + 2];
+            Vector3 p0 = _rest[i0], p1 = _rest[i1], p2 = _rest[i2];
+            Vector3 fn = FaceNormal(p0, p1, p2);
+            flatVerts[k] = p0; flatVerts[k + 1] = p1; flatVerts[k + 2] = p2;
+            flatNormals[k] = fn; flatNormals[k + 1] = fn; flatNormals[k + 2] = fn;
+            flatUvs[k] = _t.Uvs[i0]; flatUvs[k + 1] = _t.Uvs[i1]; flatUvs[k + 2] = _t.Uvs[i2];
+        }
+
         var surface = new Godot.Collections.Array();
         surface.Resize((int)Mesh.ArrayType.Max);
-        surface[(int)Mesh.ArrayType.Vertex] = _rest;
-        surface[(int)Mesh.ArrayType.Normal] = _restNormal;
-        surface[(int)Mesh.ArrayType.TexUV] = _t.Uvs;
-        surface[(int)Mesh.ArrayType.Index] = _t.Indices;
+        surface[(int)Mesh.ArrayType.Vertex] = flatVerts;
+        surface[(int)Mesh.ArrayType.Normal] = flatNormals;
+        surface[(int)Mesh.ArrayType.TexUV] = flatUvs;
         _mesh = new ArrayMesh();
         _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, surface, flags: Mesh.ArrayFormat.FlagUseDynamicUpdate);
         _rid = _mesh.GetRid();
         _data = RenderingServer.MeshGetSurface(_rid, 0)["vertex_data"].AsByteArray(); // positions, then normals and tangents: the layout this class rewrites in place
-        if (_data.Length != _rest.Length * (PositionBytes + NormalBytes)) throw new InvalidOperationException($"the dynamic surface holds {_data.Length} vertex bytes, not {_rest.Length * (PositionBytes + NormalBytes)}");
+        if (_data.Length != drawCount * (PositionBytes + NormalBytes)) throw new InvalidOperationException($"the dynamic surface holds {_data.Length} vertex bytes, not {drawCount * (PositionBytes + NormalBytes)}");
         AddChild(new MeshInstance3D { Name = "Mesh", Mesh = _mesh, MaterialOverride = Look.Ps1(Look.SkinTexture, Colors.White) });
         MeshBuilds = 1;
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off; // the vertices are already placed from interpolated poses
@@ -246,26 +259,35 @@ public partial class FellaSkin : Node3D
         }
         var low = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
         var high = new Vector3(float.MinValue, float.MinValue, float.MinValue);
-        int normalBase = _rest.Length * PositionBytes;
         for (int i = 0; i < _rest.Length; i++)
         {
             var ma = _skin[_partA[i]];
             var p = ma * _rest[i];
-            var n = ma.Basis * _restNormal[i];
             if (_weightB[i] > 0f)
             {
                 var mb = _skin[_partB[i]];
                 p = p * _weightA[i] + mb * _rest[i] * _weightB[i];
-                n = n * _weightA[i] + mb.Basis * _restNormal[i] * _weightB[i];
             }
             _drawn[i] = p;
             low = new Vector3(Math.Min(low.X, p.X), Math.Min(low.Y, p.Y), Math.Min(low.Z, p.Z));
             high = new Vector3(Math.Max(high.X, p.X), Math.Max(high.Y, p.Y), Math.Max(high.Z, p.Z));
-            var at = _data.AsSpan(i * PositionBytes);
-            BinaryPrimitives.WriteSingleLittleEndian(at, p.X);
-            BinaryPrimitives.WriteSingleLittleEndian(at[4..], p.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(at[8..], p.Z);
-            Octahedral(n, _data.AsSpan(normalBase + i * NormalBytes));
+        }
+
+        int drawCount = _indices.Length;
+        int normalBase = drawCount * PositionBytes;
+        Span<byte> packedNormal = stackalloc byte[4];
+        for (int k = 0; k < drawCount; k += 3)
+        {
+            Vector3 p0 = _drawn[_indices[k]];
+            Vector3 p1 = _drawn[_indices[k + 1]];
+            Vector3 p2 = _drawn[_indices[k + 2]];
+            WritePos(_data.AsSpan(k * PositionBytes), p0);
+            WritePos(_data.AsSpan((k + 1) * PositionBytes), p1);
+            WritePos(_data.AsSpan((k + 2) * PositionBytes), p2);
+            Octahedral(FaceNormal(p0, p1, p2), packedNormal);
+            packedNormal.CopyTo(_data.AsSpan(normalBase + k * NormalBytes));
+            packedNormal.CopyTo(_data.AsSpan(normalBase + (k + 1) * NormalBytes));
+            packedNormal.CopyTo(_data.AsSpan(normalBase + (k + 2) * NormalBytes));
         }
         RenderingServer.MeshSurfaceUpdateVertexRegion(_rid, 0, 0, _data);
         if (anyPose)
@@ -273,6 +295,20 @@ public partial class FellaSkin : Node3D
             _bounds = new Aabb(low, high - low);
             _mesh.CustomAabb = _bounds.Value;
         }
+    }
+
+    private static Vector3 FaceNormal(Vector3 p0, Vector3 p1, Vector3 p2)
+    {
+        var n = (p2 - p0).Cross(p1 - p0);
+        float lenSq = n.LengthSquared();
+        return lenSq > 1e-12f ? n / MathF.Sqrt(lenSq) : Vector3.Up;
+    }
+
+    private static void WritePos(Span<byte> at, Vector3 p)
+    {
+        BinaryPrimitives.WriteSingleLittleEndian(at, p.X);
+        BinaryPrimitives.WriteSingleLittleEndian(at[4..], p.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(at[8..], p.Z);
     }
 
     /// <summary>The median time of <paramref name="frames"/> deforms, in microseconds: the cost line the smoke prints.</summary>
