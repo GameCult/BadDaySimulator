@@ -78,6 +78,7 @@ public partial class ThingV2Canvas : CanvasLayer
     public bool ImeActive { get; private set; }
     public uint CursorShape { get; private set; }
     public bool CaptureReadback { get; set; }
+    public Func<bool>? IsExternalDragActive { get; set; }
 
     internal ThingImeState CurrentIme { get; private set; }
     internal ThingStepResult? LastStepResult { get; private set; }
@@ -219,6 +220,7 @@ public partial class ThingV2Canvas : CanvasLayer
                 if (mb.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight)
                 {
                     if (!mb.Pressed) return false;
+                    if (IsExternalDragActive?.Invoke() == true && !_pointerCapturedByThing) return false;
                     float factor = mb.Factor > 0f ? mb.Factor : 1f;
                     float dx = 0f, dy = 0f;
                     if (mb.ButtonIndex == MouseButton.WheelDown) dy = factor;
@@ -248,6 +250,7 @@ public partial class ThingV2Canvas : CanvasLayer
                     _ => null,
                 };
                 if (btn is null) return false;
+                if (IsExternalDragActive?.Invoke() == true && !_pointerCapturedByThing) return false;
 
                 _session.PushInput(new ThingInput
                 {
@@ -267,11 +270,12 @@ public partial class ThingV2Canvas : CanvasLayer
 
                 bool wasCaptured = _pointerCapturedByThing;
                 _pointerCapturedByThing = false;
-                return wasCaptured || WantsPointer;
+                return wasCaptured;
             }
 
             case InputEventMouseMotion mm:
             {
+                if (IsExternalDragActive?.Invoke() == true && !_pointerCapturedByThing) return false;
                 Vector2 pos = ToLogicalUi(mm.Position);
                 _session.PushInput(new ThingInput
                 {

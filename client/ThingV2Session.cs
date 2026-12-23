@@ -46,6 +46,14 @@ internal readonly record struct ThingConfirmingInfo(
     string Command,
     string Text);
 
+internal readonly record struct ThingTextStyleDef(
+    string Name,
+    ThingRgba Color,
+    float Size,
+    bool Bold = false,
+    bool UseMono = false,
+    float? Weight = null);
+
 internal sealed class ThingStepResult
 {
     public required byte[][] OutboundInvocations { get; init; }
@@ -268,7 +276,8 @@ internal sealed unsafe class ThingV2Session : IDisposable
 
     internal void ApplyDefaultTheme(
         IReadOnlyDictionary<string, ThingRgba>? colorOverrides = null,
-        float scrollbarWidth = 6f)
+        float scrollbarWidth = 6f,
+        IReadOnlyList<ThingTextStyleDef>? textStyles = null)
     {
         EnsureNotDisposed();
 
@@ -283,19 +292,16 @@ internal sealed unsafe class ThingV2Session : IDisposable
         var colorPins = new GCHandle[colors.Count];
 
         uint wghtTag = PackTag("wght");
-        var titleAxes = new[] { new ThingFontAxis { tag = wghtTag, value = 700f } };
-        var bodyAxes = new[] { new ThingFontAxis { tag = wghtTag, value = 400f } };
-
-        var styleDefs = new (string Name, ThingRgba Color, float Size, bool Bold, ThingFontAxis[] Axes)[]
+        IReadOnlyList<ThingTextStyleDef> defs = textStyles ?? new ThingTextStyleDef[]
         {
-            ("title", new ThingRgba(255, 255, 255, 255), 22f, true, titleAxes),
-            ("body", new ThingRgba(238, 238, 244, 255), 15f, false, bodyAxes),
-            ("thing.text", new ThingRgba(238, 238, 244, 255), 15f, false, bodyAxes),
-            ("thing.text.placeholder", new ThingRgba(110, 110, 128, 255), 15f, false, bodyAxes),
+            new("title", new ThingRgba(255, 255, 255, 255), 22f, Bold: true, UseMono: false, Weight: 700f),
+            new("body", new ThingRgba(238, 238, 244, 255), 15f, Bold: false, UseMono: false, Weight: 400f),
+            new("thing.text", new ThingRgba(238, 238, 244, 255), 15f, Bold: false, UseMono: false, Weight: 400f),
+            new("thing.text.placeholder", new ThingRgba(110, 110, 128, 255), 15f, Bold: false, UseMono: false, Weight: 400f),
         };
 
-        var styleStructs = new ThingThemeStyle[styleDefs.Length];
-        var stylePins = new List<GCHandle>(styleDefs.Length * 2);
+        var styleStructs = new ThingThemeStyle[defs.Count];
+        var stylePins = new List<GCHandle>(defs.Count * 2);
 
         try
         {
@@ -310,29 +316,39 @@ internal sealed unsafe class ThingV2Session : IDisposable
                 };
             }
 
-            for (int i = 0; i < styleDefs.Length; i++)
+            for (int i = 0; i < defs.Count; i++)
             {
-                var def = styleDefs[i];
+                ThingTextStyleDef def = defs[i];
                 byte[] nameBytes = Encoding.UTF8.GetBytes(def.Name);
                 var namePin = GCHandle.Alloc(nameBytes, GCHandleType.Pinned);
-                var axesPin = GCHandle.Alloc(def.Axes, GCHandleType.Pinned);
                 stylePins.Add(namePin);
-                stylePins.Add(axesPin);
+
+                ThingFontAxis* axesPtr = null;
+                uint axesLen = 0;
+                if (!def.UseMono)
+                {
+                    float weight = def.Weight ?? (def.Bold ? 700f : 400f);
+                    var axes = new[] { new ThingFontAxis { tag = wghtTag, value = weight } };
+                    var axesPin = GCHandle.Alloc(axes, GCHandleType.Pinned);
+                    stylePins.Add(axesPin);
+                    axesPtr = (ThingFontAxis*)axesPin.AddrOfPinnedObject();
+                    axesLen = 1u;
+                }
 
                 styleStructs[i] = new ThingThemeStyle
                 {
                     name_ptr = (byte*)namePin.AddrOfPinnedObject(),
-                    axes_ptr = (ThingFontAxis*)axesPin.AddrOfPinnedObject(),
+                    axes_ptr = axesPtr,
                     features_ptr = null,
                     name_len = (uint)nameBytes.Length,
                     color = def.Color,
                     has_font = 1,
-                    font_id = UiFontId,
+                    font_id = def.UseMono ? MonoFontId : UiFontId,
                     size = def.Size,
                     bold = def.Bold ? 1u : 0u,
                     italic = 0,
                     underline = 0,
-                    axes_len = (uint)def.Axes.Length,
+                    axes_len = axesLen,
                     features_len = 0,
                     has_palette = 0,
                     palette = 0,

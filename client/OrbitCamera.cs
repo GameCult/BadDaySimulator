@@ -43,6 +43,9 @@ public partial class OrbitCamera : Camera3D
     /// <summary>Alt+left-drag stands for the middle button (Blender's Emulate 3 Button Mouse).</summary>
     public bool Emulate3ButtonMouse { get; set; } = true;
 
+    /// <summary>Whether a Blender orbit, pan, or zoom drag is currently in progress.</summary>
+    public bool IsDragging => _drag is not null;
+
     /// <summary>
     /// Whether <paramref name="press"/> is one of the camera's gestures: a button and modifier combination in its binding table. The knife leaves
     /// every such press alone, in every camera mode (emulation off, a drag in progress): the camera's table is the one owner of what a press means to it.
