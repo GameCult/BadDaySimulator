@@ -1,13 +1,45 @@
 <Project Sdk="Godot.NET.Sdk/4.7.2">
-  <!-- The Godot client: presentation and input over BodyPainBoxSession. Building it builds Lodur, Ymir (cmake and a C compiler) and BDS into .godot/mono/temp/bin/Debug. -->
+  <!-- The Godot client: presentation and input over BodyPainBoxSession. Building it builds Lodur, Ymir (cmake and a C compiler), Thing (cargo thing-ffi) and BDS into .godot/mono/temp/bin/Debug. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>BadDay.Client</AssemblyName>
     <RootNamespace>BadDay.Client</RootNamespace>
+    <ThingFfiFileName Condition="$([MSBuild]::IsOSPlatform('Windows'))">thing_ffi.dll</ThingFfiFileName>
+    <ThingFfiFileName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libthing_ffi.dylib</ThingFfiFileName>
+    <ThingFfiFileName Condition="'$(ThingFfiFileName)' == ''">libthing_ffi.so</ThingFfiFileName>
+    <ThingFfiDll>$(ThingFfiTargetDir)\release\$(ThingFfiFileName)</ThingFfiDll>
+    <ThingCargoExe Condition="'$(ThingCargoExe)' == '' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</ThingCargoExe>
+    <ThingCargoExe Condition="'$(ThingCargoExe)' == '' and Exists('$(HOME)/.cargo/bin/cargo')">$(HOME)/.cargo/bin/cargo</ThingCargoExe>
+    <ThingCargoExe Condition="'$(ThingCargoExe)' == ''">cargo</ThingCargoExe>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\BadDay.Ymir\BadDay.Ymir.csproj" />
+    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" AdditionalProperties="CultLibRoot=$(CultLibRoot)" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="$(ThingFfiDll)" Link="$(ThingFfiFileName)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSans%5Bwdth,wght%5D.ttf" Link="fonts\UbuntuSans[wdth,wght].ttf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(ThingRoot)\Resources\Fonts\UbuntuSansMono.ttf" Link="fonts\UbuntuSansMono.ttf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="RestoreThingContract"
+          BeforeTargets="PrepareProjectReferences"
+          Condition="'$(DesignTimeBuild)' != 'true' and (!Exists('$(ThingRoot)\packages\GameCult.Thing.Contract\obj\project.assets.json') or !$([System.IO.File]::ReadAllText('$(ThingRoot)\packages\GameCult.Thing.Contract\obj\project.assets.json').Contains('GameCult.Caching')))">
+    <MSBuild Projects="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj"
+             Targets="Restore"
+             Properties="CultLibRoot=$(CultLibRoot)" />
+  </Target>
+  <Target Name="BuildThingFfiNative"
+          BeforeTargets="AssignTargetPaths;PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true' and (!Exists('$(ThingFfiDll)') or '$(ThingRebuildNative)' == 'true')">
+    <PropertyGroup>
+      <_ThingCargoEnv>CARGO_TARGET_DIR=$(ThingFfiTargetDir)</_ThingCargoEnv>
+      <_ThingCargoEnv Condition="'$(ThingHarfbuzzDir)' != ''">$(_ThingCargoEnv);THING_HARFBUZZ_DIR=$(ThingHarfbuzzDir)</_ThingCargoEnv>
+    </PropertyGroup>
+    <Exec Command="&quot;$(ThingCargoExe)&quot; build --release -p thing-ffi"
+          WorkingDirectory="$(ThingRoot)"
+          EnvironmentVariables="$(_ThingCargoEnv)" />
+  </Target>
 </Project>

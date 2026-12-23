@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/ThingV2Smoke.cs" id="1"]
+
+[node name="ThingV2Smoke" type="Node"]
+script = ExtResource("1")
