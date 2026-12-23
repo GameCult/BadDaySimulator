@@ -10,11 +10,8 @@ namespace BadDay.Client;
 
 /// <summary>
 /// Fella's drawn surface: one skinned mesh, MakeHuman's base body fitted to Lodur's plan by tools/FellaMesh (client/fella/fella_skin.glb), drawn on
-/// the bones. It owns which vertices exist, where each is drawn every frame, and the drawn bounds; the plan owns the parts and their creation frames
-/// (<see cref="SeatedPuppet.Plan"/>), and the carriers of <see cref="BodyRenderer"/> own where each part is. Each vertex has one part, or two at a
-/// joint ring (a vertex on faces of two parts, one copy per part with the same two weights, so the copies coincide while the parts are joined).
-/// Every frame the vertices are rebuilt from the carriers' interpolated poses in one pass and written into one dynamic surface in place; the pass
-/// allocates nothing. The file is read as bytes (no import step decides vertex data) and is never edited: rerun the build.
+/// the bones. The rest geometry (<see cref="SkinTemplate"/>) is parsed once and shared across all instances; each instance owns its deformed
+/// vertex buffer, dynamic ArrayMesh, and per-part stable-id mapping (<see cref="SetPartStableIds"/>).
 /// </summary>
 public partial class FellaSkin : Node3D
 {
@@ -23,6 +20,24 @@ public partial class FellaSkin : Node3D
     private const int PositionBytes = 12; // three floats
     private const int NormalBytes = 8;    // octahedral normal and tangent, four 16-bit values each vertex; the tangent is never written
 
+    private sealed class SkinTemplate
+    {
+        public required Vector3[] Rest;
+        public required Vector3[] RestNormal;
+        public required Vector2[] Uvs;
+        public required int[] Indices;
+        public required int[] PartA;
+        public required int[] PartB;
+        public required float[] WeightA;
+        public required float[] WeightB;
+        public required int[][] Rings;
+        public required int[] Owned;
+        public required Transform3D[] InverseCreation;
+    }
+
+    private static SkinTemplate? _template;
+
+    private SkinTemplate _t = null!;
     private Vector3[] _rest = Array.Empty<Vector3>();
     private Vector3[] _restNormal = Array.Empty<Vector3>();
     private Vector3[] _drawn = Array.Empty<Vector3>();
@@ -32,19 +47,39 @@ public partial class FellaSkin : Node3D
     private int[] _owned = Array.Empty<int>();
     private Transform3D[] _inverseCreation = Array.Empty<Transform3D>();
     private Transform3D[] _skin = Array.Empty<Transform3D>();
+    private ulong[] _partStableIds;
     private byte[] _data = Array.Empty<byte>();
     private ArrayMesh _mesh = null!;
     private Rid _rid;
     private Aabb? _bounds;
 
-    /// <summary>The surfaces made for the session's life: 1.</summary>
+    public FellaSkin()
+    {
+        int count = SeatedPuppet.Plan.Parts.Count;
+        _partStableIds = new ulong[count];
+        for (int p = 0; p < count; p++)
+            _partStableIds[p] = SeatedPuppet.FirstStableId + (ulong)p;
+    }
+
+    /// <summary>The surfaces made for this skin instance's life: 1.</summary>
     public int MeshBuilds { get; private set; }
 
     /// <summary>Vertices drawn, joint-ring copies counted once each.</summary>
     public int VertexCount => _rest.Length;
 
+    /// <summary>The world bounds as of the last pose, or null before the first pose.</summary>
+    public Aabb? Bounds => _bounds;
+
     /// <summary>The world centre of the drawn bounds as of the last pose, or null before the first: where the camera orbits.</summary>
     public Vector3? Centre => _bounds is { } b ? b.Position + b.Size / 2 : null;
+
+    /// <summary>Assigns the Ymir stable IDs for each part in <see cref="SeatedPuppet.Plan"/> order.</summary>
+    public void SetPartStableIds(ReadOnlySpan<ulong> partStableIds)
+    {
+        if (partStableIds.Length != _partStableIds.Length)
+            throw new ArgumentException($"Expected {_partStableIds.Length} part stable IDs, got {partStableIds.Length}.", nameof(partStableIds));
+        partStableIds.CopyTo(_partStableIds);
+    }
 
     /// <summary>How many vertices part <paramref name="part"/> owns (the copies of joint-ring vertices count for the part each is emitted for).</summary>
     public int OwnedVertices(int part) => _owned[part];
@@ -77,8 +112,10 @@ public partial class FellaSkin : Node3D
         return worst;
     }
 
-    public override void _Ready()
+    private static SkinTemplate LoadTemplate()
     {
+        if (_template is not null) return _template;
+
         var plan = SeatedPuppet.Plan;
         var state = new GltfState();
         var bytes = Godot.FileAccess.GetFileAsBytes(AssetPath);
@@ -102,7 +139,7 @@ public partial class FellaSkin : Node3D
         if (surfaces.GetSurfaceCount() != plan.Parts.Count) throw new InvalidOperationException($"{AssetPath} has {surfaces.GetSurfaceCount()} primitives for the plan's {plan.Parts.Count} parts");
         var positions = new List<Vector3>(); var normals = new List<Vector3>(); var uvs = new List<Vector2>(); var indices = new List<int>();
         var partA = new List<int>(); var partB = new List<int>(); var weightA = new List<float>(); var weightB = new List<float>();
-        _owned = new int[plan.Parts.Count];
+        var ownedCounts = new int[plan.Parts.Count];
         for (int s = 0; s < surfaces.GetSurfaceCount(); s++) // the build emits one primitive per part, in the plan's order
         {
             var arrays = surfaces.GetSurfaceArrays(s);
@@ -124,37 +161,66 @@ public partial class FellaSkin : Node3D
             }
             if (!owned) throw new InvalidOperationException($"{AssetPath}: primitive {s} has no vertex weighted to its part");
             foreach (var index in arrays[(int)Mesh.ArrayType.Index].AsInt32Array()) indices.Add(first + index);
-            _owned[s] = v.Length;
+            ownedCounts[s] = v.Length;
         }
-        _rest = positions.ToArray(); _restNormal = normals.ToArray(); _drawn = positions.ToArray();
-        _partA = partA.ToArray(); _partB = partB.ToArray(); _weightA = weightA.ToArray(); _weightB = weightB.ToArray();
+        var rest = positions.ToArray();
 
         var byPosition = new Dictionary<Vector3, List<int>>(); // the copies of one ring vertex have the same rest position
-        for (int i = 0; i < _rest.Length; i++)
+        for (int i = 0; i < rest.Length; i++)
         {
-            if (!byPosition.TryGetValue(_rest[i], out var list)) byPosition[_rest[i]] = list = new List<int>();
+            if (!byPosition.TryGetValue(rest[i], out var list)) byPosition[rest[i]] = list = new List<int>();
             list.Add(i);
         }
         var rings = new List<int[]>();
         foreach (var list in byPosition.Values) if (list.Count > 1) rings.Add(list.ToArray());
-        _rings = rings.ToArray();
 
-        _inverseCreation = new Transform3D[plan.Parts.Count];
-        _skin = new Transform3D[plan.Parts.Count];
+        var inverseCreation = new Transform3D[plan.Parts.Count];
         for (int p = 0; p < plan.Parts.Count; p++)
         {
             var def = plan.Parts[p];
             var frame = new Transform3D(new Basis(new Quaternion(def.Rotation.X, def.Rotation.Y, def.Rotation.Z, def.Rotation.W)), new Vector3(def.Position.X, def.Position.Y, def.Position.Z));
-            _inverseCreation[p] = frame.AffineInverse();
-            _skin[p] = Transform3D.Identity;
+            inverseCreation[p] = frame.AffineInverse();
         }
+
+        _template = new SkinTemplate
+        {
+            Rest = rest,
+            RestNormal = normals.ToArray(),
+            Uvs = uvs.ToArray(),
+            Indices = indices.ToArray(),
+            PartA = partA.ToArray(),
+            PartB = partB.ToArray(),
+            WeightA = weightA.ToArray(),
+            WeightB = weightB.ToArray(),
+            Rings = rings.ToArray(),
+            Owned = ownedCounts,
+            InverseCreation = inverseCreation,
+        };
+        return _template;
+    }
+
+    public override void _Ready()
+    {
+        _t = LoadTemplate();
+        _rest = _t.Rest;
+        _restNormal = _t.RestNormal;
+        _drawn = (Vector3[])_rest.Clone();
+        _partA = _t.PartA;
+        _partB = _t.PartB;
+        _weightA = _t.WeightA;
+        _weightB = _t.WeightB;
+        _rings = _t.Rings;
+        _owned = _t.Owned;
+        _inverseCreation = _t.InverseCreation;
+        _skin = new Transform3D[_inverseCreation.Length];
+        for (int p = 0; p < _skin.Length; p++) _skin[p] = Transform3D.Identity;
 
         var surface = new Godot.Collections.Array();
         surface.Resize((int)Mesh.ArrayType.Max);
         surface[(int)Mesh.ArrayType.Vertex] = _rest;
         surface[(int)Mesh.ArrayType.Normal] = _restNormal;
-        surface[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
-        surface[(int)Mesh.ArrayType.Index] = indices.ToArray();
+        surface[(int)Mesh.ArrayType.TexUV] = _t.Uvs;
+        surface[(int)Mesh.ArrayType.Index] = _t.Indices;
         _mesh = new ArrayMesh();
         _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, surface, flags: Mesh.ArrayFormat.FlagUseDynamicUpdate);
         _rid = _mesh.GetRid();
@@ -171,8 +237,13 @@ public partial class FellaSkin : Node3D
     public void Deform()
     {
         var bodies = GetParent<BodyRenderer>();
+        bool anyPose = false;
         for (int p = 0; p < _skin.Length; p++)
-            if (bodies.InterpolatedPoseOf(SeatedPuppet.FirstStableId + (ulong)p) is { } pose) _skin[p] = pose * _inverseCreation[p];
+        {
+            var maybePose = bodies.InterpolatedPoseOf(_partStableIds[p]);
+            if (maybePose.HasValue) anyPose = true;
+            if (maybePose is { } pose) _skin[p] = pose * _inverseCreation[p];
+        }
         var low = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
         var high = new Vector3(float.MinValue, float.MinValue, float.MinValue);
         int normalBase = _rest.Length * PositionBytes;
@@ -197,8 +268,11 @@ public partial class FellaSkin : Node3D
             Octahedral(n, _data.AsSpan(normalBase + i * NormalBytes));
         }
         RenderingServer.MeshSurfaceUpdateVertexRegion(_rid, 0, 0, _data);
-        _bounds = new Aabb(low, high - low);
-        _mesh.CustomAabb = _bounds.Value;
+        if (anyPose)
+        {
+            _bounds = new Aabb(low, high - low);
+            _mesh.CustomAabb = _bounds.Value;
+        }
     }
 
     /// <summary>The median time of <paramref name="frames"/> deforms, in microseconds: the cost line the smoke prints.</summary>

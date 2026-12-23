@@ -143,6 +143,10 @@ public partial class OrbitCamera : Camera3D
         }
     }
 
+    /// <summary>Moves the view centre to <paramref name="target"/> (optionally setting distance within bounds) while preserving view orientation.</summary>
+    public void Focus(Vector3 target, float? distance = null) =>
+        Commit(Basis, target, distance is { } d ? Math.Clamp(d, MinDistance, MaxDistance) : _distance);
+
     /// <summary>The one writer of the camera's transform: <paramref name="basis"/> looking at <paramref name="centre"/> from <paramref name="distance"/> away.</summary>
     private void Commit(Basis basis, Vector3 centre, float distance)
     {

@@ -35,13 +35,16 @@ public static class Look
     /// <summary>The chamber's light at full glow (it reaches 0.9 m): added per vertex to the key and the ambient.</summary>
     public const float GlowLightEnergy = 4f;
 
-    private static ImageTexture? _skinTexture, _tileTexture;
+    private static ImageTexture? _skinTexture, _tileTexture, _propTexture;
 
     /// <summary>The skin: 8 x 8 texels of <see cref="Skin"/> with a little noise.</summary>
     public static ImageTexture SkinTexture => _skinTexture ??= Noise(8, 8, Skin, 0.035f, 7);
 
     /// <summary>The floor's tile: 32 x 32 texels of <see cref="Scenery"/> with noise and a texel of grout on two edges.</summary>
     public static ImageTexture TileTexture => _tileTexture ??= Noise(32, 32, Scenery, 0.02f, 11, (x, y) => x == 0 || y == 0, Grout);
+
+    /// <summary>Warm-grey tiled surface for non-Fella dynamic props.</summary>
+    public static ImageTexture PropTexture => _propTexture ??= Noise(16, 16, new Color(0.76f, 0.72f, 0.65f), 0.03f, 13, (x, y) => x == 0 || y == 0, new Color(0.52f, 0.49f, 0.44f));
 
     /// <summary>The scene's environment: a colour background, linear, no sky and no glow. Every surface is unshaded, so it lights nothing.</summary>
     public static WorldEnvironment World() => new()
@@ -63,6 +66,24 @@ public static class Look
         Set("ps1_fog_color", Rgb(Background));
         Set("ps1_fog_near", FogNear);
         Set("ps1_fog_far", FogFar);
+    }
+
+    internal static Vector2 ComputeSnapRes(Vector2I size) =>
+        new(size.Y > 0 ? size.X * (SnapLines / (float)size.Y) : SnapLines, SnapLines);
+
+    /// <summary>The framebuffer pass: a full-screen rect under the HUD/Editor UI that applies per-native-pixel 15-bit colour and 4x4 ordered dither.</summary>
+    internal static CanvasLayer CreatePost()
+    {
+        var layer = new CanvasLayer { Name = "Post", Layer = -1 };
+        layer.AddChild(new ColorRect
+        {
+            Name = "Quantise",
+            Material = new ShaderMaterial { Shader = GD.Load<Shader>("res://ps1_post.gdshader") },
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            AnchorRight = 1,
+            AnchorBottom = 1,
+        });
+        return layer;
     }
 
     public static void Set(string name, Variant value) => RenderingServer.GlobalShaderParameterSet(name, value);

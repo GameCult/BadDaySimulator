@@ -78,7 +78,11 @@ public partial class Main : Node3D
     public override void _Ready()
     {
         Look.Apply();
-        _bodies = new BodyRenderer { Name = "Bodies" };
+        _bodies = new BodyRenderer
+        {
+            Name = "Bodies",
+            PartResolver = id => SeatedPuppet.PartOf(id) is { } p ? ("fella", p) : null,
+        };
         AddChild(_bodies);
         _blood = new BloodRenderer { Name = "Blood" };
         AddChild(_blood);
@@ -101,24 +105,12 @@ public partial class Main : Node3D
     private void SetSnapGrid()
     {
         var size = GetWindow().Size;
-        SnapRes = new Vector2(size.Y > 0 ? size.X * (Look.SnapLines / (float)size.Y) : Look.SnapLines, Look.SnapLines);
+        SnapRes = Look.ComputeSnapRes(size);
         Look.Set("ps1_snap_res", SnapRes);
     }
 
     /// <summary>The framebuffer pass: a full-screen rect under the HUD (its layer is above this one) that applies per-native-pixel 15-bit colour and 4x4 ordered dither.</summary>
-    private static CanvasLayer Post()
-    {
-        var layer = new CanvasLayer { Name = "Post", Layer = -1 };
-        layer.AddChild(new ColorRect
-        {
-            Name = "Quantise",
-            Material = new ShaderMaterial { Shader = GD.Load<Shader>("res://ps1_post.gdshader") },
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            AnchorRight = 1,
-            AnchorBottom = 1,
-        });
-        return layer;
-    }
+    private static CanvasLayer Post() => Look.CreatePost();
 
     public override void _ExitTree()
     {

@@ -7,33 +7,60 @@ using Ymir.Box3D;
 namespace BadDay.Client;
 
 /// <summary>
-/// Draws Ymir's world from its lanes and writes nothing back: one carrier Node3D per stable id, posed each frame from the lanes so
-/// physics interpolation has something to interpolate. Fella's parts (the stable ids <see cref="SeatedPuppet.PartOf"/> claims) are drawn
-/// by <see cref="Skin"/> from their carriers' poses; every other body holds one MeshInstance3D of its own primitive (a capsule, box or sphere
-/// of the lane's size), and the anchor, which has no shape, draws nothing.
+/// Draws Ymir's world from its lanes and writes nothing back: one carrier Node3D per live stable id, posed each frame from the lanes so
+/// physics interpolation has something to interpolate. Fella parts (resolved via <see cref="PartResolver"/> with <c>PartIndex &gt;= 0</c>) are
+/// drawn by per-Fella <see cref="FellaSkin"/> instances from their carriers' poses; every other shaped body holds one MeshInstance3D of its
+/// own primitive (a capsule, box or sphere of the lane's size), and anchors/tombstones draw nothing.
 /// </summary>
 public partial class BodyRenderer : Node3D
 {
+    private static readonly int PelvisPartIndex = SeatedPuppet.Plan.PartIndex("Pelvis");
+
     private readonly Dictionary<ulong, Node3D> _carriers = new();
+    private readonly Dictionary<string, FellaSkin> _skins = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string EntityId, int PartIndex), ulong> _entityToStableId = new();
     private readonly HashSet<ulong> _seen = new();
+    private readonly Dictionary<string, ulong[]> _fellaPartsScratch = new(StringComparer.Ordinal);
     private readonly ShaderMaterial _figure = Look.Ps1(Look.SkinTexture, Colors.White);
+    private readonly ShaderMaterial _prop = Look.Ps1(Look.PropTexture, Colors.White, tile: 0.5f);
     private readonly ShaderMaterial _scenery = Look.Ps1(Look.TileTexture, Colors.White, tile: 1f);
 
-    /// <summary>Bodies drawn, static and dynamic.</summary>
+    /// <summary>Resolves a lane's StableId to its owning entity and part index (-1 for props, &gt;= 0 for Fella parts).</summary>
+    public Func<ulong, (string EntityId, int PartIndex)?>? PartResolver { get; set; }
+
+    /// <summary>Live bodies drawn, static and dynamic.</summary>
     public int BodyCount => _carriers.Count;
 
-    /// <summary>How many primitive MeshInstance3D this renderer has made (Fella's skin is counted by <see cref="FellaSkin.MeshBuilds"/>): a Reset with the same bodies makes none.</summary>
+    /// <summary>Number of live <see cref="FellaSkin"/> instances managed by this renderer.</summary>
+    public int SkinCount => _skins.Count;
+
+    /// <summary>How many primitive MeshInstance3D this renderer has made: a Reset with the same bodies makes none.</summary>
     public int MeshBuilds { get; private set; }
 
     public ShaderMaterial SceneryMaterial => _scenery;
 
-    /// <summary>Fella's drawn surface: the one owner of how the parts of the seated puppet look.</summary>
-    public FellaSkin Skin { get; } = new() { Name = "Skin" };
+    /// <summary>Legacy accessor returning the first live Fella skin.</summary>
+    public FellaSkin Skin
+    {
+        get
+        {
+            foreach (var skin in _skins.Values) return skin;
+            throw new InvalidOperationException("BodyRenderer has no live FellaSkin.");
+        }
+    }
 
-    /// <summary>The world centre of Fella's drawn bounds as of the last frame, or null before the skin has posed once: where the camera orbits.</summary>
-    public Vector3? PuppetCentre => Skin.Centre;
+    /// <summary>Returns the <see cref="FellaSkin"/> for entity <paramref name="entityId"/>, or null if none.</summary>
+    public FellaSkin? SkinOf(string entityId) => _skins.TryGetValue(entityId, out var skin) ? skin : null;
 
-    public override void _Ready() => AddChild(Skin);
+    /// <summary>The world centre of the first live Fella's drawn bounds as of the last frame, or null before the skin has posed once.</summary>
+    public Vector3? PuppetCentre
+    {
+        get
+        {
+            foreach (var skin in _skins.Values) return skin.Centre;
+            return null;
+        }
+    }
 
     /// <summary>Where body <paramref name="stableId"/> is drawn now, or null if it is not drawn.</summary>
     public Transform3D? PoseOf(ulong stableId) => _carriers.TryGetValue(stableId, out var c) ? c.Transform : null;
@@ -41,33 +68,102 @@ public partial class BodyRenderer : Node3D
     /// <summary>The same pose as rendered this frame, between the last two ticks (a static body does not move).</summary>
     public Transform3D? InterpolatedPoseOf(ulong stableId) => _carriers.TryGetValue(stableId, out var c) ? c.GetGlobalTransformInterpolated() : null;
 
-    /// <summary>Makes the carriers match the lanes (creates the missing, frees the gone, poses every one). <paramref name="teleport"/> skips the interpolation from the previous pose.</summary>
+    /// <summary>World pose of <paramref name="entityId"/> (and optional <paramref name="partIndex"/>), or null if absent.</summary>
+    public Transform3D? EntityPoseOf(string entityId, int partIndex = -1)
+    {
+        if (_entityToStableId.TryGetValue((entityId, partIndex), out ulong stableId))
+            return PoseOf(stableId);
+        if (partIndex < 0 && _entityToStableId.TryGetValue((entityId, PelvisPartIndex), out ulong pelvisId))
+            return PoseOf(pelvisId);
+        return null;
+    }
+
+    /// <summary>Makes the carriers and skins match the live lanes (creates the missing, frees the gone, poses every one). <paramref name="teleport"/> skips interpolation from the previous pose.</summary>
     public void Sync(in Box3DSoaView view, bool teleport = false)
     {
         var ids = view.StableId;
-        if (ids.Length != _carriers.Count || !AllPresent(ids))
+        var kinds = view.Kind;
+        int liveCount = 0;
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if (ids[i] != 0 && (Box3DSoaKind)kinds[i] != Box3DSoaKind.Removed)
+                liveCount++;
+        }
+
+        if (liveCount != _carriers.Count || !AllPresent(ids, kinds))
         {
             _seen.Clear();
-            for (int i = 0; i < ids.Length; i++) _seen.Add(ids[i]);
+            _entityToStableId.Clear();
+            _fellaPartsScratch.Clear();
+            int partCount = SeatedPuppet.Plan.Parts.Count;
+
+            for (int i = 0; i < ids.Length; i++)
+            {
+                ulong id = ids[i];
+                var kind = (Box3DSoaKind)kinds[i];
+                if (id == 0 || kind == Box3DSoaKind.Removed) continue;
+                _seen.Add(id);
+
+                var resolved = PartResolver?.Invoke(id);
+                if (resolved is { } r)
+                {
+                    _entityToStableId[(r.EntityId, r.PartIndex)] = id;
+                    if (r.PartIndex >= 0 && r.PartIndex < partCount)
+                    {
+                        if (!_fellaPartsScratch.TryGetValue(r.EntityId, out var arr))
+                            _fellaPartsScratch[r.EntityId] = arr = new ulong[partCount];
+                        arr[r.PartIndex] = id;
+                    }
+                }
+            }
+
             foreach (var id in new List<ulong>(_carriers.Keys))
             {
                 if (_seen.Contains(id)) continue;
                 _carriers[id].QueueFree();
                 _carriers.Remove(id);
             }
+
+            foreach (var entityId in new List<string>(_skins.Keys))
+            {
+                if (_fellaPartsScratch.ContainsKey(entityId)) continue;
+                _skins[entityId].QueueFree();
+                _skins.Remove(entityId);
+            }
+
+            foreach (var (entityId, partIds) in _fellaPartsScratch)
+            {
+                if (!_skins.TryGetValue(entityId, out var skin))
+                {
+                    skin = new FellaSkin { Name = $"Skin_{entityId}" };
+                    skin.SetPartStableIds(partIds);
+                    AddChild(skin);
+                    _skins[entityId] = skin;
+                }
+                else
+                {
+                    skin.SetPartStableIds(partIds);
+                }
+            }
+
             for (int i = 0; i < ids.Length; i++)
             {
-                if (_carriers.ContainsKey(ids[i])) continue;
-                var node = new Node3D { Name = $"Body{ids[i]}" };
-                var kind = (Box3DSoaKind)view.Kind[i];
-                if (SeatedPuppet.PartOf(ids[i]) is null && PrimitiveOf(kind, view.Size0[i], view.Size1[i], view.Size2[i]) is { } primitive)
+                ulong id = ids[i];
+                var kind = (Box3DSoaKind)kinds[i];
+                if (id == 0 || kind == Box3DSoaKind.Removed) continue;
+                if (_carriers.ContainsKey(id)) continue;
+
+                var node = new Node3D { Name = $"Body{id}" };
+                var part = PartResolver?.Invoke(id);
+                bool isFellaPart = part is { PartIndex: >= 0 };
+                if (!isFellaPart && PrimitiveOf(kind, view.Size0[i], view.Size1[i], view.Size2[i]) is { } primitive)
                 {
-                    var material = kind != Box3DSoaKind.StaticBox ? _figure : _scenery;
+                    var material = kind == Box3DSoaKind.StaticBox ? _scenery : (isFellaPart ? _figure : _prop);
                     node.AddChild(new MeshInstance3D { Name = "Mesh", Mesh = primitive, MaterialOverride = material });
                     MeshBuilds++;
                 }
                 AddChild(node);
-                _carriers[ids[i]] = node;
+                _carriers[id] = node;
                 teleport = true;
             }
         }
@@ -76,15 +172,22 @@ public partial class BodyRenderer : Node3D
         var rx = view.RotationX; var ry = view.RotationY; var rz = view.RotationZ; var rw = view.RotationW;
         for (int i = 0; i < ids.Length; i++)
         {
-            var node = _carriers[ids[i]];
+            ulong id = ids[i];
+            if (id == 0 || (Box3DSoaKind)kinds[i] == Box3DSoaKind.Removed) continue;
+            var node = _carriers[id];
             node.Transform = new Transform3D(new Basis(new Quaternion(rx[i], ry[i], rz[i], rw[i])), new Vector3(px[i], py[i], pz[i]));
             if (teleport) node.ResetPhysicsInterpolation();
         }
     }
 
-    private bool AllPresent(ReadOnlySpan<ulong> ids)
+    private bool AllPresent(ReadOnlySpan<ulong> ids, ReadOnlySpan<uint> kinds)
     {
-        for (int i = 0; i < ids.Length; i++) if (!_carriers.ContainsKey(ids[i])) return false;
+        for (int i = 0; i < ids.Length; i++)
+        {
+            ulong id = ids[i];
+            if (id == 0 || (Box3DSoaKind)kinds[i] == Box3DSoaKind.Removed) continue;
+            if (!_carriers.ContainsKey(id)) return false;
+        }
         return true;
     }
 
