@@ -43,6 +43,12 @@ public partial class OrbitCamera : Camera3D
     /// <summary>Alt+left-drag stands for the middle button (Blender's Emulate 3 Button Mouse).</summary>
     public bool Emulate3ButtonMouse { get; set; } = true;
 
+    /// <summary>When true, plain right-drag orbits and Shift+right-drag pans (kept false by default so Main.tscn preserves plain RMB passthrough).</summary>
+    public bool RightButtonOrbit { get; set; } = false;
+
+    /// <summary>Optional predicate evaluated on wheel events; when true, wheel zoom is skipped so the caller can handle it (e.g. grab depth).</summary>
+    public Func<bool>? SuppressWheelZoom { get; set; }
+
     /// <summary>Whether a Blender orbit, pan, or zoom drag is currently in progress.</summary>
     public bool IsDragging => _drag is not null;
 
@@ -88,10 +94,19 @@ public partial class OrbitCamera : Camera3D
         {
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel:
                 if (wheel.AltPressed || wheel.ShiftPressed || wheel.CtrlPressed) return;
+                if (SuppressWheelZoom?.Invoke() == true) return;
                 Distance = wheel.ButtonIndex == MouseButton.WheelUp ? _distance / MathF.Pow(ZoomStep, wheel.Factor) : _distance * MathF.Pow(ZoomStep, wheel.Factor);
                 Handle();
                 break;
             case InputEventMouseButton { Pressed: true } press when _drag is null || StaleDrag(press.ButtonMask):
+                if (RightButtonOrbit && press.ButtonIndex == MouseButton.Right && !press.AltPressed && !press.CtrlPressed)
+                {
+                    var gesture = press.ShiftPressed ? Gesture.Pan : Gesture.Orbit;
+                    var pivot = gesture == Gesture.Orbit ? Pivot?.Invoke() ?? ViewCentre : ViewCentre;
+                    _drag = new Drag(gesture, MouseButton.Right, pivot, Basis.Y.Dot(Vector3.Up) < 0 ? -1f : 1f);
+                    Handle();
+                    break;
+                }
                 foreach (var row in Bindings)
                 {
                     if (row.Button != press.ButtonIndex || row.Alt != press.AltPressed || row.Shift != press.ShiftPressed || row.Ctrl != press.CtrlPressed) continue;
@@ -114,7 +129,12 @@ public partial class OrbitCamera : Camera3D
         }
     }
 
-    private static MouseButtonMask Held(MouseButton button) => button == MouseButton.Left ? MouseButtonMask.Left : MouseButtonMask.Middle;
+    private static MouseButtonMask Held(MouseButton button) => button switch
+    {
+        MouseButton.Left => MouseButtonMask.Left,
+        MouseButton.Right => MouseButtonMask.Right,
+        _ => MouseButtonMask.Middle,
+    };
 
     /// <summary>A drag is under way, so a second press is ignored as Blender's modal operator ignores it, unless the drag's own button is no longer held (its release was lost): then the drag ends and the press is new.</summary>
     private bool StaleDrag(MouseButtonMask held)
@@ -149,6 +169,10 @@ public partial class OrbitCamera : Camera3D
     /// <summary>Moves the view centre to <paramref name="target"/> (optionally setting distance within bounds) while preserving view orientation.</summary>
     public void Focus(Vector3 target, float? distance = null) =>
         Commit(Basis, target, distance is { } d ? Math.Clamp(d, MinDistance, MaxDistance) : _distance);
+
+    /// <summary>Translates the view centre (and camera position) by <paramref name="worldDelta"/>, keeping orientation and distance unchanged.</summary>
+    public void PanWorld(Vector3 worldDelta) =>
+        Commit(Basis, ViewCentre + worldDelta, _distance);
 
     /// <summary>The one writer of the camera's transform: <paramref name="basis"/> looking at <paramref name="centre"/> from <paramref name="distance"/> away.</summary>
     private void Commit(Basis basis, Vector3 centre, float distance)

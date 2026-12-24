@@ -164,7 +164,9 @@ public partial class EditorMarkers : Node3D
             ((ShaderMaterial)pair.Anchor.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
             ((ShaderMaterial)pair.Beam.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
 
-            var anchorPos = new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
+            var anchorPos = session.JointOrigin(j.Id) is { } jo
+                ? new Vector3(jo.X, jo.Y, jo.Z)
+                : new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
             var posA = bodies.EntityPoseOf(j.EntityAId, j.PartAIndex)?.Origin ?? anchorPos;
             var posB = j.EntityBId is not null
                 ? bodies.EntityPoseOf(j.EntityBId, j.PartBIndex ?? -1)?.Origin ?? anchorPos

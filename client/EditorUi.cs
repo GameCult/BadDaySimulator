@@ -1294,6 +1294,22 @@ public partial class EditorUi : ThingV2Canvas
                 Wrap = new WrapWrap(),
                 Gap = 5,
             }, id: "spawn-palette");
+
+            dock.Row(legend =>
+            {
+                legend.Box(legendBox =>
+                {
+                    legendBox.Text(
+                        "RMB/MMB Orbit \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-5 Tools",
+                        DimFont,
+                        wrap: false,
+                        id: "controls-legend-text");
+                }, new LayoutStyle { Grow = 1.0, Shrink = 1.0, Overflow = new OverflowClip() });
+            }, new LayoutStyle
+            {
+                Width = Dim.Percent(100),
+                AlignItems = new ItemAlignCenter(),
+            }, id: "controls-legend-row");
         }, new LayoutStyle
         {
             Width = Dim.Percent(100),

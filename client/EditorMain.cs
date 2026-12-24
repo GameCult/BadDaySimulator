@@ -106,6 +106,8 @@ public partial class EditorMain : Node3D
         {
             Name = "Camera",
             Pivot = GetOrbitPivot,
+            RightButtonOrbit = true,
+            SuppressWheelZoom = () => _grabbing,
         };
         AddChild(_camera);
         AddChild(Look.World());
@@ -269,7 +271,37 @@ public partial class EditorMain : Node3D
     public override void _Process(double delta)
     {
         if (_session is null) return;
+        UpdateCameraPan((float)delta);
         _ui.UpdateLiveReadouts();
+    }
+
+    private void UpdateCameraPan(float delta)
+    {
+        if (delta <= 0f || _ui.WantsKeyboard || _ui.ImeActive) return;
+        if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt) || Input.IsKeyPressed(Key.Meta)) return;
+
+        var camBasis = _camera.GlobalTransform.Basis;
+        var fwd = new Vector3(-camBasis.Z.X, 0f, -camBasis.Z.Z);
+        if (fwd.LengthSquared() < 1e-4f)
+            fwd = new Vector3(camBasis.Y.X, 0f, camBasis.Y.Z);
+        fwd = fwd.LengthSquared() > 1e-6f ? fwd.Normalized() : Vector3.Forward;
+
+        var right = new Vector3(camBasis.X.X, 0f, camBasis.X.Z);
+        right = right.LengthSquared() > 1e-6f ? right.Normalized() : Vector3.Right;
+
+        var move = Vector3.Zero;
+        if (Input.IsKeyPressed(Key.W)) move += fwd;
+        if (Input.IsKeyPressed(Key.S)) move -= fwd;
+        if (Input.IsKeyPressed(Key.D)) move += right;
+        if (Input.IsKeyPressed(Key.A)) move -= right;
+        if (Input.IsKeyPressed(Key.E)) move += Vector3.Up;
+        if (Input.IsKeyPressed(Key.Q)) move -= Vector3.Up;
+
+        if (move.LengthSquared() > 1e-6f)
+        {
+            const float CameraMoveSpeed = 3.5f;
+            _camera.PanWorld(move.Normalized() * (CameraMoveSpeed * delta));
+        }
     }
 
     private static int StepsPerSecond(double scale) => (int)Math.Round(scale / SandboxSession.TickSeconds);
@@ -299,6 +331,8 @@ public partial class EditorMain : Node3D
         }
         if (SelectedJointId is { } jid)
         {
+            if (_session.JointOrigin(jid) is { } jo)
+                return new Vector3(jo.X, jo.Y, jo.Z);
             foreach (var j in _session.Joints)
             {
                 if (j.Id == jid) return new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
@@ -623,7 +657,8 @@ public partial class EditorMain : Node3D
         try
         {
             var (x, z) = NextSpawnXZ();
-            var id = _session.SpawnProp(shape, (x, y, z), size, density: density, frozen: frozen, name: label);
+            float clampedY = MathF.Max(y, PropHalfHeight(shape, size.X, size.Y));
+            var id = _session.SpawnProp(shape, (x, clampedY, z), size, density: density, frozen: frozen, name: label);
             SelectedEntityId = id;
             SelectedJointId = null;
             Present(teleport: true);
@@ -636,6 +671,20 @@ public partial class EditorMain : Node3D
             return null;
         }
     }
+
+    private static float PropHalfHeight(SandboxPropShape shape, float sizeX, float sizeY) => shape switch
+    {
+        SandboxPropShape.Sphere => sizeX,
+        SandboxPropShape.Capsule => sizeX + sizeY,
+        _ => sizeY,
+    };
+
+    private float MinEntityY(string id, SandboxEntityKind kind) => kind switch
+    {
+        SandboxEntityKind.Fella => 0f,
+        SandboxEntityKind.Prop => GetEntityLiveDef(id) is { } def ? PropHalfHeight(def.Shape, def.SizeX, def.SizeY) : 0f,
+        _ => 0.05f,
+    };
 
     public string? SpawnPainBoxAsset()
     {
@@ -1029,6 +1078,20 @@ public partial class EditorMain : Node3D
 
         switch (e)
         {
+            case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel when _grabbing:
+            {
+                var camPos = _camera.GlobalTransform.Origin;
+                var camFwd = -_camera.GlobalTransform.Basis.Z;
+                float step = (wheel.ButtonIndex == MouseButton.WheelUp ? 0.35f : -0.35f) * MathF.Max(1f, wheel.Factor);
+                float curDepth = (_grabPlanePoint - camPos).Dot(camFwd);
+                float nextDepth = Math.Clamp(curDepth + step, 0.4f, 20f);
+                _grabPlanePoint += camFwd * (nextDepth - curDepth);
+                if (IntersectPlane(_camera.ProjectRayOrigin(wheel.Position), _camera.ProjectRayNormal(wheel.Position), _grabPlanePoint, camFwd, out var hitPt))
+                    _session.MoveGrab(new BodyPoint(hitPt.X, MathF.Max(0f, hitPt.Y), hitPt.Z));
+                GetViewport().SetInputAsHandled();
+                break;
+            }
+
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } press when !OrbitCamera.Binds(press):
                 HandleLeftPress(press.Position, press.ShiftPressed);
                 GetViewport().SetInputAsHandled();
@@ -1116,12 +1179,22 @@ public partial class EditorMain : Node3D
                 if (!hit.Hit || hit.IsGround || hit.EntityId is null) return;
                 SelectedEntityId = hit.EntityId;
                 SelectedJointId = null;
-                var dir = _camera.ProjectRayNormal(screenPos) * 20f;
+                if (GetEntityLiveDef(hit.EntityId) is { Frozen: true })
+                {
+                    SyncMarkersOnly();
+                    _ui.Refresh();
+                    SetStatus($"{hit.EntityId} is Frozen — unfreeze in Inspector to poke");
+                    return;
+                }
+                var ray = _camera.ProjectRayNormal(screenPos);
+                var dir = new Vector3(ray.X, ray.Y + 0.12f, ray.Z).Normalized();
+                float mag = Math.Clamp(_session.BodyMass(hit.EntityId, hit.PartIndex) * 4.5f, 15f, 5000f);
+                var impulse = dir * mag;
                 try
                 {
-                    _session.Poke(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(dir.X, dir.Y, dir.Z));
+                    _session.Poke(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(impulse.X, impulse.Y, impulse.Z));
                     Present(teleport: false);
-                    SetStatus($"Poked {hit.EntityId}");
+                    SetStatus(_session.Mode == SandboxMode.Play ? $"Poked {hit.EntityId}" : $"Poked {hit.EntityId} (press Space to Play)");
                 }
                 catch (Exception ex)
                 {
@@ -1181,6 +1254,7 @@ public partial class EditorMain : Node3D
                         SetStatus("Weld cancelled (cannot weld entity to itself)");
                         return;
                     }
+                    string src = _weldSourceEntityId;
                     string? entityBId = hit.IsGround ? null : hit.EntityId;
                     int? partBIndex = hit.IsGround ? null : (hit.PartIndex >= 0 ? hit.PartIndex : null);
                     var anchor = hit.IsGround ? _weldSourcePoint : (_weldSourcePoint + hit.Point) * 0.5f;
@@ -1188,7 +1262,7 @@ public partial class EditorMain : Node3D
                     {
                         string jid = _session.CreateJoint(
                             SandboxJointKind.Weld,
-                            _weldSourceEntityId,
+                            src,
                             _weldSourcePartIndex,
                             entityBId,
                             partBIndex,
@@ -1198,7 +1272,7 @@ public partial class EditorMain : Node3D
                         SelectedEntityId = null;
                         SelectedJointId = jid;
                         Present(teleport: false);
-                        SetStatus($"Welded -> {jid}");
+                        SetStatus(entityBId is null ? $"Pinned {src} to Ground -> {jid}" : $"Welded {src} <-> {entityBId} -> {jid}");
                     }
                     catch (Exception ex)
                     {
@@ -1222,7 +1296,7 @@ public partial class EditorMain : Node3D
             var camForward = -_camera.GlobalTransform.Basis.Z;
             if (IntersectPlane(_camera.ProjectRayOrigin(screenPos), _camera.ProjectRayNormal(screenPos), _grabPlanePoint, camForward, out var hitPt))
             {
-                _session.MoveGrab(new BodyPoint(hitPt.X, hitPt.Y, hitPt.Z));
+                _session.MoveGrab(new BodyPoint(hitPt.X, MathF.Max(0f, hitPt.Y), hitPt.Z));
             }
             return;
         }
@@ -1250,12 +1324,16 @@ public partial class EditorMain : Node3D
             var delta = planePt - _dragStartHit;
             if (_dragKind == SandboxEntityKind.Fella)
             {
+                if (_dragStartEntityPos.Y + delta.Y < 0f)
+                    delta.Y = -_dragStartEntityPos.Y;
                 _fellaDragDelta = delta;
                 SyncMarkersOnly();
             }
             else
             {
                 var next = _dragStartEntityPos + delta;
+                float minY = MinEntityY(id, _dragKind);
+                if (next.Y < minY) next.Y = minY;
                 try
                 {
                     _session.SetEntityTransform(id, (next.X, next.Y, next.Z));
@@ -1313,16 +1391,15 @@ public partial class EditorMain : Node3D
         var rayOrigin = _camera.ProjectRayOrigin(screenPos);
         var rayDir = _camera.ProjectRayNormal(screenPos);
         Vector3 normal;
+        var fwd = -_camera.GlobalTransform.Basis.Z;
         if (vertical)
         {
-            var fwd = -_camera.GlobalTransform.Basis.Z;
             normal = new Vector3(fwd.X, 0f, fwd.Z);
-            if (normal.LengthSquared() < 1e-4f) normal = Vector3.Back;
-            else normal = normal.Normalized();
+            normal = normal.LengthSquared() < 1e-4f ? Vector3.Back : normal.Normalized();
         }
         else
         {
-            normal = Vector3.Up;
+            normal = fwd.LengthSquared() < 1e-4f ? Vector3.Back : fwd.Normalized();
         }
         return IntersectPlane(rayOrigin, rayDir, planeOrigin, normal, out var pt) ? pt : null;
     }

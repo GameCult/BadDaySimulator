@@ -448,6 +448,142 @@ public partial class EditorSmoke : Godot.Node
         Check(ui.CurrentState.SavedScenes.Length == 0, $"expected 0 saved scenes after Delete, got {ui.CurrentState.SavedScenes.Length}");
 
         // Restore default 120 Hz before exit
+        // 15. P1 Sandbox Feel & Controls: RMB orbit, Shift+RMB pan, WASD/QE, Wheel grab depth, 50 kg Crate Grab, 3x Poke, welded pair + JointOrigin marker, free Fella upright
+        {
+            var camBasis0 = _editor.Camera.Basis;
+            var holePt = new Vector2(640f, 360f);
+            PushMouse(MouseButton.Right, true, holePt);
+            PushMotion(holePt + new Vector2(60f, 20f), MouseButtonMask.Right, relative: new Vector2(60f, 20f));
+            PushMouse(MouseButton.Right, false, holePt + new Vector2(60f, 20f));
+            await Frames(1);
+            Check(!_editor.Camera.Basis.IsEqualApprox(camBasis0), "RMB drag did not orbit editor camera");
+
+            var camBasis1 = _editor.Camera.Basis;
+            var camCentre1 = _editor.Camera.ViewCentre;
+            PushMouse(MouseButton.Right, true, holePt, shift: true);
+            PushMotion(holePt + new Vector2(50f, -25f), MouseButtonMask.Right, relative: new Vector2(50f, -25f), shift: true);
+            PushMouse(MouseButton.Right, false, holePt + new Vector2(50f, -25f), shift: true);
+            await Frames(1);
+            Check(_editor.Camera.Basis.IsEqualApprox(camBasis1), "Shift+RMB pan changed camera orientation");
+            Check(_editor.Camera.ViewCentre.DistanceTo(camCentre1) > 0.05f, "Shift+RMB drag did not pan editor camera");
+
+            var camCentreW0 = _editor.Camera.ViewCentre;
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.W, Pressed = true });
+            Input.FlushBufferedEvents();
+            await Frames(3);
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.W, Pressed = false });
+            Input.FlushBufferedEvents();
+            var camCentreW1 = _editor.Camera.ViewCentre;
+            Check(camCentreW1.DistanceTo(camCentreW0) > 0.02f, $"W key did not move camera ViewCentre ({camCentreW0} -> {camCentreW1})");
+
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.E, Pressed = true });
+            Input.FlushBufferedEvents();
+            await Frames(3);
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.E, Pressed = false });
+            Input.FlushBufferedEvents();
+            Check(_editor.Camera.ViewCentre.Y > camCentreW1.Y + 0.02f, "E key did not elevate camera ViewCentre");
+
+            // Fresh Empty Floor with two Asset Browser 50 kg Crates
+            InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:empty-floor")) });
+            await Frames(2);
+            InvokeCmd(ui, "cmd.spawn.crate");
+            string crate1 = _editor.SelectedEntityId!;
+            _editor.SetEntityTransform(crate1, new Vector3(-0.6f, 0.30f, 0f));
+            InvokeCmd(ui, "cmd.spawn.crate");
+            string crate2 = _editor.SelectedEntityId!;
+            _editor.SetEntityTransform(crate2, new Vector3(0.05f, 0.30f, 0f));
+            _editor.Camera.Focus(new Vector3(-0.25f, 0.55f, 0f), 3.0f);
+            await Frames(2);
+
+            // Default 50 kg Crate Grab lift + Wheel depth without Camera.Distance zoom
+            Engine.PhysicsTicksPerSecond = 600;
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            InvokeCmd(ui, "cmd.tool.grab");
+            var c1Pos0 = _editor.Bodies.EntityPoseOf(crate1)!.Value.Origin;
+            var c1Screen0 = _editor.Camera.UnprojectPosition(c1Pos0);
+            PushMouse(MouseButton.Left, true, c1Screen0);
+            PushMotion(c1Screen0 + new Vector2(0f, -100f), MouseButtonMask.Left);
+            await PhysicsFrames(25);
+            var c1PosLifted = _editor.Bodies.EntityPoseOf(crate1)!.Value.Origin;
+            Check(c1PosLifted.Y > c1Pos0.Y + 0.20f, $"default 50 kg Crate Grab did not lift ({c1Pos0.Y:0.00} -> {c1PosLifted.Y:0.00})");
+
+            float camDist0 = _editor.Camera.Distance;
+            var camFwd = -_editor.Camera.GlobalTransform.Basis.Z;
+            float depth0 = (c1PosLifted - _editor.Camera.GlobalTransform.Origin).Dot(camFwd);
+            PushMouse(MouseButton.WheelUp, true, c1Screen0 + new Vector2(0f, -100f), factor: 3f);
+            await PhysicsFrames(20);
+            var c1PosDepth = _editor.Bodies.EntityPoseOf(crate1)!.Value.Origin;
+            float depth1 = (c1PosDepth - _editor.Camera.GlobalTransform.Origin).Dot(camFwd);
+            Check(MathF.Abs(_editor.Camera.Distance - camDist0) < 1e-4f, $"Wheel during Grab changed Camera.Distance ({camDist0:0.00} -> {_editor.Camera.Distance:0.00})");
+            Check(depth1 > depth0 + 0.10f, $"WheelUp during Grab did not push target deeper ({depth0:0.00} -> {depth1:0.00})");
+            PushMouse(MouseButton.Left, false, c1Screen0 + new Vector2(0f, -100f));
+
+            // 3 consecutive Poke clicks each displace Crate strictly further
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(2);
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            InvokeCmd(ui, "cmd.tool.poke");
+            var pokeStart = _editor.Bodies.EntityPoseOf(crate2)!.Value.Origin;
+            float prevDisp = 0f;
+            for (int k = 0; k < 3; k++)
+            {
+                var curPos = _editor.Bodies.EntityPoseOf(crate2)!.Value.Origin;
+                var curScreen = _editor.Camera.UnprojectPosition(curPos);
+                PushClick(curScreen);
+                await PhysicsFrames(12);
+                var afterPos = _editor.Bodies.EntityPoseOf(crate2)!.Value.Origin;
+                float disp = afterPos.DistanceTo(pokeStart);
+                Check(disp > prevDisp + 0.05f, $"Poke {k + 1} did not strictly increase Crate displacement ({prevDisp:0.000} -> {disp:0.000})");
+                prevDisp = disp;
+            }
+
+            // Two welded 50 kg Crates lift together + moving JointOrigin marker
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(2);
+            InvokeCmd(ui, "cmd.tool.weld");
+            var wA = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(crate1)!.Value.Origin);
+            var wB = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(crate2)!.Value.Origin);
+            PushClick(wA);
+            PushClick(wB);
+            await Frames(2);
+            Check(session.Joints.Count == 1 && _editor.StatusMessage.Contains("Welded"),
+                $"expected entity weld status, got '{_editor.StatusMessage}'");
+            string weldJid = session.Joints[0].Id;
+            var jo0 = session.JointOrigin(weldJid)!.Value;
+            var anchorNode = _editor.Markers.GetNode<MeshInstance3D>($"JointAnchor_{weldJid}");
+            var anchorPos0 = anchorNode.Position;
+
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            InvokeCmd(ui, "cmd.tool.grab");
+            var g0A = _editor.Bodies.EntityPoseOf(crate1)!.Value.Origin;
+            var g0B = _editor.Bodies.EntityPoseOf(crate2)!.Value.Origin;
+            float gap0 = g0A.DistanceTo(g0B);
+            var gScreen = _editor.Camera.UnprojectPosition(g0A);
+            PushMouse(MouseButton.Left, true, gScreen);
+            PushMotion(gScreen + new Vector2(0f, -110f), MouseButtonMask.Left);
+            await PhysicsFrames(30);
+            var g1A = _editor.Bodies.EntityPoseOf(crate1)!.Value.Origin;
+            var g1B = _editor.Bodies.EntityPoseOf(crate2)!.Value.Origin;
+            var jo1 = session.JointOrigin(weldJid)!.Value;
+            Check(g1A.Y > g0A.Y + 0.20f && g1B.Y > g0B.Y + 0.20f,
+                $"welded crates did not lift together (A={g1A.Y:0.00}, B={g1B.Y:0.00})");
+            Check(MathF.Abs(g1A.DistanceTo(g1B) - gap0) < 0.05f, "welded crates separated under grab");
+            Check(jo1.Y > jo0.Y + 0.20f && anchorNode.Position.Y > anchorPos0.Y + 0.20f,
+                $"JointOrigin / marker did not move with welded pair ({jo0.Y:0.00} -> {jo1.Y:0.00}, marker {anchorPos0.Y:0.00} -> {anchorNode.Position.Y:0.00})");
+            PushMouse(MouseButton.Left, false, gScreen + new Vector2(0f, -110f));
+
+            // Spawned free Fella stays upright in Play
+            InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:empty-floor")) });
+            await Frames(2);
+            InvokeCmd(ui, "cmd.spawn.fella");
+            string freeFellaId = _editor.SelectedEntityId!;
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await PhysicsFrames(180);
+            var freeFellaSt = session.GetFellaState(freeFellaId)!.Value;
+            Check(freeFellaSt.Pelvis.Y > 0.90f && freeFellaSt.Head.Y > 1.50f,
+                $"spawned free Fella did not stay upright in Play (Pelvis.Y={freeFellaSt.Pelvis.Y:0.00}, Head.Y={freeFellaSt.Head.Y:0.00})");
+        }
+
         InvokeCmd(ui, "cmd.timescale.1_0");
     }
 
@@ -519,6 +655,18 @@ public partial class EditorSmoke : Godot.Node
             await Frames(1);
             Check(_editor.Session.Mode == SandboxMode.Edit, "Space hotkey must be suppressed while TextInput has focus");
             Check(_editor.Tool == EditorTool.SelectMove, "Tool hotkey '2' must be suppressed while TextInput has focus");
+
+            // WASD/QE camera pan must also be suppressed while TextInput has focus
+            var camCentreLocked = _editor.Camera.ViewCentre;
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.W, Pressed = true });
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.E, Pressed = true });
+            Input.FlushBufferedEvents();
+            await Frames(3);
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.W, Pressed = false });
+            Input.ParseInputEvent(new InputEventKey { Keycode = Key.E, Pressed = false });
+            Input.FlushBufferedEvents();
+            Check(_editor.Camera.ViewCentre.DistanceTo(camCentreLocked) < 1e-5f,
+                "WASD/QE camera pan must be suppressed while TextInput has focus");
 
             // Click in viewport hole blurs TextInput
             bool holeDown = ui.HandleInputEvent(new InputEventMouseButton
@@ -699,25 +847,36 @@ public partial class EditorSmoke : Godot.Node
         Check(_editor.Bodies.BodyCount == live, $"{when}: BodyCount={_editor.Bodies.BodyCount} != live lanes={live}");
     }
 
-    private void PushMouse(MouseButton button, bool pressed, Vector2 pos)
+    private void PushMouse(MouseButton button, bool pressed, Vector2 pos, bool shift = false, float factor = 1f)
     {
+        MouseButtonMask mask = button switch
+        {
+            MouseButton.Left => MouseButtonMask.Left,
+            MouseButton.Right => MouseButtonMask.Right,
+            MouseButton.Middle => MouseButtonMask.Middle,
+            _ => 0,
+        };
         GetViewport().PushInput(new InputEventMouseButton
         {
             ButtonIndex = button,
             Pressed = pressed,
             Position = pos,
             GlobalPosition = pos,
-            ButtonMask = pressed ? MouseButtonMask.Left : 0,
+            ButtonMask = pressed ? mask : 0,
+            ShiftPressed = shift,
+            Factor = factor,
         }, inLocalCoords: true);
     }
 
-    private void PushMotion(Vector2 pos, MouseButtonMask mask)
+    private void PushMotion(Vector2 pos, MouseButtonMask mask, Vector2 relative = default, bool shift = false)
     {
         GetViewport().PushInput(new InputEventMouseMotion
         {
             Position = pos,
             GlobalPosition = pos,
             ButtonMask = mask,
+            Relative = relative,
+            ShiftPressed = shift,
         }, inLocalCoords: true);
     }
 
