@@ -1223,7 +1223,8 @@ public sealed class SandboxSession : IDisposable
 
         _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
         fella.WoundCount++;
-        fella.Touch.TouchStimulus = Math.Min(_touchParameters.MaxTouchStimulus, fella.Touch.TouchStimulus + _touchParameters.CutTouchStimulusBump);
+        if (!fella.Physiology.Dead)
+            fella.Touch.TouchStimulus = Math.Min(_touchParameters.MaxTouchStimulus, fella.Touch.TouchStimulus + _touchParameters.CutTouchStimulusBump);
         return true;
     }
 

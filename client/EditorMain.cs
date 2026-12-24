@@ -1630,10 +1630,7 @@ public partial class EditorMain : Node3D
             return true;
         }
 
-        bool isDead = _session.GetFellaState(hit.EntityId) is { Dead: true };
-        SetStatus(isDead
-            ? $"Cannot cut {hit.EntityId}: dead"
-            : $"Cannot cut {hit.EntityId} ({part.Label}): physiology wound slots full");
+        SetStatus($"Cannot cut {hit.EntityId} ({part.Label}): physiology wound slots full");
         return false;
     }
 

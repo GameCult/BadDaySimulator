@@ -1300,7 +1300,7 @@ public static class Program
             }
         }),
 
-        ("office wound is refused once the body is dead (not once the will has broken: the office has no end), and a refused wound is whole or nothing: a tool the table lacks room for in full wounds no layer", () =>
+        ("office wound is accepted post-mortem while death stays permanent (limp, zero consciousness/pumping/bleed), and a refused wound is whole or nothing: a tool the table lacks room for in full wounds no layer", () =>
         {
             var p = new StressParameters { TickSeconds = OfficeBody.TickSeconds };
             var plan = SeatedPuppet.Plan;
@@ -1311,9 +1311,35 @@ public static class Program
                 var legHit = Hit(s, leg);
                 Check(s.Wound(Hit(s, arm), WoundTool.Knife), "the knife was refused");
                 while (!s.Dead) s.Step();
-                Check(!s.Wound(legHit, WoundTool.Knife), "a dead body was wounded");
+                var causeAtDeath = s.DeathCause;
+                double bloodAtDeath = s.BloodEmitted + s.BloodBacklog;
+                Check(s.Wound(legHit, WoundTool.Knife), "post-mortem knife cut was refused");
+                for (int t = 0; t < Hz; t++) s.Step();
+                Check(s.Dead && s.DeathCause == causeAtDeath && s.Consciousness == 0.0 && s.AirwayBleed == 0.0,
+                    $"post-mortem cut altered dead state: dead={s.Dead}, cause={s.DeathCause}, consc={s.Consciousness}, airwayBleed={s.AirwayBleed}");
+                Check(Math.Abs((s.BloodEmitted + s.BloodBacklog) - bloodAtDeath) < 1e-12,
+                    $"post-mortem cut bled after death: {bloodAtDeath} -> {s.BloodEmitted + s.BloodBacklog}");
                 while (s.TickIndex < 250 * Hz) s.Step();
-                Check(!s.Wound(legHit, WoundTool.Knife), "a body dead for a minute was wounded");
+                Check(s.Wound(legHit, WoundTool.Knife), "knife cut on a body dead for a minute was refused");
+                s.Step();
+                Check(s.Dead && s.DeathCause == causeAtDeath && s.Consciousness == 0.0,
+                    $"minute-dead cut altered dead state: dead={s.Dead}, cause={s.DeathCause}, consc={s.Consciousness}");
+            }
+            {
+                var deadPhysPlan = Lodur.PhysiologyPlans.Humanoid();
+                var deadPhys = new Lodur.Physiology(plan, deadPhysPlan, p.SlowScale);
+                var deadSession = new StressSession(p, 1, plan.SensePoints.Count, OfficeBody.Poses, plan.SenseIndex("Head"), deadPhys, plan, deadPhysPlan);
+                var deadSensed = new float[plan.SensePoints.Count];
+                var deadStrengths = new float[plan.Joints.Count];
+                var deadTargets = new Lodur.Quat[plan.Joints.Count];
+                Check(deadSession.Wound(arm, default, WoundTool.Knife), "living knife cut was refused");
+                while (!deadPhys.Dead) deadSession.Tick(deadSensed, deadSensed, deadSensed, deadStrengths, deadTargets);
+                var cause = deadPhys.Cause;
+                Check(deadSession.Wound(leg, default, WoundTool.Knife), "post-mortem StressSession.Wound was refused");
+                deadSession.Tick(deadSensed, deadSensed, deadSensed, deadStrengths, deadTargets);
+                Check(deadPhys.Dead && deadPhys.Cause == cause && deadPhys.Consciousness == 0.0 && deadPhys.BloodPumping == 0.0 && deadPhys.Bleed(leg) == 0.0,
+                    $"post-mortem physiology state failed: dead={deadPhys.Dead}, cause={deadPhys.Cause}, consc={deadPhys.Consciousness}, pump={deadPhys.BloodPumping}, bleed={deadPhys.Bleed(leg)}");
+                Check(deadStrengths.All(x => x == 0f), "dead body drove muscles after post-mortem wound");
             }
             using (var s = new OfficeBodySession(p, 1))
             {

@@ -107,8 +107,8 @@ public sealed class StressSession
     /// The player wounds a part with a tool from the current tick on: one Cut affliction of the tool's severity on each layer its
     /// <see cref="WoundTool.Depth"/> reaches at <paramref name="point"/> (in the part's frame) through the part's PartTissuesDef.Reach,
     /// through <see cref="Physiology.Afflict"/>, the only way harm enters. All of the layers or none: false, and nothing wounded, for a
-    /// headless session, a body that is dead (death is permanent, bds-death), a part the body
-    /// lacks, or when the physiology has no room for every layer (its answer, not counted here).
+    /// headless session, a part the body
+    /// lacks, or when the physiology has no room for every layer (its answer, not counted here). Post-mortem cuts are accepted while death remains permanent (bds-death).
     /// </summary>
     public bool Wound(int part, (float X, float Y, float Z) point, WoundTool tool) =>
         WoundTool.ApplyCut(_physiology, _physiologyPlan, _stackOf, _cut, part, point, tool);
