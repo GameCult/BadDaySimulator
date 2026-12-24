@@ -105,6 +105,7 @@ public sealed class SandboxSession : IDisposable
         public Box3DSoaJointHandle? FreezeJoint;
         public required Physiology Physiology;
         public required Actor Actor;
+        public required FellaTouchState Touch;
         public bool LiveRestrained;
         public double Owed;
         public int WoundCount;
@@ -146,8 +147,11 @@ public sealed class SandboxSession : IDisposable
     private readonly Box3DSoaBodyHandle _grabAnchor;
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
-    private readonly int _cutIndex;
-    private readonly int _pelvisPart, _torsoPart, _headSense, _handLSense, _handRSense;
+    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex;
+    private readonly int _pelvisPart, _torsoPart, _headPart, _headSense, _handLSense, _handRSense;
+    private readonly int _spineJoint, _hipLJoint, _hipRJoint, _kneeLJoint, _kneeRJoint;
+    private readonly TouchParameters _touchParameters;
+    private readonly int[] _severScratch;
     private readonly float[] _senseX, _senseY, _senseZ;
     private readonly float[] _strengths;
     private readonly Quat[] _targets;
@@ -165,6 +169,7 @@ public sealed class SandboxSession : IDisposable
     private readonly Queue<SandboxEvent> _events = new();
 
     private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
+    private BoxStimulus[] _fellaBoxScratch = Array.Empty<BoxStimulus>();
     private Emitter[] _emitterScratch = Array.Empty<Emitter>();
 
     private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
@@ -183,7 +188,8 @@ public sealed class SandboxSession : IDisposable
         BloodParameters? blood = null,
         int maxBodies = DefaultMaxBodies,
         int maxJoints = DefaultMaxJoints,
-        int maxSensors = DefaultMaxSensors)
+        int maxSensors = DefaultMaxSensors,
+        TouchParameters? touch = null)
     {
         if (maxBodies <= 0) throw new ArgumentOutOfRangeException(nameof(maxBodies));
         if (maxJoints <= 0) throw new ArgumentOutOfRangeException(nameof(maxJoints));
@@ -191,6 +197,7 @@ public sealed class SandboxSession : IDisposable
 
         _store = store;
         _bloodParameters = blood ?? new BloodParameters();
+        _touchParameters = touch ?? new TouchParameters();
         int factCapacity = checked(maxBodies * 8);
 
         _world = new Box3DSoaWorld(
@@ -219,8 +226,18 @@ public sealed class SandboxSession : IDisposable
             _physiologyPlan = PhysiologyPlans.Humanoid();
             _stackOf = _physiologyPlan.Resolve(plan);
             _cutIndex = _physiologyPlan.AfflictionIndex("Cut");
+            _bruiseIndex = _physiologyPlan.AfflictionIndex("Bruise");
+            _concussionIndex = _physiologyPlan.AfflictionIndex("Concussion");
+            _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
             _pelvisPart = plan.PartIndex("Pelvis");
             _torsoPart = plan.PartIndex("Torso");
+            _headPart = plan.PartIndex("Head");
+            _spineJoint = plan.JointIndex("Spine");
+            _hipLJoint = plan.JointIndex("Hip", Side.Left);
+            _hipRJoint = plan.JointIndex("Hip", Side.Right);
+            _kneeLJoint = plan.JointIndex("Knee", Side.Left);
+            _kneeRJoint = plan.JointIndex("Knee", Side.Right);
+            _severScratch = new int[plan.Joints.Count];
             _headSense = plan.SenseIndex("Head");
             _handLSense = plan.SenseIndex("Hand", Side.Left);
             _handRSense = plan.SenseIndex("Hand", Side.Right);
@@ -959,12 +976,37 @@ public sealed class SandboxSession : IDisposable
         fella.Def.Brain = brain;
         if (payment.HasValue) fella.Def.Payment = payment.Value;
 
-        var (phys, actor) = CreateFellaMind(fella.Def, fella.TraitSeed);
-        fella.Physiology = phys;
-        fella.Actor = actor;
-        fella.Owed = 0.0;
-        fella.WoundCount = 0;
-        _blood.ClearWounds(fella.Ragdoll);
+        if (SeveredJointMask(id) != 0u)
+        {
+            if (_grabEntityId == id) EndGrab();
+            for (int i = _jointOrder.Count - 1; i >= 0; i--)
+            {
+                string jid = _jointOrder[i];
+                if (_joints.TryGetValue(jid, out var uj) && (uj.Def.EntityAId == id || uj.Def.EntityBId == id))
+                    RemoveUserJointInternal(jid, updateSetup: Mode == SandboxMode.Edit);
+            }
+            int orderIndex = _entityOrder.IndexOf(id);
+            TeardownFella(fella);
+            _fellas.Remove(id);
+            if (orderIndex >= 0) _entityOrder.RemoveAt(orderIndex);
+
+            SpawnFellaInternal(fella.Def);
+            if (orderIndex >= 0 && orderIndex < _entityOrder.Count - 1)
+            {
+                _entityOrder.RemoveAt(_entityOrder.Count - 1);
+                _entityOrder.Insert(orderIndex, id);
+            }
+        }
+        else
+        {
+            var (phys, actor) = CreateFellaMind(fella.Def, fella.TraitSeed);
+            fella.Physiology = phys;
+            fella.Actor = actor;
+            fella.Owed = 0.0;
+            fella.WoundCount = 0;
+            _blood.ClearWounds(fella.Ragdoll);
+            fella.Touch.Reset(_tickIndex, _world.View, fella.Ragdoll);
+        }
 
         if (Mode == SandboxMode.Edit)
         {
@@ -1157,6 +1199,7 @@ public sealed class SandboxSession : IDisposable
 
         _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
         fella.WoundCount++;
+        fella.Touch.TouchStimulus = Math.Min(_touchParameters.MaxTouchStimulus, fella.Touch.TouchStimulus + _touchParameters.CutTouchStimulusBump);
         return true;
     }
 
@@ -1261,8 +1304,25 @@ public sealed class SandboxSession : IDisposable
             fella.Ragdoll.ReadAirway(_airLive, _airPooled, _airDrop, _world.Gravity);
             var airway = AirwaySample.Of(_airLive, _airPooled, _airDrop);
 
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, boxSpan, _strengths, _targets, emitterSpan, airway);
+            var fellaBoxes = BodyTouch.PrepareBoxes(
+                fella.Touch,
+                boxSpan,
+                _senseX[_headSense],
+                _senseY[_headSense],
+                _senseZ[_headSense],
+                _touchParameters.MaxTouchStimulus,
+                ref _fellaBoxScratch);
+
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
+
+            int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
+            for (int si = 0; si < severedCount; si++)
+            {
+                var jd = SeatedPuppet.Plan.Joints[_severScratch[si]];
+                string jointLabel = jd.Side == Side.Center ? jd.Label : $"{jd.Label}.{jd.Side}";
+                _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, TickEvents.None, $"{fella.Def.Id}:{jointLabel}"));
+            }
 
             double taken = fella.Ragdoll.TakeDrawn(fella.Physiology.DrawnPooled);
             fella.Owed += fella.Physiology.DrawnLive + fella.Physiology.DrawnPooled - taken;
@@ -1293,6 +1353,31 @@ public sealed class SandboxSession : IDisposable
                 _jointOrder.Remove(brokenId);
                 _events.Enqueue(new SandboxEvent(tick, brokenId, TickEvents.None, brokenId));
             }
+        }
+
+        var postView = _world.View;
+        var facts = _world.Facts;
+        var gravity = _world.Gravity;
+        foreach (string id in _entityOrder)
+        {
+            if (!_fellas.TryGetValue(id, out var fella)) continue;
+            BodyTouch.IngestStep(
+                fella.Touch,
+                fella.Ragdoll,
+                fella.Physiology,
+                _physiologyPlan,
+                _stackOf,
+                _bruiseIndex,
+                _concussionIndex,
+                _tearIndex,
+                _headPart,
+                fella.FirstStableId,
+                postView,
+                facts,
+                gravity,
+                _touchParameters,
+                tick,
+                TickSeconds);
         }
 
         _tickIndex++;
@@ -1414,6 +1499,7 @@ public sealed class SandboxSession : IDisposable
         }
 
         _blood.AddRagdoll(ragdoll);
+        BodySeverance.ConfigureJointThresholds(ragdoll, _touchParameters);
 
         ulong traitSeed = MixSeed(_setup.Seed, HashString(def.Id) ^ 0xD6E8FEB86659FD93UL);
 
@@ -1428,6 +1514,7 @@ public sealed class SandboxSession : IDisposable
             StoolJoint = stoolJoint,
             Physiology = phys,
             Actor = actor,
+            Touch = new FellaTouchState(SeatedPuppet.Plan.Parts.Count, SeatedPuppet.Plan.Joints.Count, _tickIndex, _world.View, ragdoll),
             LiveRestrained = def.Restrained,
             TraitSeed = traitSeed,
         };
@@ -1476,7 +1563,13 @@ public sealed class SandboxSession : IDisposable
                     pp.Nerve with { Gain = pp.Nerve.Gain * gainTrait },
                     pp.Reflex,
                     pp.Drive with { DrainTrait = pp.Drive.DrainTrait * drainTrait },
-                    ChamberBrain.Build(pp, hold, withdraw),
+                    ChamberBrain.Build(
+                        pp,
+                        hold,
+                        withdraw,
+                        OfficeBody.Poses.ThrashKeys,
+                        _touchParameters.ThrashKeySeconds,
+                        _touchParameters.ChamberThrashTissuePain),
                     physiology: phys,
                     body: plan);
                 return (phys, actor);
@@ -1502,6 +1595,21 @@ public sealed class SandboxSession : IDisposable
                                 SecondsPerKey = 2.0,
                                 FlinchPose = OfficeBody.Poses.Flinch,
                                 Hold = sp.Hold,
+                            },
+                        },
+                        new GoalSpec
+                        {
+                            Id = "thrash",
+                            Priority = 1.0,
+                            Pull = 0.0,
+                            When = new[] { new Condition(DriveQuantity.Pain, ConditionOp.AtLeast, _touchParameters.PainThrashThreshold) },
+                            InvoluntarySeconds = double.PositiveInfinity,
+                            Behaviour = new PoseBehaviour
+                            {
+                                Keys = OfficeBody.Poses.ThrashKeys,
+                                SecondsPerKey = _touchParameters.ThrashKeySeconds,
+                                FlinchPose = OfficeBody.Poses.ThrashKeys[0],
+                                Hold = sp.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
                             },
                         },
                     },
@@ -1860,11 +1968,24 @@ public sealed class SandboxSession : IDisposable
         return (kind == Box3DSoaKind.Box || kind == Box3DSoaKind.Sphere || kind == Box3DSoaKind.Capsule) && v.Mass[lane] > 0f;
     }
 
+    public uint SeveredJointMask(string entityId)
+    {
+        Live();
+        return _fellas.TryGetValue(entityId, out var fella)
+            ? BodySeverance.SeveredJointMask(fella.Ragdoll)
+            : 0u;
+    }
+
     private void ApplyUprightAssist(FellaState fella)
     {
-        double w = fella.Physiology.Dead
-            ? 0.0
-            : Math.Clamp(fella.Physiology.Consciousness * fella.Actor.Drive.Will, 0.0, 1.0);
+        if (fella.Physiology.Dead || fella.Physiology.Consciousness <= _touchParameters.UnconsciousConsciousnessThreshold)
+            return;
+        if (fella.Ragdoll.IsSevered(_spineJoint)
+            || fella.Ragdoll.IsSevered(_hipLJoint) || fella.Ragdoll.IsSevered(_hipRJoint)
+            || fella.Ragdoll.IsSevered(_kneeLJoint) || fella.Ragdoll.IsSevered(_kneeRJoint))
+            return;
+
+        double w = Math.Clamp(fella.Physiology.Consciousness * fella.Actor.Drive.Will, 0.0, 1.0);
         if (w <= 1e-6) return;
 
         var v = _world.View;

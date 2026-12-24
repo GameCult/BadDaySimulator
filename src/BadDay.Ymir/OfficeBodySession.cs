@@ -22,6 +22,7 @@ public sealed class OfficeBodySession : IBodyRun
     private readonly Physiology _physiology;
     private readonly double _tickSeconds;
     private readonly double[] _bleeds;
+    private readonly int[] _severScratch;
     private readonly int _handL, _handR, _pelvisLane;
     private bool _disposed;
 
@@ -39,6 +40,7 @@ public sealed class OfficeBodySession : IBodyRun
         {
             var plan = _body.Plan;
             _bleeds = new double[plan.Parts.Count];
+            _severScratch = new int[plan.Joints.Count];
             _body.ReadSenses();
             int head = plan.SenseIndex("Head");
             _handL = plan.SenseIndex("Hand", Side.Left);
@@ -113,6 +115,7 @@ public sealed class OfficeBodySession : IBodyRun
         var airway = _body.ReadAirway();
         var events = _session.Tick(_body.X, _body.Y, _body.Z, _body.Strengths, _body.Targets, airway);
         if (events != TickEvents.None) _body.Enqueue(tick, events);
+        _body.ApplySeverance(_physiology, _severScratch);
         _body.Exchange(_physiology.DrawnLive, _physiology.DrawnPooled, _physiology.Coughed, _physiology.Drained); // the dying step's flows are real; a dead physiology's read 0 (Lodur steps it)
         for (int part = 0; part < _bleeds.Length; part++) _bleeds[part] = _physiology.Bleed(part);
         _body.DriveAndStep(_tickSeconds, _bleeds);

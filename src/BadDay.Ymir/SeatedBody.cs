@@ -183,6 +183,13 @@ public sealed class SeatedBody : IDisposable
         _blood.Open(part, px, py, pz, nx, ny, nz);
     }
 
+    /// <summary>Drains newly severed joints from <paramref name="physiology"/>, severs the ragdoll joints, and opens stump bleed emitters.</summary>
+    internal int ApplySeverance(Physiology physiology, Span<int> scratch)
+    {
+        Live();
+        return BodySeverance.Apply(physiology, _ragdoll, _blood, _world.View, scratch);
+    }
+
     /// <summary>Visible blood volume (m^3) shed so far and still gathered at the wounds, and the drops not yet settled.</summary>
     public double BloodEmitted { get { Live(); return _blood.Emitted; } }
     public double BloodBacklog { get { Live(); return _blood.Backlog; } }
