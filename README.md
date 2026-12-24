@@ -79,7 +79,7 @@ Needs the .NET 8+ SDK, cmake and a C compiler (MinGW gcc on Windows), the siblin
 (BDS's graph references no CultLib project, so Ymir's own revision check never runs here); the client was last verified against Lodur 2359142 (the gravity subtree gate) and
 Ymir 1d27114 (its `extern/box3d` submodule initialised).
 
-Fella's skin is generated: `py -3 tools/FellaMesh/build_fella_mesh.py` (Python 3, numpy and Blender 5.3.0 headless for the decimation, pinned in `tools/FellaMesh/input/README.md`; it runs `baddaysim plan` for the skeleton, so the siblings above must build) writes
+Fella's skin is generated: `py -3 tools/FellaMesh/build_fella_mesh.py` (Python 3, numpy and Blender 5.3.1 headless for the decimation, pinned in `tools/FellaMesh/input/README.md`; it runs `baddaysim plan` for the skeleton, so the siblings above must build) writes
 `client/fella/fella_skin.glb` from the pinned MakeHuman files in `tools/FellaMesh/input` (see its README for source, commit, licence and SHA-256 sums), and `--check`
 rebuilds and compares bytes (only on the pinned Blender; any other version is refused). The file is never edited by hand. The macro arguments (`--gender`, `--age`, `--muscle`, `--weight`, `--height`, `--proportions`) default to MakeHuman's neutral
 0.5 (the androgynous base, lodur:ruling:default-fella-androgynous-base); other values are refused until the macrodetails targets are pinned (lodur:follow_up:fella-body-variety).

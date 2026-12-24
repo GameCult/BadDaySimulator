@@ -8,7 +8,8 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
   3. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose: the part's
      joint-to-joint segment is rotated and stretched along its axis onto the plan's segment (girth kept); every vertex
      is linearly blended over the parts by MakeHuman's own weights (the LBS pose into the creation pose);
-  4. Blender's Decimate modifier (Collapse, symmetry on X, triangulate) on the whole body, run headless with private user folders;
+  4. Blender voxel remesh (0.010 m), keep largest connected component, symmetric Collapse decimate, beautify_fill (ANGLE),
+     and normal recalculation on the whole body, run headless with private user folders;
   5. every face goes to the part with the most weight; a vertex on faces of two or more parts is a joint-ring vertex,
      emitted once per part with weight 0.5/0.5 on its two heaviest parts and one shared normal;
   6. one glTF primitive per part, JOINTS_0/WEIGHTS_0, one skin whose joints are the plan's parts, inverse binds from
@@ -40,7 +41,7 @@ PINS = {
     "default_weights.mhw": (897521, "0f3641d651ae3d00ad6b4ccee43142edb109d3bd909d27d9e4139ef1beed8625"),
 }
 # The Blender the glb is built with: its Decimate result is only reproducible on this version (--check refuses any other).
-BLENDER_VERSION = "5.3.0"
+BLENDER_VERSION = "5.3.1"
 BLENDER_DEFAULT = r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe"  # or the BLENDER environment variable
 MAKEHUMAN_COMMIT = "a8bc2d54ff0ac92e78ff71431b1023eda42bf482"
 
@@ -49,7 +50,7 @@ MAKEHUMAN_COMMIT = "a8bc2d54ff0ac92e78ff71431b1023eda42bf482"
 # until the follow-up fella-body-variety pins the macrodetails targets and ports their weighting.
 MACROS = {"gender": 0.5, "age": 0.5, "muscle": 0.5, "weight": 0.5, "height": 0.5, "proportions": 0.5}
 
-TARGET_VERTICES = 450  # about the whole body after decimation, before joint rings are copied per part
+TARGET_VERTICES = 550  # about the whole body after decimation, before joint rings are copied per part
 RING_PASSES = 8  # rounds of moving faces off a third part at a vertex; a vertex where three still meet is weighted to its two heaviest
 RING = 0.5  # a joint-ring vertex's weight on each of its two parts
 
@@ -92,6 +93,7 @@ def load_plan(path):
         text = subprocess.run(
             ["dotnet", "run", "--project", str(ROOT / "src" / "BadDay.Cli"), "--", "plan"],
             check=True, capture_output=True, text=True, cwd=ROOT).stdout
+        text = text[text.index("{"):]
     plan = json.loads(text)
     if len(plan["parts"]) != 19 or len(plan["joints"]) != 18:
         fail("the plan is not the 19-part, 18-joint humanoid")
@@ -244,8 +246,9 @@ def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
 # ---------------------------------------------------------------- decimation
 
 def decimate(pos, tris, w, uv, target):
-    """Blender's Decimate modifier (Collapse, symmetry on X, triangulate) reduces the posed body to about `target` vertices;
-    each surviving vertex takes the part weights and UV of the nearest vertex of the full mesh. Returns the Blender version used."""
+    """Blender voxel remesh (0.010 m), keep largest component, symmetric Collapse decimate to about `target` vertices,
+    beautify_fill (ANGLE), and normal recalculation; each surviving vertex takes the part weights and UV of the nearest vertex
+    of the full mesh. Returns the Blender version used."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.save(tmp / "pos.npy", pos)
