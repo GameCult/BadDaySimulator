@@ -463,11 +463,28 @@ public sealed class Blood
                 w.Volume -= _dropVolume;
                 if (w.Expel) Expelled += _dropVolume;
                 any = true;
+                const float MaxTangentialSpeed = 4.0f;
+                const float MaxSpawnSpeed = 10.0f;
                 float wx = v.AngularVelocityX[lane], wy = v.AngularVelocityY[lane], wz = v.AngularVelocityZ[lane];
                 float rvx = wy * pz - wz * py;
                 float rvy = wz * px - wx * pz;
                 float rvz = wx * py - wy * px;
-                var velocity = (v.VelocityX[lane] + rvx + nx * w.Speed, v.VelocityY[lane] + rvy + ny * w.Speed, v.VelocityZ[lane] + rvz + nz * w.Speed);
+                float rvMag2 = rvx * rvx + rvy * rvy + rvz * rvz;
+                if (rvMag2 > MaxTangentialSpeed * MaxTangentialSpeed)
+                {
+                    float scale = MaxTangentialSpeed / MathF.Sqrt(rvMag2);
+                    rvx *= scale; rvy *= scale; rvz *= scale;
+                }
+                float vx = v.VelocityX[lane] + rvx + nx * w.Speed;
+                float vy = v.VelocityY[lane] + rvy + ny * w.Speed;
+                float vz = v.VelocityZ[lane] + rvz + nz * w.Speed;
+                float vMag2 = vx * vx + vy * vy + vz * vz;
+                if (vMag2 > MaxSpawnSpeed * MaxSpawnSpeed)
+                {
+                    float scale = MaxSpawnSpeed / MathF.Sqrt(vMag2);
+                    vx *= scale; vy *= scale; vz *= scale;
+                }
+                var velocity = (vx, vy, vz);
                 _descs[n++] = new Box3DSoaParticleDesc(at, _mass, r, _phase, (uint)_p.Material, velocity: velocity);
             }
         }
