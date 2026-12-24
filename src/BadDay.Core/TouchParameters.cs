@@ -8,29 +8,34 @@ namespace BadDay.Core;
 /// </summary>
 public sealed record TouchParameters
 {
-    public double ImpactSpeedThreshold { get; init; } = 2.5;
-    public double ImpactImpulseThreshold { get; init; } = 15.0;
-    public double BluntSeverityPerSpeed { get; init; } = 1.6;
-    public double BluntSeverityPerImpulse { get; init; } = 0.08;
-    public double HeadConcussionThreshold { get; init; } = 4.0;
-    public double HeadBrainBluntShare { get; init; } = 0.35;
-    public double ImpactCooldownSeconds { get; init; } = 0.15;
+    public double ImpactSpeedThreshold { get; init; } = 3.8;
+    public double ImpactImpulseThreshold { get; init; } = 120.0;
+    public double BluntSeverityPerSpeed { get; init; } = 0.25;
+    public double BluntSeverityPerImpulse { get; init; } = 0.002;
+    public double MaxHitBluntSeverity { get; init; } = 2.0;
+    public double HeadConcussionThreshold { get; init; } = 0.35;
+    public double BodyImpactConcussionThreshold { get; init; } = 0.90;
+    public double MaxHitConcussionSeverity { get; init; } = 1.6;
+    public double HeadBrainBluntShare { get; init; } = 0.15;
+    public double ImpactCooldownSeconds { get; init; } = 0.35;
 
-    public double ViolentMotionAccelThreshold { get; init; } = 35.0;
-    public double ViolentMotionAccelScale { get; init; } = 80.0;
+    public double ViolentMotionAccelThreshold { get; init; } = 55.0;
+    public double ViolentMotionAccelScale { get; init; } = 120.0;
+    public double MotionFilterSeconds { get; init; } = 0.08;
     public int MotionWarmupTicks { get; init; } = 12;
 
-    public double PullPainForceBase { get; init; } = 600.0;
-    public double PullPainForceScale { get; init; } = 3000.0;
-    public double PullTearForceBase { get; init; } = 4500.0;
-    public double TearSeverityPerNewtonSecond { get; init; } = 0.18;
+    public double PullPainForceBase { get; init; } = 2800.0;
+    public double PullPainForceScale { get; init; } = 4000.0;
+    public double PullTearForceBase { get; init; } = 6000.0;
+    public double TearSeverityPerNewtonSecond { get; init; } = 0.10;
 
-    public double ThumbFingersMultiplier { get; init; } = 0.35;
-    public double WristAnkleMultiplier { get; init; } = 0.65;
-    public double ElbowKneeMultiplier { get; init; } = 0.85;
-    public double ShoulderNeckMultiplier { get; init; } = 1.0;
-    public double HipMultiplier { get; init; } = 1.2;
-    public double SpineMultiplier { get; init; } = 1.5;
+    public double ThumbFingersMultiplier { get; init; } = 0.5;
+    public double WristAnkleMultiplier { get; init; } = 1.0;
+    public double ElbowKneeMultiplier { get; init; } = 1.4;
+    public double ShoulderNeckMultiplier { get; init; } = 1.8;
+    public double NeckMultiplier { get; init; } = 2.2;
+    public double HipMultiplier { get; init; } = 1.8;
+    public double SpineMultiplier { get; init; } = 2.8;
 
     public double TouchStimulusDecaySeconds { get; init; } = 0.6;
     public double MaxTouchStimulus { get; init; } = 2.0;
@@ -46,6 +51,7 @@ public sealed record TouchParameters
         "Thumb" or "Fingers" => ThumbFingersMultiplier,
         "Wrist" or "Ankle" => WristAnkleMultiplier,
         "Elbow" or "Knee" => ElbowKneeMultiplier,
+        "Neck" => NeckMultiplier,
         "Hip" => HipMultiplier,
         "Spine" => SpineMultiplier,
         _ => ShoulderNeckMultiplier,

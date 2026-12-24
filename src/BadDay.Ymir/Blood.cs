@@ -315,7 +315,7 @@ public sealed class Blood
         Open(_ragdolls[0].Ragdoll, part, px, py, pz, nx, ny, nz);
 
     /// <summary>Opens a wound point on <paramref name="part"/> of <paramref name="ragdoll"/>, in the part's frame; from now on it gathers its share of the part's bleed.</summary>
-    internal void Open(Ragdoll ragdoll, int part, float px, float py, float pz, float nx, float ny, float nz)
+    internal void Open(Ragdoll ragdoll, int part, float px, float py, float pz, float nx, float ny, float nz, float? speed = null)
     {
         var entry = FindEntry(ragdoll) ?? throw new ArgumentException("Ragdoll is not registered with this Blood instance.", nameof(ragdoll));
         if ((uint)part >= (uint)entry.PointsOnPart.Length) throw new ArgumentOutOfRangeException(nameof(part));
@@ -329,7 +329,7 @@ public sealed class Blood
             Nx = nx,
             Ny = ny,
             Nz = nz,
-            Speed = _p.ExitSpeed,
+            Speed = speed ?? _p.ExitSpeed,
             ExpelKind = -1,
         });
         entry.PointsOnPart[part]++;
@@ -463,7 +463,11 @@ public sealed class Blood
                 w.Volume -= _dropVolume;
                 if (w.Expel) Expelled += _dropVolume;
                 any = true;
-                var velocity = (v.VelocityX[lane] + nx * w.Speed, v.VelocityY[lane] + ny * w.Speed, v.VelocityZ[lane] + nz * w.Speed);
+                float wx = v.AngularVelocityX[lane], wy = v.AngularVelocityY[lane], wz = v.AngularVelocityZ[lane];
+                float rvx = wy * pz - wz * py;
+                float rvy = wz * px - wx * pz;
+                float rvz = wx * py - wy * px;
+                var velocity = (v.VelocityX[lane] + rvx + nx * w.Speed, v.VelocityY[lane] + rvy + ny * w.Speed, v.VelocityZ[lane] + rvz + nz * w.Speed);
                 _descs[n++] = new Box3DSoaParticleDesc(at, _mass, r, _phase, (uint)_p.Material, velocity: velocity);
             }
         }

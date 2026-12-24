@@ -12,6 +12,10 @@ internal sealed class FellaTouchState
     public readonly float[] PrevVx;
     public readonly float[] PrevVy;
     public readonly float[] PrevVz;
+    public readonly double[] EmaAccelX;
+    public readonly double[] EmaAccelY;
+    public readonly double[] EmaAccelZ;
+    public readonly double[] EmaJointForce;
     public readonly long[] HitCooldownUntilTick;
     public readonly double[] PendingTear;
     public double TouchStimulus;
@@ -22,6 +26,10 @@ internal sealed class FellaTouchState
         PrevVx = new float[partCount];
         PrevVy = new float[partCount];
         PrevVz = new float[partCount];
+        EmaAccelX = new double[partCount];
+        EmaAccelY = new double[partCount];
+        EmaAccelZ = new double[partCount];
+        EmaJointForce = new double[jointCount];
         HitCooldownUntilTick = new long[partCount];
         PendingTear = new double[jointCount];
         Reset(spawnTick, view, ragdoll);
@@ -31,6 +39,10 @@ internal sealed class FellaTouchState
     {
         SpawnTick = spawnTick;
         TouchStimulus = 0.0;
+        Array.Clear(EmaAccelX);
+        Array.Clear(EmaAccelY);
+        Array.Clear(EmaAccelZ);
+        Array.Clear(EmaJointForce);
         Array.Clear(HitCooldownUntilTick);
         Array.Clear(PendingTear);
         for (int p = 0; p < PrevVx.Length; p++)
@@ -70,12 +82,6 @@ internal static class BodySeverance
             int joint = scratch[i];
             if (ragdoll.IsSevered(joint)) continue;
 
-            // Capture live JointOrigin BEFORE SeverJoint retires the joint in Ymir (which zeroes JointOrigin).
-            int jLane = ragdoll.JointLane(joint);
-            float jx = view.JointOriginX[jLane];
-            float jy = view.JointOriginY[jLane];
-            float jz = view.JointOriginZ[jLane];
-
             var jd = ragdoll.Plan.Joints[joint];
             int parentPart = jd.Parent;
             int childPart = jd.Child;
@@ -100,61 +106,74 @@ internal static class BodySeverance
                 nz = 0f;
             }
 
+            var parentDef = ragdoll.Plan.Parts[parentPart];
+            var childDef = ragdoll.Plan.Parts[childPart];
+            parentDef.Rotation.Conjugate().Rotate(
+                jd.Anchor.X - parentDef.Position.X,
+                jd.Anchor.Y - parentDef.Position.Y,
+                jd.Anchor.Z - parentDef.Position.Z,
+                out float jlx, out float jly, out float jlz);
+            childDef.Rotation.Conjugate().Rotate(
+                jd.Anchor.X - childDef.Position.X,
+                jd.Anchor.Y - childDef.Position.Y,
+                jd.Anchor.Z - childDef.Position.Z,
+                out float cpx, out float cpy, out float cpz);
+
             var qParent = new Quat(view.RotationX[parentLane], view.RotationY[parentLane], view.RotationZ[parentLane], view.RotationW[parentLane]);
             var qParentInv = qParent.Conjugate();
+            qParentInv.Rotate(nx, ny, nz, out float lnx, out float lny, out float lnz);
+
             float ppx, ppy, ppz, pnx, pny, pnz;
+            float? parentSpeed = null;
             if (view.Size2[parentLane] <= 0f)
             {
-                // Capsule parent: place stump emitter on the lateral rim just proximal to the joint tip so drops clear both parent and child cleanly.
+                // Capsule parent: place stump emitter on the body-local lateral rim just proximal to the joint tip so drops clear both halves cleanly regardless of world rotation.
                 float rx = jd.Side == Side.Left ? 1f : jd.Side == Side.Right ? -1f : 0f;
                 float rz = jd.Side == Side.Center ? 1f : 0f;
-                float dot = nx * rx + nz * rz;
-                float pxw = rx - dot * nx, pyw = -dot * ny, pzw = rz - dot * nz;
-                float plen = MathF.Sqrt(pxw * pxw + pyw * pyw + pzw * pzw);
+                float dot = lnx * rx + lnz * rz;
+                float lpx = rx - dot * lnx, lpy = -dot * lny, lpz = rz - dot * lnz;
+                float plen = MathF.Sqrt(lpx * lpx + lpy * lpy + lpz * lpz);
                 if (plen < 1e-4f)
                 {
                     rx = 0f; rz = 1f;
-                    dot = nx * rx + nz * rz;
-                    pxw = rx - dot * nx; pyw = -dot * ny; pzw = rz - dot * nz;
-                    plen = MathF.Sqrt(pxw * pxw + pyw * pyw + pzw * pzw);
+                    dot = lnx * rx + lnz * rz;
+                    lpx = rx - dot * lnx; lpy = -dot * lny; lpz = rz - dot * lnz;
+                    plen = MathF.Sqrt(lpx * lpx + lpy * lpy + lpz * lpz);
                 }
-                if (plen > 1e-5f) { pxw /= plen; pyw /= plen; pzw /= plen; }
-                else { pxw = 1f; pyw = 0f; pzw = 0f; }
+                if (plen > 1e-5f) { lpx /= plen; lpy /= plen; lpz /= plen; }
+                else { lpx = 1f; lpy = 0f; lpz = 0f; }
 
                 float rim = view.Size0[parentLane];
-                float pWorldX = jx - nx * rim + pxw * rim;
-                float pWorldY = jy - ny * rim + pyw * rim;
-                float pWorldZ = jz - nz * rim + pzw * rim;
-                qParentInv.Rotate(pWorldX - view.PositionX[parentLane], pWorldY - view.PositionY[parentLane], pWorldZ - view.PositionZ[parentLane],
-                    out ppx, out ppy, out ppz);
-                qParentInv.Rotate(pxw, pyw, pzw, out pnx, out pny, out pnz);
+                ppx = jlx - lnx * rim + lpx * rim;
+                ppy = jly - lny * rim + lpy * rim;
+                ppz = jlz - lnz * rim + lpz * rim;
+                pnx = lpx; pny = lpy; pnz = lpz;
             }
             else
             {
-                // Box parent: clamp JointOrigin to the box surface, and shift forward slightly for lateral sockets (Shoulder) so drops clear the hanging child limb.
-                qParentInv.Rotate(jx - view.PositionX[parentLane], jy - view.PositionY[parentLane], jz - view.PositionZ[parentLane],
-                    out ppx, out ppy, out ppz);
-                ppx = Math.Clamp(ppx, -view.Size0[parentLane], view.Size0[parentLane]);
-                ppy = Math.Clamp(ppy, -view.Size1[parentLane], view.Size1[parentLane]);
-                ppz = Math.Clamp(ppz, -view.Size2[parentLane], view.Size2[parentLane]);
-                qParentInv.Rotate(nx, ny, nz, out pnx, out pny, out pnz);
-                if (MathF.Abs(pnx) > 0.7f)
+                // Box parent: clamp joint anchor to the box surface in parent-local coordinates; lateral sockets (Shoulder) emit straight out from the lateral socket.
+                ppx = Math.Clamp(jlx, -view.Size0[parentLane], view.Size0[parentLane]);
+                ppy = Math.Clamp(jly, -view.Size1[parentLane], view.Size1[parentLane]);
+                ppz = Math.Clamp(jlz, -view.Size2[parentLane], view.Size2[parentLane]);
+                if (MathF.Abs(jlx) > view.Size0[parentLane])
                 {
-                    ppz = Math.Clamp(ppz + view.Size0[childLane] + 0.01f, -view.Size2[parentLane], view.Size2[parentLane]);
-                    pnz += 0.7f;
-                    float nlen = MathF.Sqrt(pnx * pnx + pny * pny + pnz * pnz);
-                    pnx /= nlen; pny /= nlen; pnz /= nlen;
+                    pnx = MathF.Sign(jlx);
+                    pny = 0f;
+                    pnz = 0f;
+                    parentSpeed = 1.5f;
+                }
+                else
+                {
+                    pnx = lnx; pny = lny; pnz = lnz;
                 }
             }
 
             var qChildInv = new Quat(view.RotationX[childLane], view.RotationY[childLane], view.RotationZ[childLane], view.RotationW[childLane]).Conjugate();
-            qChildInv.Rotate(jx - view.PositionX[childLane], jy - view.PositionY[childLane], jz - view.PositionZ[childLane],
-                out float cpx, out float cpy, out float cpz);
             qChildInv.Rotate(-nx, -ny, -nz, out float cnx, out float cny, out float cnz);
 
             if (!ragdoll.SeverJoint(joint)) continue;
 
-            blood.Open(ragdoll, parentPart, ppx, ppy, ppz, pnx, pny, pnz);
+            blood.Open(ragdoll, parentPart, ppx, ppy, ppz, pnx, pny, pnz, speed: parentSpeed);
             blood.Open(ragdoll, childPart, cpx, cpy, cpz, cnx, cny, cnz);
             scratch[applied++] = joint;
         }
@@ -247,6 +266,7 @@ internal static class BodyTouch
 
             double blunt = Math.Max(0.0, hit.ApproachSpeed - p.ImpactSpeedThreshold) * p.BluntSeverityPerSpeed
                          + Math.Max(0.0, hit.Impulse - p.ImpactImpulseThreshold) * p.BluntSeverityPerImpulse;
+            if (p.MaxHitBluntSeverity > 0.0 && blunt > p.MaxHitBluntSeverity) blunt = p.MaxHitBluntSeverity;
             if (blunt <= 0.0) continue;
 
             int partA = ResolvePart(ragdoll, firstStableId, partCount, hit.LaneA, hit.StableIdA);
@@ -263,6 +283,8 @@ internal static class BodyTouch
         }
 
         long cooldownTicks = Math.Max(1L, (long)Math.Round(p.ImpactCooldownSeconds / dt));
+        double maxBodyBlunt = 0.0;
+        bool headConcussed = false;
         for (int part = 0; part < partCount; part++)
         {
             double blunt = worstBlunt[part];
@@ -270,20 +292,36 @@ internal static class BodyTouch
 
             touch.HitCooldownUntilTick[part] = tick + cooldownTicks;
             ApplyOuterBruise(physiology, physiologyPlan, stackOf, bruiseIndex, part, blunt);
+            if (blunt > maxBodyBlunt) maxBodyBlunt = blunt;
 
             if (part == headPart && blunt >= p.HeadConcussionThreshold)
             {
                 double concussionSeverity = blunt / p.HeadConcussionThreshold;
+                if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
+                    concussionSeverity = p.MaxHitConcussionSeverity;
                 physiology.Afflict(concussionIndex, part, 0, concussionSeverity);
+                headConcussed = true;
                 int brainLayer = FindTissueLayer(physiologyPlan.Parts[stackOf[part]], "Brain");
                 if (brainLayer >= 0 && p.HeadBrainBluntShare > 0.0)
                     physiology.Afflict(bruiseIndex, part, brainLayer, blunt * p.HeadBrainBluntShare);
             }
 
-            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.15);
+            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.45);
         }
 
-        // 2. Proper acceleration (dv/dt - g) -> violent-motion pain (free fall reads 0).
+        if (!headConcussed
+            && p.BodyImpactConcussionThreshold > 0.0
+            && maxBodyBlunt >= p.BodyImpactConcussionThreshold
+            && physiology.Consciousness > p.UnconsciousConsciousnessThreshold)
+        {
+            double concussionSeverity = maxBodyBlunt / p.BodyImpactConcussionThreshold;
+            if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
+                concussionSeverity = p.MaxHitConcussionSeverity;
+            physiology.Afflict(concussionIndex, headPart, 0, concussionSeverity);
+        }
+
+        // 2. Smoothed proper acceleration (dv/dt - g) -> violent-motion pain (free fall reads 0; 1-tick solver spikes are attenuated).
+        double alpha = p.MotionFilterSeconds > 0.0 ? 1.0 - Math.Exp(-dt / p.MotionFilterSeconds) : 1.0;
         if (tick - touch.SpawnTick >= p.MotionWarmupTicks)
         {
             double maxExcessAccel = 0.0;
@@ -296,7 +334,13 @@ internal static class BodyTouch
                 double ax = (view.VelocityX[lane] - touch.PrevVx[part]) / dt - gravity.X;
                 double ay = (view.VelocityY[lane] - touch.PrevVy[part]) / dt - gravity.Y;
                 double az = (view.VelocityZ[lane] - touch.PrevVz[part]) / dt - gravity.Z;
-                double mag = Math.Sqrt(ax * ax + ay * ay + az * az);
+                touch.EmaAccelX[part] += alpha * (ax - touch.EmaAccelX[part]);
+                touch.EmaAccelY[part] += alpha * (ay - touch.EmaAccelY[part]);
+                touch.EmaAccelZ[part] += alpha * (az - touch.EmaAccelZ[part]);
+                double mag = Math.Sqrt(
+                    touch.EmaAccelX[part] * touch.EmaAccelX[part]
+                    + touch.EmaAccelY[part] * touch.EmaAccelY[part]
+                    + touch.EmaAccelZ[part] * touch.EmaAccelZ[part]);
                 double excess = mag - p.ViolentMotionAccelThreshold;
                 if (excess > maxExcessAccel) maxExcessAccel = excess;
             }
@@ -308,52 +352,36 @@ internal static class BodyTouch
             }
         }
 
-        // 3. Joint constraint force -> pull pain, and Facts.Overloads -> Tear.
+        // 3. Smoothed joint constraint force -> pull pain and sustained overload Tear.
         int jointCount = ragdoll.Plan.Joints.Count;
         double maxPullExcess = 0.0;
         for (int j = 0; j < jointCount; j++)
         {
-            if (ragdoll.IsSevered(j)) continue;
+            if (ragdoll.IsSevered(j))
+            {
+                touch.EmaJointForce[j] = 0.0;
+                touch.PendingTear[j] = 0.0;
+                continue;
+            }
             int jLane = ragdoll.JointLane(j);
             float fx = view.JointConstraintForceX[jLane];
             float fy = view.JointConstraintForceY[jLane];
             float fz = view.JointConstraintForceZ[jLane];
             double force = Math.Sqrt(fx * fx + fy * fy + fz * fz);
-            double excess = force - p.PullPainForceBase;
-            if (excess > maxPullExcess) maxPullExcess = excess;
-        }
-        if (maxPullExcess > 0.0 && p.PullPainForceScale > 0.0)
-        {
-            double add = (maxPullExcess / p.PullPainForceScale) * 2.5 * dt;
-            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + add);
-        }
+            double emaForce = touch.EmaJointForce[j] + alpha * (force - touch.EmaJointForce[j]);
+            touch.EmaJointForce[j] = emaForce;
 
-        Span<bool> overloadedThisTick = stackalloc bool[jointCount];
-        var overloads = facts.Overloads;
-        for (int i = 0; i < overloads.Length; i++)
-        {
-            ref readonly var ov = ref overloads[i];
-            int joint = ResolveJoint(ragdoll, jointCount, ov.JointLane, ov.JointGeneration);
-            if (joint < 0 || ragdoll.IsSevered(joint)) continue;
+            double painExcess = emaForce - p.PullPainForceBase;
+            if (painExcess > maxPullExcess) maxPullExcess = painExcess;
 
-            double force = Math.Sqrt(ov.ForceX * ov.ForceX + ov.ForceY * ov.ForceY + ov.ForceZ * ov.ForceZ);
-            double jointThreshold = p.PullTearForceBase * p.JointTearMultiplier(ragdoll.Plan.Joints[joint].Label);
-            double excess = force - jointThreshold;
-            if (excess <= 0.0) continue;
+            double tearThreshold = p.PullTearForceBase * p.JointTearMultiplier(ragdoll.Plan.Joints[j].Label);
+            double tearExcess = emaForce - tearThreshold;
+            bool overloaded = tearExcess > 0.0;
+            if (overloaded)
+                touch.PendingTear[j] += tearExcess * dt * p.TearSeverityPerNewtonSecond;
 
-            overloadedThisTick[joint] = true;
-            touch.PendingTear[joint] += excess * dt * p.TearSeverityPerNewtonSecond;
-        }
-
-        for (int j = 0; j < jointCount; j++)
-        {
-            if (ragdoll.IsSevered(j))
-            {
-                touch.PendingTear[j] = 0.0;
-                continue;
-            }
             double pending = touch.PendingTear[j];
-            if (pending >= MinTearFlushSeverity || (!overloadedThisTick[j] && pending > 0.0))
+            if (pending >= MinTearFlushSeverity || (!overloaded && pending > 0.0))
             {
                 int childPart = ragdoll.Plan.Joints[j].Child;
                 if (!physiology.IsPartSevered(childPart))
@@ -364,6 +392,11 @@ internal static class BodyTouch
                 }
                 touch.PendingTear[j] = 0.0;
             }
+        }
+        if (maxPullExcess > 0.0 && p.PullPainForceScale > 0.0)
+        {
+            double add = (maxPullExcess / p.PullPainForceScale) * 2.5 * dt;
+            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + add);
         }
 
         UpdatePrevVelocities(touch, ragdoll, view, partCount);
@@ -386,7 +419,7 @@ internal static class BodyTouch
             if (label == "Skin" || label == "Fat" || label == "Muscle")
                 layers[n++] = l;
         }
-        if (n > 0) physiology.Afflict(bruiseIndex, part, layers[..n], severity);
+        if (n > 0) physiology.Afflict(bruiseIndex, part, layers[..n], severity / n);
     }
 
     private static int FindTissueLayer(PartTissuesDef partDef, string label)
@@ -405,16 +438,6 @@ internal static class BodyTouch
         if (offset >= (ulong)partCount) return -1;
         int part = (int)offset;
         return ragdoll.BodyLane(part) == lane ? part : -1;
-    }
-
-    private static int ResolveJoint(Ragdoll ragdoll, int jointCount, int jointLane, uint jointGeneration)
-    {
-        for (int j = 0; j < jointCount; j++)
-        {
-            var handle = ragdoll.JointHandle(j);
-            if (handle.Lane == jointLane && handle.Generation == jointGeneration) return j;
-        }
-        return -1;
     }
 
     private static void UpdatePrevVelocities(FellaTouchState touch, Ragdoll ragdoll, in Box3DSoaView view, int partCount)
