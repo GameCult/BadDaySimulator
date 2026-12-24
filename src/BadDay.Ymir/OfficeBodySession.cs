@@ -92,6 +92,7 @@ public sealed class OfficeBodySession : IBodyRun
     public double ExpelBacklog { get { Live(); return _body.ExpelBacklog; } }
     public DeathCause DeathCause { get { Live(); return _physiology.Cause; } }
     public OfficeGoal Goal { get { Live(); return OfficeBrain.GoalAt(_session.Actor.GoalIndex); } }
+    public uint SeveredJointMask { get { Live(); return _body.SeveredJointMask(); } }
 
     /// <summary>The hands and the pelvis as of the latest step (read from the world each time).</summary>
     public BodyPoint HandL { get { Live(); return Sense(_handL); } }

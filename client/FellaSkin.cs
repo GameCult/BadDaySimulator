@@ -87,6 +87,38 @@ public partial class FellaSkin : Node3D
     /// <summary>How many vertices part <paramref name="part"/> owns (the copies of joint-ring vertices count for the part each is emitted for).</summary>
     public int OwnedVertices(int part) => _owned[part];
 
+    /// <summary>Number of vertices whose live weights reference a bone outside their owner's unsevered connected component.</summary>
+    public int BridgedVertexCount()
+    {
+        if (_t is null) return 0;
+        Span<int> comp = stackalloc int[SeatedPuppet.Plan.Parts.Count];
+        ComputeConnectedComponents(_severedMask, comp);
+        int bridged = 0;
+        for (int i = 0; i < _partA.Length; i++)
+        {
+            int ownerComp = comp[_ownerPart[i]];
+            if (comp[_partA[i]] != ownerComp || (_weightB[i] > 0f && comp[_partB[i]] != ownerComp))
+                bridged++;
+        }
+        return bridged;
+    }
+
+    /// <summary>Longest triangle edge length in metres across all drawn triangles as of the last pose.</summary>
+    public float MaxTriangleEdgeLength()
+    {
+        float worst = 0f;
+        for (int k = 0; k < _indices.Length; k += 3)
+        {
+            Vector3 p0 = _drawn[_indices[k]];
+            Vector3 p1 = _drawn[_indices[k + 1]];
+            Vector3 p2 = _drawn[_indices[k + 2]];
+            worst = Math.Max(worst, p0.DistanceTo(p1));
+            worst = Math.Max(worst, p1.DistanceTo(p2));
+            worst = Math.Max(worst, p2.DistanceTo(p0));
+        }
+        return worst;
+    }
+
     /// <summary>The largest distance between the drawn copies of any joint-ring vertex, in metres, as of the last pose: 0 while the parts are joined.</summary>
     public float RingGap()
     {
@@ -286,26 +318,42 @@ public partial class FellaSkin : Node3D
         _weightA = (float[])_t.WeightA.Clone();
         _weightB = (float[])_t.WeightB.Clone();
 
-        var joints = SeatedPuppet.Plan.Joints;
-        int count = Math.Min(joints.Count, 32);
-        for (int j = 0; j < count; j++)
+        Span<int> comp = stackalloc int[SeatedPuppet.Plan.Parts.Count];
+        ComputeConnectedComponents(_severedMask, comp);
+        for (int i = 0; i < _partA.Length; i++)
         {
-            if ((_severedMask & (1u << j)) == 0u) continue;
-            int parent = joints[j].Parent;
-            int child = joints[j].Child;
-            for (int i = 0; i < _partA.Length; i++)
+            int owner = _ownerPart[i];
+            int ownerComp = comp[owner];
+            if (comp[_partA[i]] != ownerComp || (_weightB[i] > 0f && comp[_partB[i]] != ownerComp))
             {
-                int a = _partA[i];
-                int b = _partB[i];
-                if (_weightB[i] > 0f && ((a == parent && b == child) || (a == child && b == parent)))
-                {
-                    int owner = _ownerPart[i];
-                    _partA[i] = owner;
-                    _partB[i] = owner;
-                    _weightA[i] = 1f;
-                    _weightB[i] = 0f;
-                }
+                _partA[i] = owner;
+                _partB[i] = owner;
+                _weightA[i] = 1f;
+                _weightB[i] = 0f;
             }
+        }
+    }
+
+    private static void ComputeConnectedComponents(uint severedMask, Span<int> comp)
+    {
+        var joints = SeatedPuppet.Plan.Joints;
+        int partCount = comp.Length;
+        Span<int> parentJoint = stackalloc int[partCount];
+        parentJoint.Fill(-1);
+        int jointCount = Math.Min(joints.Count, 32);
+        for (int j = 0; j < jointCount; j++)
+            parentJoint[joints[j].Child] = j;
+
+        for (int p = 0; p < partCount; p++)
+        {
+            int cur = p;
+            while (true)
+            {
+                int pj = parentJoint[cur];
+                if (pj < 0 || (severedMask & (1u << pj)) != 0u) break;
+                cur = joints[pj].Parent;
+            }
+            comp[p] = cur;
         }
     }
 

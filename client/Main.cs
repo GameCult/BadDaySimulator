@@ -82,6 +82,7 @@ public partial class Main : Node3D
         {
             Name = "Bodies",
             PartResolver = id => SeatedPuppet.PartOf(id) is { } p ? ("fella", p) : null,
+            SeveredJointsResolver = _ => _run is OfficeBodySession office ? office.SeveredJointMask : 0u,
         };
         AddChild(_bodies);
         _blood = new BloodRenderer { Name = "Blood" };

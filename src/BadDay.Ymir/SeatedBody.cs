@@ -190,6 +190,13 @@ public sealed class SeatedBody : IDisposable
         return BodySeverance.Apply(physiology, _ragdoll, _blood, _world.View, scratch);
     }
 
+    /// <summary>Bitmask of severed joints on this body's ragdoll.</summary>
+    public uint SeveredJointMask()
+    {
+        Live();
+        return BodySeverance.SeveredJointMask(_ragdoll);
+    }
+
     /// <summary>Visible blood volume (m^3) shed so far and still gathered at the wounds, and the drops not yet settled.</summary>
     public double BloodEmitted { get { Live(); return _blood.Emitted; } }
     public double BloodBacklog { get { Live(); return _blood.Backlog; } }
