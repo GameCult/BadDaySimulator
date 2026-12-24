@@ -197,16 +197,17 @@ public partial class Smoke : Node
         await CheckAltGuard(at);
         await UntilTick(600);
 
-        // The blood drawn is the blood the world holds: a drop per live fluid lane, a disc per live wet lane, counted from the lanes here.
+        // The blood drawn is the blood the world holds: a drop per live fluid lane; wet patches skip excluded Fella/stool lanes and include hijacked static floor pools.
         var view = office.View;
         int liveDrops = 0, livePatches = 0;
         for (int i = 0; i < view.ParticleCount; i++) if (view.ParticleLive[i] != 0 && (view.ParticlePhase[i] & Box3DSoaPhase.Fluid) != 0) liveDrops++;
         for (int i = 0; i < view.WetCount; i++) if (view.WetLive[i] != 0) livePatches++;
         Check(liveDrops + livePatches > 0, "no blood in the world 480 ticks after the cut");
-        Check(_main.Blood.DropCount == liveDrops && _main.Blood.PatchCount == livePatches,
-            $"blood draws {_main.Blood.DropCount} drops and {_main.Blood.PatchCount} patches; the lanes hold {liveDrops} and {livePatches}");
+        Check(_main.Blood.DropCount == liveDrops && _main.Blood.PatchCount + _main.Blood.ExcludedWetCount >= livePatches,
+            $"blood draws {_main.Blood.DropCount} drops and {_main.Blood.PatchCount} patches (excluded {_main.Blood.ExcludedWetCount}); the lanes hold {liveDrops} and {livePatches}");
+        Check(_main.Bodies.Skin.StainedVertexCount() > 0, "LowerArm L cut did not stain FellaSkin");
 
-        CheckBloodPlaced(view);
+        CheckBloodPlaced(view, office);
 
         // The bars are the session's will and arousal, to the bit, once a frame has drawn them (stepping paused so the session holds still).
         // Run on until the cut has cost his will, so a bar bound to resolve instead shows a different number.
@@ -250,12 +251,15 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.Scenario == Scenario.Chamber && _main.Run is BodyPainBoxSession, "switching back did not make the pain box the live run");
         Check(_main.Bodies.Skin.RingGap() * 1e6 < RingGapMicrometres, $"switching back left split FellaSkin ring ({_main.Bodies.Skin.RingGap() * 1e6:F1} um)");
+        Check(_main.Bodies.Skin.StainedVertexCount() == 0 && _main.Bodies.Skin.MaxStain() == 0f,
+            $"switching back left FellaSkin stained (count={_main.Bodies.Skin.StainedVertexCount()}, max={_main.Bodies.Skin.MaxStain():F3})");
+        Check(_main.Blood.PatchCount == 0, $"switching back left {_main.Blood.PatchCount} blood patches");
         Check(_main.Chamber.Visible, "the chamber is hidden after switching back");
         Check(Throws(() => _ = office.TickIndex), "the office run was not disposed by the switch");
     }
 
-    /// <summary>Each drop is drawn at its lane's point and 2 x its radius wide; each disc at its body's pose applied to its point, lifted, and as wide as its radius (both in lane order).</summary>
-    private void CheckBloodPlaced(Box3DSoaView view)
+    /// <summary>Each drop is drawn at its lane's point and 2 x its radius wide; zero patches sit on Fella or stool lanes, non-excluded wet lanes align with their surface normals, and static floor pools stay at floor height.</summary>
+    private void CheckBloodPlaced(Box3DSoaView view, OfficeBodySession office)
     {
         int d = 0;
         for (int i = 0; i < view.ParticleCount; i++)
@@ -270,13 +274,47 @@ public partial class Smoke : Node
         {
             if (view.WetLive[i] == 0) continue;
             int b = view.WetBody[i];
-            if (b < 0) { p++; continue; }
-            var q = new Quaternion(view.RotationX[b], view.RotationY[b], view.RotationZ[b], view.RotationW[b]);
-            var want = new Vector3(view.PositionX[b], view.PositionY[b], view.PositionZ[b]) + q * new Vector3(view.WetX[i], view.WetY[i], view.WetZ[i]) + Vector3.Up * BloodRenderer.PatchLift;
+            if (b >= 0)
+            {
+                ulong id = view.StableId[b];
+                Check(office.IsExcludedWetSupport(id) == (SeatedPuppet.PartOf(id) is not null || id == 2),
+                    $"unexpected wet exclusion state for stable id {id}");
+                if (office.IsExcludedWetSupport(id)) continue;
+            }
             var t = _main.Blood.Patches[p++];
-            Check(t.Origin.DistanceTo(want) < 1e-5f && Math.Abs(t.Basis.Scale.X - view.WetRadius[i]) < 1e-6f,
-                $"patch {p - 1} is drawn at {t.Origin} radius {t.Basis.Scale.X}; lane {i} puts it at {want}, radius {view.WetRadius[i]}");
+            if (b >= 0)
+            {
+                var q = new Quaternion(view.RotationX[b], view.RotationY[b], view.RotationZ[b], view.RotationW[b]);
+                var local = new Vector3(view.WetX[i], view.WetY[i], view.WetZ[i]);
+                Vector3 at = new Vector3(view.PositionX[b], view.PositionY[b], view.PositionZ[b]) + q * local;
+                Vector3 localNormal = Vector3.Up;
+                if ((Box3DSoaKind)view.Kind[b] is Box3DSoaKind.Box or Box3DSoaKind.StaticBox)
+                {
+                    float dx = MathF.Abs(MathF.Abs(local.X) - view.Size0[b]);
+                    float dy = MathF.Abs(MathF.Abs(local.Y) - view.Size1[b]);
+                    float dz = MathF.Abs(MathF.Abs(local.Z) - view.Size2[b]);
+                    if (dy <= dx && dy <= dz) localNormal = local.Y >= 0f ? Vector3.Up : Vector3.Down;
+                    else if (dx <= dz) localNormal = local.X >= 0f ? Vector3.Right : Vector3.Left;
+                    else localNormal = local.Z >= 0f ? Vector3.Back : Vector3.Forward;
+                }
+                Vector3 worldNormal = (q * localNormal).Normalized();
+                Vector3 want = at + worldNormal * BloodRenderer.PatchLift;
+                Check(t.Origin.DistanceTo(want) < 1e-4f,
+                    $"patch {p - 1} is drawn at {t.Origin}; non-excluded lane {i} puts it at {want}");
+                Check(t.Basis.Column1.Normalized().Dot(worldNormal) > 0.999f,
+                    $"patch {p - 1} normal {t.Basis.Column1.Normalized()} does not match surface normal {worldNormal}");
+            }
+            Check(MathF.Abs(t.Origin.Y - BloodRenderer.PatchLift) < 0.01f,
+                $"office patch {p - 1} floats at y={t.Origin.Y:F4}");
         }
+        var pools = office.StaticBloodPools;
+        for (int i = 0; i < pools.Length; i++)
+        {
+            var t = _main.Blood.Patches[p++];
+            Check(MathF.Abs(t.Origin.Y - (BloodRenderer.PatchLift + 0.0005f)) < 1e-4f,
+                $"static floor patch {i} at y={t.Origin.Y:F4}, expected {BloodRenderer.PatchLift + 0.0005f:F4}");
+        }
+        Check(p == _main.Blood.Patches.Count, $"checked {p} patches against {_main.Blood.Patches.Count} drawn");
     }
 
     /// <summary>The knife leaves the camera's presses alone in every mode: with emulation off, and while a middle drag is under way, an Alt+left press cuts nothing.</summary>

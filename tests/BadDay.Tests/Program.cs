@@ -3304,6 +3304,166 @@ public static class Program
             Check((mask & (1u << spine)) == 0u, $"UpperArm.Left default pull snapped Spine (mask=0x{mask:X})");
             Check(s.BloodView.TotalEmitted > 0.0, "default-grab Shoulder.Left sever emitted no blood");
         }),
+
+        ("p3 blood: Knife wound immediately stamps stain mark and stepping adds drop contact marks", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+            var pos = SeatedPuppet.Plan.Parts[thighL].Position;
+            Check(s.TryGetStains(fella, out ulong t0, out int v0, out var m0) && t0 > 0 && m0.Length == 0,
+                "unwounded Fella had initial stain marks");
+            Check(s.Wound(fella, thighL, new BodyPoint(pos.X, pos.Y + 0.055f, pos.Z), new BodyPoint(0f, 1f, 0f), WoundTool.Knife),
+                "Knife refused on Thigh.Left");
+            Check(s.TryGetStains(fella, out ulong t1, out int v1, out var m1) && t1 == t0 && v1 > v0 && m1.Length == 1 && m1[0].Part == thighL,
+                $"Knife cut did not immediately stamp Thigh.Left stain mark (count={m1.Length}, v={v0}->{v1})");
+
+            s.Play();
+            for (int t = 0; t < 480; t++) s.Step();
+            Check(s.TryGetStains(fella, out ulong t2, out int v2, out var m2) && t2 == t0 && v2 > v1 && m2.Length > 1,
+                $"bleeding over 480 ticks did not add drop contact marks (marks={m2.Length}, v={v1}->{v2})");
+            Console.WriteLine($"  p3 stain marks: immediate={m1.Length} (v={v1}), after 4s={m2.Length} (v={v2})");
+        }),
+
+        ("p3 blood: IsExcludedWetSupport claims Fella parts and stool, leaves ground and props", () =>
+        {
+            var p = new StressParameters { TickSeconds = OfficeBody.TickSeconds };
+            using (var office = new OfficeBodySession(p, 1))
+            {
+                Check(office.IsExcludedWetSupport(2), "SeatedBody stool (id 2) must be excluded");
+                Check(office.IsExcludedWetSupport(SeatedPuppet.FirstStableId), "SeatedBody Pelvis must be excluded");
+                Check(office.IsExcludedWetSupport(SeatedPuppet.FirstStableId + (ulong)SeatedPuppet.Plan.PartIndex("Head")), "SeatedBody Head must be excluded");
+                Check(!office.IsExcludedWetSupport(1), "SeatedBody Ground (id 1) must not be excluded");
+                Check(!office.IsExcludedWetSupport(0), "id 0 must not be excluded");
+            }
+
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            var propId = s.SpawnProp(SandboxPropShape.Box, (1.5f, 0.25f, 0f), (0.2f, 0.2f, 0.2f));
+            var v = s.View;
+            ulong stoolId = 0, propStableId = 0;
+            int fellaPartsChecked = 0;
+            for (int i = 0; i < v.Count; i++)
+            {
+                ulong id = v.StableId[i];
+                if (id == 0 || (global::Ymir.Box3D.Box3DSoaKind)v.Kind[i] == global::Ymir.Box3D.Box3DSoaKind.Removed) continue;
+                var part = s.PartOf(id);
+                if (part is { PartIndex: >= 0 })
+                {
+                    Check(s.IsExcludedWetSupport(id), $"SandboxSession Fella part stableId {id} not excluded");
+                    fellaPartsChecked++;
+                }
+                else if (part is { EntityId: var eid } && eid == propId)
+                {
+                    propStableId = id;
+                    Check(!s.IsExcludedWetSupport(id), $"SandboxSession prop stableId {id} was excluded");
+                }
+                else if (id != 1 && (global::Ymir.Box3D.Box3DSoaKind)v.Kind[i] == global::Ymir.Box3D.Box3DSoaKind.StaticBox)
+                {
+                    stoolId = id;
+                    Check(s.IsExcludedWetSupport(id), $"SandboxSession stool stableId {id} not excluded");
+                }
+            }
+            Check(fellaPartsChecked == SeatedPuppet.Plan.Parts.Count, $"checked {fellaPartsChecked} Fella parts");
+            Check(!s.IsExcludedWetSupport(1), "SandboxSession Ground (id 1) was excluded");
+            Check(propStableId != 0 && stoolId != 0, $"missing prop ({propStableId}) or stool ({stoolId})");
+
+            s.ReleaseFellaRestraints(fella);
+            Check(!s.IsExcludedWetSupport(stoolId), $"released stool stableId {stoolId} remained excluded");
+        }),
+
+        ("p3 blood: standing/lying Fella bleeding to floor preserves floor pool via Ground wet or StaticBloodPools", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            var shinPos = SeatedPuppet.Plan.Parts[shinL].Position;
+            var armPos = SeatedPuppet.Plan.Parts[armL].Position;
+            Check(s.Wound(fella, shinL, new BodyPoint(shinPos.X, shinPos.Y, shinPos.Z + 0.045f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                "Knife refused on Shin.Left");
+            Check(s.Wound(fella, armL, new BodyPoint(armPos.X, armPos.Y, armPos.Z + 0.04f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                "Knife refused on LowerArm.Left");
+            s.Play();
+            for (int t = 0; t < 720; t++) s.Step();
+
+            var v = s.View;
+            int groundWet = 0;
+            for (int i = 0; i < v.WetCount; i++)
+            {
+                if (v.WetLive[i] != 0u && v.WetBody[i] >= 0 && v.StableId[v.WetBody[i]] == 1)
+                    groundWet++;
+            }
+            var pools = s.StaticBloodPools;
+            for (int i = 0; i < pools.Length; i++)
+                Check(pools[i].SupportStableId == 1 && pools[i].Radius > 0f, $"unexpected StaticBloodPool {pools[i]}");
+            Console.WriteLine($"  p3 floor pool: groundWet={groundWet}, staticPools={pools.Length}");
+            Check(groundWet + pools.Length > 0, "standing/lying Fella left neither Ground wet patches nor StaticBloodPools");
+        }),
+
+        ("p3 blood: multi-Fella stain isolation, SetFellaBrain clear, and ResetToSetup clear with fresh StainToken", () =>
+        {
+            using var s = new SandboxSession();
+            var fella1 = s.SpawnFella((-0.8f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            var fella2 = s.SpawnFella((0.8f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            var pos = SeatedPuppet.Plan.Parts[torso].Position;
+            Check(s.TryGetStains(fella1, out ulong tok1, out int ver0, out _), "TryGetStains failed for fella1");
+            Check(s.Wound(fella1, torso, new BodyPoint(pos.X - 0.8f, pos.Y, pos.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                "Knife refused on fella-1 Torso");
+            s.Play();
+            for (int t = 0; t < 120; t++) s.Step();
+
+            Check(s.TryGetStains(fella1, out ulong tok1Now, out int ver1, out var m1) && tok1Now == tok1 && ver1 > ver0 && m1.Length > 0,
+                "fella-1 was not stained");
+            Check(s.TryGetStains(fella2, out ulong tok2, out _, out var m2) && tok2 != tok1 && m2.Length == 0,
+                $"cutting fella-1 leaked stains onto fella-2 (count={m2.Length})");
+
+            s.SetFellaBrain(fella1, FellaBrainKind.Office);
+            Check(s.TryGetStains(fella1, out _, out int verBrain, out var mBrain) && verBrain > ver1 && mBrain.Length == 0,
+                $"SetFellaBrain did not clear stains (count={mBrain.Length}, ver={ver1}->{verBrain})");
+
+            Check(s.Wound(fella1, torso, new BodyPoint(pos.X - 0.8f, pos.Y, pos.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife), "re-cut Knife refused on fella-1 Torso");
+            s.ResetToSetup();
+            Check(s.TryGetStains(fella1, out ulong tokReset, out _, out var mReset) && tokReset > tok1 && mReset.Length == 0,
+                $"ResetToSetup did not clear stains with fresh token (tok={tok1}->{tokReset}, count={mReset.Length})");
+            Check(s.StaticBloodPools.Length == 0, $"ResetToSetup left {s.StaticBloodPools.Length} StaticBloodPools");
+        }),
+
+        ("p3 blood: zero steady-state heap allocations over 1000 bleeding ticks", () =>
+        {
+            var bp = new BloodParameters();
+            using var body = new SeatedBody(bp);
+            int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            var bleeds = new double[SeatedPuppet.Plan.Parts.Count];
+            var armPos = SeatedPuppet.Plan.Parts[armL].Position;
+            var shinPos = SeatedPuppet.Plan.Parts[shinL].Position;
+            body.OpenWound(armL, new BodyPoint(armPos.X, armPos.Y, armPos.Z + 0.04f), new BodyPoint(0f, 0f, 1f));
+            body.OpenWound(shinL, new BodyPoint(shinPos.X, shinPos.Y, shinPos.Z + 0.045f), new BodyPoint(0f, 0f, 1f));
+            bleeds[armL] = 2.0 * bp.DropVolume * Hz / bp.Gain;
+            bleeds[shinL] = 2.0 * bp.DropVolume * Hz / bp.Gain;
+
+            for (int t = 0; t < 300; t++)
+            {
+                body.DriveAndStep(1.0 / Hz, bleeds);
+                _ = body.TryGetStains(out _, out _, out _);
+                _ = body.IsExcludedWetSupport(2);
+                _ = body.StaticBloodPools.Length;
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 1000; t++)
+            {
+                body.DriveAndStep(1.0 / Hz, bleeds);
+                _ = body.TryGetStains(out _, out _, out _);
+                _ = body.IsExcludedWetSupport(2);
+                _ = body.StaticBloodPools.Length;
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"  p3 steady-state 1000 ticks allocated: {allocated} bytes");
+            Check(allocated == 0, $"steady-state bleeding allocated {allocated} bytes over 1000 ticks");
+        }),
     };
 
     private static readonly float[] Point = new float[1], Strengths = new float[1];

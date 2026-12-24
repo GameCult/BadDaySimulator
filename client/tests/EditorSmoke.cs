@@ -389,7 +389,7 @@ public partial class EditorSmoke : Godot.Node
         var propBPos1 = _editor.Bodies.EntityPoseOf(propBId)!.Value.Origin;
         Check(propBPos0.DistanceTo(propBPos1) > 0.05f, $"Poke did not displace Crate B ({propBPos0} -> {propBPos1})");
 
-        // 12. Tool 4 (Knife): Wounds > 0 + BloodRenderer drops/patches
+        // 12. Tool 4 (Knife): Wounds > 0 + BloodRenderer drops/patches + skin stain + multi-Fella isolation + no floating pancakes
         InvokeCmd(ui, "cmd.tool.knife");
         int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
         var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin);
@@ -399,6 +399,15 @@ public partial class EditorSmoke : Godot.Node
         Check(woundedState.Wounds > 0, $"Knife click did not increment Wounds ({woundedState.Wounds})");
         Check(_editor.Blood.DropCount > 0 || _editor.Blood.PatchCount > 0,
             $"Knife cut did not emit visible blood (drops={_editor.Blood.DropCount}, patches={_editor.Blood.PatchCount})");
+        Check(_editor.Bodies.SkinOf("fella-1")!.StainedVertexCount() > 0, "Knife cut did not stain fella-1 FellaSkin");
+        foreach (var patch in _editor.Blood.Patches)
+            Check(patch.Origin.Y < 0.6f, $"Blood patch floated on elevated Fella part at y={patch.Origin.Y:0.000}");
+        string fella2Id = session.SpawnFella((-0.55f, 0f, -0.4f), FellaBrainKind.Passive, restrained: true);
+        await Frames(2);
+        Check(_editor.Bodies.SkinOf(fella2Id)!.StainedVertexCount() == 0 && _editor.Bodies.SkinOf(fella2Id)!.MaxStain() == 0f,
+            $"Cutting fella-1 stained fella-2 (count={_editor.Bodies.SkinOf(fella2Id)!.StainedVertexCount()}, max={_editor.Bodies.SkinOf(fella2Id)!.MaxStain():0.000})");
+        session.RemoveEntity(fella2Id);
+        await Frames(1);
 
         // 13. Tool 5 (Weld): two-click CreateJoint + marker + Break/Remove
         InvokeCmd(ui, "cmd.tool.weld");
@@ -425,6 +434,10 @@ public partial class EditorSmoke : Godot.Node
         await Frames(2);
         Check(session.TickIndex == 0 && session.Mode == SandboxMode.Edit, "Reset did not restore Edit tick 0");
         Check(session.GetFellaState("fella-1")!.Value.Wounds == 0, "Reset did not clear Wounds");
+        Check(_editor.Bodies.SkinOf("fella-1")!.StainedVertexCount() == 0 && _editor.Bodies.SkinOf("fella-1")!.MaxStain() == 0f,
+            $"Reset did not clear FellaSkin stains (count={_editor.Bodies.SkinOf("fella-1")!.StainedVertexCount()}, max={_editor.Bodies.SkinOf("fella-1")!.MaxStain():0.000})");
+        Check(_editor.Blood.PatchCount == 0 && _editor.Blood.ExcludedWetCount == 0,
+            $"Reset left blood patches (patches={_editor.Blood.PatchCount}, excluded={_editor.Blood.ExcludedWetCount})");
 
         // 14. CultCache .cc Save -> Switch preset -> Load -> Delete round-trip (zero .json)
         InvokeCmd(ui, "cmd.scene.save", captures: new[] { new CapturedInput(ui.SceneNameInputHandle.Id, new TextValue("Arena Smoke")) });
