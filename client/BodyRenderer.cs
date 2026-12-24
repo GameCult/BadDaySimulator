@@ -228,6 +228,12 @@ public partial class BodyRenderer : Node3D
                     skin.ClearStains();
             }
         }
+
+        if (teleport)
+        {
+            foreach (var skin in _skins.Values)
+                skin.Deform();
+        }
     }
 
     private bool AllPresent(ReadOnlySpan<ulong> ids, ReadOnlySpan<uint> kinds)

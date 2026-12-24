@@ -429,8 +429,13 @@ public partial class EditorSmoke : Godot.Node
         Check(woundsAfterSweep >= woundsBeforeSweep + 2,
             $"Air-start knife sweep across Head/Torso/Pelvis expected >= 2 cuts ({woundsBeforeSweep} -> {woundsAfterSweep})");
 
-        // Reset so fella-1 has fresh 64-slot physiology capacity for overhang + air-reentry tests
+        // Reset so fella-1 has fresh physiology capacity for overhang + air-reentry tests;
+        // verify PickForKnife sees fresh deformed bounds immediately after Reset before _Process runs.
         InvokeCmd(ui, "cmd.transport.reset");
+        var immediateTorsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin);
+        var immediatePick = _editor.PickForKnife(immediateTorsoScreen);
+        Check(immediatePick.Hit && !immediatePick.IsGround && immediatePick.EntityId == "fella-1",
+            $"PickForKnife immediately after Reset before _Process missed fella-1 (hit={immediatePick.Hit}, entity={immediatePick.EntityId})");
         await Frames(2);
         InvokeCmd(ui, "cmd.transport.play_pause");
         await PhysicsFrames(2);
@@ -501,6 +506,17 @@ public partial class EditorSmoke : Godot.Node
             GlobalPosition = knifeDockReleasePos,
         }, inLocalCoords: true);
         Check(!_editor.HasActiveViewportDrag, "HasActiveViewportDrag must clear after Knife release over dock");
+
+        // Prop occlusion in PickForKnife: a nearer prop between camera and fella-1 Torso must occlude the skin hit
+        var camPos = _editor.Camera.GlobalPosition;
+        var fellaTorsoPos = _editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin;
+        var occPos = fellaTorsoPos.Lerp(camPos, 0.45f);
+        string occPropId = session.SpawnProp(SandboxPropShape.Box, (occPos.X, occPos.Y, occPos.Z), (0.20f, 0.20f, 0.20f), density: 400f, frozen: true, name: "Knife Occluder");
+        var occPick = _editor.PickForKnife(_editor.Camera.UnprojectPosition(fellaTorsoPos));
+        Check(occPick.Hit && !occPick.IsGround && occPick.EntityId == occPropId,
+            $"PickForKnife did not occlude behind prop {occPropId} (hit={occPick.Hit}, entity={occPick.EntityId})");
+        session.RemoveEntity(occPropId);
+        await Frames(1);
 
         // 13. Tool 5 (Weld): two-click CreateJoint + marker + Break/Remove
         InvokeCmd(ui, "cmd.tool.weld");
@@ -688,6 +704,19 @@ public partial class EditorSmoke : Godot.Node
             var freeFellaSt = session.GetFellaState(freeFellaId)!.Value;
             Check(freeFellaSt.Pelvis.Y > 0.90f && freeFellaSt.Head.Y > 1.50f,
                 $"spawned free Fella did not stay upright in Play (Pelvis.Y={freeFellaSt.Pelvis.Y:0.00}, Head.Y={freeFellaSt.Head.Y:0.00})");
+
+            // Intact limb raise must not stretch genus-4 webbing triangles (< 0.30 m)
+            int palmLIntact = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+            var intactPalmPos = _editor.Bodies.EntityPoseOf(freeFellaId, palmLIntact)!.Value.Origin;
+            session.BeginGrab(freeFellaId, palmLIntact, new BodyPoint(intactPalmPos.X, intactPalmPos.Y, intactPalmPos.Z));
+            session.MoveGrab(new BodyPoint(intactPalmPos.X + 0.65f, intactPalmPos.Y + 0.95f, intactPalmPos.Z));
+            await PhysicsFrames(20);
+            await Frames(1);
+            var intactSkin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check(intactSkin.MaxTriangleEdgeLength() < 0.30f,
+                $"intact arm raise stretched FellaSkin triangle ({intactSkin.MaxTriangleEdgeLength():0.000} m >= 0.30 m)");
+            session.EndGrab();
+            await PhysicsFrames(10);
 
             // Sever Elbow.Left with 3 Knife cuts -> FellaSkin ring splits (> 1 cm), Reset restores intact ring (< 195 um)
             int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);

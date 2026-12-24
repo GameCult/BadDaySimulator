@@ -283,6 +283,12 @@ public partial class EditorMain : Node3D
         return count;
     }
 
+    public override void _Notification(int what)
+    {
+        if (what == NotificationApplicationFocusOut || what == NotificationWMWindowFocusOut)
+            CancelInteractions();
+    }
+
     public override void _ExitTree()
     {
         if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetSnapGrid;
@@ -1627,7 +1633,7 @@ public partial class EditorMain : Node3D
         bool isDead = _session.GetFellaState(hit.EntityId) is { Dead: true };
         SetStatus(isDead
             ? $"Cannot cut {hit.EntityId}: dead"
-            : $"Cannot cut {hit.EntityId} ({part.Label}): physiology full (64/64)");
+            : $"Cannot cut {hit.EntityId} ({part.Label}): physiology wound slots full");
         return false;
     }
 

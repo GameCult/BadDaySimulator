@@ -385,6 +385,7 @@ public partial class FellaSkin : Node3D
     /// <summary>Redraws every vertex from the carriers' interpolated poses: p = sum of w (pose * creation frame inverse) p_rest, normals by the same rotation.</summary>
     public void Deform()
     {
+        if (_t is null) return;
         var bodies = GetParent<BodyRenderer>();
         bool anyPose = false;
         for (int p = 0; p < _skin.Length; p++)
