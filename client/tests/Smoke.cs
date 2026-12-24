@@ -144,6 +144,11 @@ public partial class Smoke : Node
         }
         Check(_main.Seed == 1399, $"after 400 resets the seed is {_main.Seed}");
         CheckMeshBuilds("after 400 Resets");
+        Check(_main.Audio.VoicePoolSize == 12, $"expected Main.Audio.VoicePoolSize == 12, got {_main.Audio.VoicePoolSize}");
+        Check(_main.Audio.AmbientSlotCount <= 1, $"after 400 resets AmbientSlotCount={_main.Audio.AmbientSlotCount}");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.Audio.GetChildCount() == 12 + _main.Audio.AmbientSlotCount,
+            $"after 400 resets Audio leaked nodes (children={_main.Audio.GetChildCount()}, slots={_main.Audio.AmbientSlotCount})");
 
         // Box off, through the HUD button, at tick 600: the run ends with the will intact and the screen shows the box off.
         PressReset(Seed);
@@ -155,6 +160,8 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame); // the HUD draws in _Process, after this frame's signal
         Check(_main.Chamber.Glow == 0f, $"the chamber still glows ({_main.Chamber.Glow}) with the box off");
+        Check(!_main.Audio.IsAmbientPlaying("pain-box") && _main.Audio.AmbientSlotCount == 0,
+            $"PainBox ambient did not clear on Box off (slots={_main.Audio.AmbientSlotCount})");
         Check(Hud.Readout.Contains("box intensity 0.00"), "the readout does not show the box off: " + Hud.Readout.Split('\n')[1]);
 
         // Box off after the will has broken: the run is over, and the box the player switches off still goes dark.
@@ -192,6 +199,8 @@ public partial class Smoke : Node
         Check(_main.Cuts.Count == 0, "an Alt+left press cut");
         Click(at, alt: false);
         Check(_main.Cuts.Count == 1 && _main.Cuts[0].Part == "LowerArm L", $"a left press on LowerArm L's centre left cuts [{string.Join(", ", _main.Cuts)}]");
+        Check(_main.Audio.OneShotPlayCount > 0 && _main.Audio.LastOneShotKind == OneShotSoundKind.KnifeSlash,
+            $"Knife cut in Main.tscn did not trigger KnifeSlash (count={_main.Audio.OneShotPlayCount}, last={_main.Audio.LastOneShotKind})");
         Check(office.Result().Timeline.Count > 0, "no timeline after a cut");
         Check(Hud.Readout.Contains("airway "), "the readout has no airway line");
         await CheckAltGuard(at);
@@ -255,6 +264,8 @@ public partial class Smoke : Node
             $"switching back left FellaSkin stained (count={_main.Bodies.Skin.StainedVertexCount()}, max={_main.Bodies.Skin.MaxStain():F3})");
         Check(_main.Blood.PatchCount == 0, $"switching back left {_main.Blood.PatchCount} blood patches");
         Check(_main.Chamber.Visible, "the chamber is hidden after switching back");
+        Check(_main.Audio.IsAmbientPlaying("pain-box") && !_main.Audio.IsAmbientPlaying("printer") && !_main.Audio.IsAmbientPlaying("desk-phone"),
+            "switching back from Office to Chamber did not reset ambient audio cleanly");
         Check(Throws(() => _ = office.TickIndex), "the office run was not disposed by the switch");
     }
 

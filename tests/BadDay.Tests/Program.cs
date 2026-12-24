@@ -3464,6 +3464,292 @@ public static class Program
             Console.WriteLine($"  p3 steady-state 1000 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"steady-state bleeding allocated {allocated} bytes over 1000 ticks");
         }),
+
+        ("p4 arousal: pelvis poke raises Arousal across Passive, Office, and Chamber with Pain == 0", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office, FellaBrainKind.Chamber })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: true);
+                s.Play();
+                for (int t = 0; t < 10; t++) s.Step();
+                var st0 = s.GetFellaState(fella)!.Value;
+                Check(st0.Arousal == 0.0 && st0.Pain == 0.0, $"{brain} baseline not quiet (A={st0.Arousal}, P={st0.Pain})");
+
+                s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                for (int t = 0; t < 36; t++) s.Step();
+                var st1 = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p4 pelvis poke {brain}: Arousal={st1.Arousal:F4}, Pain={st1.Pain:F4}");
+                Check(st1.Arousal > 0.01 && st1.Pain == 0.0,
+                    $"{brain} pelvis poke failed (Arousal={st1.Arousal}, Pain={st1.Pain})");
+            }
+        }),
+
+        ("p4 arousal: non-pelvis, prop, Edit, Pause, Frozen, Dead, and Office Calm pokes leave Arousal == 0", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+
+            // Non-pelvis (Torso) poke in Play
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.Play();
+                for (int t = 0; t < 10; t++) s.Step();
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.Poke(fella, torso, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Torso poke raised Arousal");
+            }
+
+            // Prop poke in Play
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var prop = s.SpawnProp(SandboxPropShape.Box, (1.2f, 0.25f, 0f), (0.2f, 0.2f, 0.2f));
+                s.Play();
+                for (int t = 0; t < 10; t++) s.Step();
+                s.Poke(prop, -1, new BodyPoint(1.2f, 0.25f, 0f), new BodyPoint(0f, 0f, 5f));
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Prop poke raised Arousal");
+            }
+
+            // Edit and Pause pokes
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                s.Play();
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Edit-mode poke raised Arousal");
+
+                s.Pause();
+                s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                s.Play();
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Pause-mode poke raised Arousal");
+            }
+
+            // Frozen Fella
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.SetEntityFrozen(fella, true);
+                s.Play();
+                for (int t = 0; t < 10; t++) s.Step();
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Frozen Fella poke raised Arousal");
+            }
+
+            // Dead Fella
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                int headPart = SeatedPuppet.Plan.PartIndex("Head");
+                int thighLPart = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+                int thighRPart = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right);
+                var v = s.View;
+                foreach (var (part, localPt) in new[]
+                {
+                    (headPart, (0.0778f, -0.0778f, 0f)),
+                    (headPart, (-0.0778f, -0.0778f, 0f)),
+                    (thighLPart, (-0.0495f, 0.12f, 0.0495f)),
+                    (thighRPart, (0.0495f, 0.12f, 0.0495f)),
+                })
+                {
+                    BodyPoint wp = default;
+                    for (int lane = 0; lane < v.Count; lane++)
+                    {
+                        if (s.PartOf(v.StableId[lane]) == (fella, part))
+                        {
+                            var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+                            q.Rotate(localPt.Item1, localPt.Item2, localPt.Item3, out float rx, out float ry, out float rz);
+                            wp = new BodyPoint(v.PositionX[lane] + rx, v.PositionY[lane] + ry, v.PositionZ[lane] + rz);
+                            break;
+                        }
+                    }
+                    Check(s.Wound(fella, part, wp, new BodyPoint(0f, 0f, 1f)), $"vessel wound failed on part {part}");
+                }
+                s.Play();
+                for (int t = 0; t < 4800 && !s.GetFellaState(fella)!.Value.Dead; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Dead, "Fella did not die for dead-poke test");
+                var deadSt0 = s.GetFellaState(fella)!.Value;
+                s.Poke(fella, pelvis, deadSt0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Dead Fella poke raised Arousal");
+            }
+
+            // Office Calm (SensoryGain = 0 silences Channel.Interrupt)
+            using (var s = new SandboxSession())
+            {
+                s.LoadScene(SandboxPresets.Office());
+                s.SetEmitterSchedule("emitter-printer", onsetSeconds: 0.0, periodSeconds: null, durationSeconds: 0.0, jitter: 0.0, rampSeconds: 0.0);
+                s.SetEmitterIntensity("emitter-printer", 10.0);
+                s.Play();
+                for (int t = 0; t < 12000; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState("fella-1")!.Value;
+                    if (st.GoalId == OfficeBrain.CalmId && st.Arousal == 0.0) break;
+                }
+                var calmSt = s.GetFellaState("fella-1")!.Value;
+                Check(calmSt.GoalId == OfficeBrain.CalmId && calmSt.Arousal == 0.0,
+                    $"Office Fella did not settle in Calm (Goal={calmSt.GoalId}, Arousal={calmSt.Arousal})");
+                s.Poke("fella-1", pelvis, calmSt.Pelvis, new BodyPoint(0f, 0f, 2f));
+                for (int t = 0; t < 36; t++) s.Step();
+                Check(s.GetFellaState("fella-1")!.Value.Arousal == 0.0, "Office Calm pelvis poke raised Arousal");
+            }
+        }),
+
+        ("p4 arousal: Office printer+pelvis stacks above printer-only control, and ResetToSetup/SetFellaBrain clear ArousalStimulus", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+
+            using var ctrl = new SandboxSession();
+            using var poked = new SandboxSession();
+            ctrl.LoadScene(SandboxPresets.Office());
+            poked.LoadScene(SandboxPresets.Office());
+            ctrl.Play();
+            poked.Play();
+
+            for (int t = 0; t < 610; t++)
+            {
+                ctrl.Step();
+                poked.Step();
+            }
+            var stPoked0 = poked.GetFellaState("fella-1")!.Value;
+            poked.Poke("fella-1", pelvis, stPoked0.Pelvis, new BodyPoint(0f, 0f, 2f));
+            for (int t = 0; t < 36; t++)
+            {
+                ctrl.Step();
+                poked.Step();
+            }
+            double ctrlArousal = ctrl.GetFellaState("fella-1")!.Value.Arousal;
+            double pokedArousal = poked.GetFellaState("fella-1")!.Value.Arousal;
+            Console.WriteLine($"  p4 office stack: ctrl={ctrlArousal:F4}, poked={pokedArousal:F4}");
+            Check(ctrlArousal > 0.0 && pokedArousal > ctrlArousal + 0.01,
+                $"Office printer+pelvis did not stack above control (ctrl={ctrlArousal}, poked={pokedArousal})");
+
+            // SetFellaBrain and ResetToSetup clear ArousalStimulus (isolated from Office printer burst)
+            using var clr = new SandboxSession();
+            var cf = clr.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            clr.Play();
+            var cst = clr.GetFellaState(cf)!.Value;
+            clr.Poke(cf, pelvis, cst.Pelvis, new BodyPoint(0f, 0f, 2f));
+            clr.SetFellaBrain(cf, FellaBrainKind.Chamber);
+            for (int t = 0; t < 20; t++) clr.Step();
+            Check(clr.GetFellaState(cf)!.Value.Arousal == 0.0, "SetFellaBrain did not clear ArousalStimulus");
+
+            clr.Poke(cf, pelvis, cst.Pelvis, new BodyPoint(0f, 0f, 2f));
+            clr.ResetToSetup();
+            clr.Play();
+            for (int t = 0; t < 20; t++) clr.Step();
+            Check(clr.GetFellaState(cf)!.Value.Arousal == 0.0, "ResetToSetup did not clear ArousalStimulus");
+        }),
+
+        ("p4 audio telemetry: GetLiveIntensity tracks printer, phone, PainBox, silence, and reset", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            Check(s.GetLiveIntensity("emitter-printer") == 0.0, "printer non-zero before play");
+            s.Play();
+            for (int t = 0; t < 590; t++) s.Step();
+            Check(s.GetLiveIntensity("emitter-printer") == 0.0, "printer non-zero before 5s onset");
+            for (int t = 0; t < 20; t++) s.Step();
+            Check(s.GetLiveIntensity("emitter-printer") > 0.1, "printer did not activate at 5s");
+
+            s.Pause();
+            s.SetEmitterIntensity("emitter-printer", 0.0);
+            Check(s.GetLiveIntensity("emitter-printer") == 0.0, "silencing printer while paused did not zero GetLiveIntensity immediately");
+
+            s.Play();
+            while (s.TickIndex < 3010) s.Step();
+            Check(s.GetLiveIntensity("emitter-desk-phone") > 0.1, "desk-phone did not activate at 25s");
+
+            s.ResetToSetup();
+            Check(s.GetLiveIntensity("emitter-printer") == 0.0 && s.GetLiveIntensity("emitter-desk-phone") == 0.0,
+                "ResetToSetup did not clear emitter LastIntensity");
+
+            s.LoadScene(SandboxPresets.PainBoxChamber());
+            Check(s.GetLiveIntensity("pain-box-1") == 0.0, "PainBox non-zero before step");
+            s.Play();
+            s.Step(); // tick 0 ramp = 0
+            s.Step(); // tick 1 ramp > 0
+            Check(s.GetLiveIntensity("pain-box-1") > 0.0, "PainBox did not rise after tick 1");
+            s.SetPainBoxIntensity("pain-box-1", 0.0);
+            Check(s.GetLiveIntensity("pain-box-1") == 0.0, "SetPainBoxIntensity(0) did not zero GetLiveIntensity immediately");
+        }),
+
+        ("p4 audio telemetry: DrainImpacts emits on prop drop, stays quiet at rest, caps at 32, and clears on reset", () =>
+        {
+            using var s = new SandboxSession();
+            s.SpawnProp(SandboxPropShape.Box, (0f, 1.5f, 0f), (0.2f, 0.2f, 0.2f), density: 400f);
+            s.Play();
+            for (int t = 0; t < 120; t++) s.Step();
+            var buf = new SandboxImpactEvent[64];
+            int count = s.DrainImpacts(buf);
+            Check(count >= 1, $"expected >= 1 impact from 1.5m drop, got {count}");
+            for (int i = 0; i < count; i++)
+                Check(buf[i].ApproachSpeed >= 1.2f || buf[i].Impulse >= 25f, $"impact below threshold: {buf[i]}");
+
+            for (int t = 0; t < 120; t++) s.Step();
+            int restCount = s.DrainImpacts(buf);
+            Check(restCount == 0, $"resting prop emitted {restCount} impacts");
+
+            // Queue cap at 32 (40 distinct drop heights so hits land across >32 distinct ticks)
+            s.Pause();
+            s.ResetToSetup();
+            for (int i = 0; i < 40; i++)
+                s.SpawnProp(SandboxPropShape.Box, ((i % 8) * 1.2f - 4.0f, 0.6f + i * 0.35f, (i / 8) * 1.2f), (0.2f, 0.2f, 0.2f), density: 400f);
+            s.Play();
+            for (int t = 0; t < 360; t++) s.Step();
+            int capped = s.DrainImpacts(buf);
+            Check(capped == 32, $"expected impact queue capped at 32, got {capped}");
+
+            // Clears on reset
+            s.ResetToSetup();
+            Check(s.DrainImpacts(buf) == 0, "ResetToSetup did not clear impacts");
+        }),
+
+        ("p4 zero-alloc: 1000 steady-state ticks with GetLiveIntensity and DrainImpacts allocate 0 bytes", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.Play();
+            var impactBuf = new SandboxImpactEvent[16];
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+
+            for (int t = 0; t < 300; t++)
+            {
+                if (t == 280)
+                {
+                    var warmSt = s.GetFellaState("fella-1")!.Value;
+                    s.Poke("fella-1", pelvis, warmSt.Pelvis, new BodyPoint(0f, 0f, 2f));
+                }
+                s.Step();
+                _ = s.GetLiveIntensity("emitter-printer");
+                _ = s.GetLiveIntensity("emitter-desk-phone");
+                _ = s.DrainImpacts(impactBuf);
+            }
+            var st = s.GetFellaState("fella-1")!.Value;
+            s.Poke("fella-1", pelvis, st.Pelvis, new BodyPoint(0f, 0f, 2f));
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 1000; t++)
+            {
+                s.Step();
+                _ = s.GetLiveIntensity("emitter-printer");
+                _ = s.GetLiveIntensity("emitter-desk-phone");
+                _ = s.DrainImpacts(impactBuf);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"  p4 steady-state 1000 ticks allocated: {allocated} bytes");
+            Check(allocated == 0, $"p4 steady-state loop allocated {allocated} bytes over 1000 ticks");
+        }),
     };
 
     private static readonly float[] Point = new float[1], Strengths = new float[1];

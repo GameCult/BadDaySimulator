@@ -651,6 +651,167 @@ public partial class EditorSmoke : Godot.Node
         }
 
         InvokeCmd(ui, "cmd.timescale.1_0");
+        await CheckP4AudioAndArousalAsync(ui);
+    }
+
+    private async Task CheckP4AudioAndArousalAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+        var audio = _editor.Audio;
+        Check(audio.VoicePoolSize == 12, $"expected VoicePoolSize=12, got {audio.VoicePoolSize}");
+
+        // 1. SoundBank procedural PCM16 verification
+        foreach (var kind in Enum.GetValues<AmbientSoundKind>())
+        {
+            var wav = SoundBank.GetAmbient(kind);
+            Check(wav.Data is { Length: > 0 }, $"SoundBank ambient {kind} has empty Data");
+            Check(wav.LoopMode == AudioStreamWav.LoopModeEnum.Forward, $"SoundBank ambient {kind} is not looping");
+            Check(wav.LoopEnd == wav.Data.Length / 2, $"SoundBank ambient {kind} LoopEnd={wav.LoopEnd} != {wav.Data.Length / 2}");
+            Check(PeakPcm16(wav.Data) > 0, $"SoundBank ambient {kind} has zero peak");
+        }
+        foreach (var kind in Enum.GetValues<OneShotSoundKind>())
+        {
+            var wav = SoundBank.GetOneShot(kind);
+            Check(wav.Data is { Length: > 0 }, $"SoundBank one-shot {kind} has empty Data");
+            Check(wav.LoopMode == AudioStreamWav.LoopModeEnum.Disabled, $"SoundBank one-shot {kind} should not loop");
+            Check(PeakPcm16(wav.Data) > 0, $"SoundBank one-shot {kind} has zero peak");
+        }
+
+        // 2. Office preset: printer at 5.2 s, silence kills it immediately, desk-phone at 25.2 s
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:office")) });
+        await Frames(2);
+        Check(audio.AmbientSlotCount == 0, $"expected 0 ambient slots in Edit mode, got {audio.AmbientSlotCount}");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        while (session.TickIndex < 624) session.Step();
+        await PhysicsFrames(1);
+        await Frames(2);
+        Check(audio.IsAmbientPlaying("emitter-printer"),
+            $"Office emitter-printer should be playing at 5.2 s (live={session.GetLiveIntensity("emitter-printer"):F3}, slots={audio.AmbientSlotCount}, mode={session.Mode})");
+
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { "emitter-printer" });
+        await Frames(1);
+        InvokeCmd(ui, "cmd.inspector.emitter_silenced", captures: new[] { new CapturedInput(ui.EmitterSilencedToggleHandle.Id, new BoolValue(true)) });
+        await Frames(1);
+        Check(!audio.IsAmbientPlaying("emitter-printer"), "Silencing emitter-printer must stop audio immediately");
+
+        while (session.TickIndex < 3024) session.Step();
+        await PhysicsFrames(1);
+        await Frames(2);
+        Check(audio.IsAmbientPlaying("emitter-desk-phone"),
+            $"Office emitter-desk-phone should be playing at 25.2 s (live={session.GetLiveIntensity("emitter-desk-phone"):F3}, slots={audio.AmbientSlotCount}, mode={session.Mode})");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(audio.AmbientSlotCount == 0, $"Reset on Office left {audio.AmbientSlotCount} ambient slots");
+
+        // 3. PainBox hum plays / pauses / stops / frees cleanly
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:pain-box-chamber")) });
+        await Frames(2);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(20);
+        Check(audio.IsAmbientPlaying("pain-box-1"), "PainBox hum should play in Play mode");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await Frames(1);
+        Check(audio.IsAmbientPaused && !audio.IsAmbientPlaying("pain-box-1"), "Pause mode must pause PainBox hum");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(!audio.IsAmbientPaused && audio.AmbientSlotCount == 0, "Reset after Pause did not stop/free PainBox hum");
+
+        // 4. Empty Floor: PainBox hum + Pelvis poke vs Torso poke + one-shot pool on Poke/Knife/Weld/Impact
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:empty-floor")) });
+        await Frames(2);
+        InvokeCmd(ui, "cmd.spawn.pain_box");
+        await Frames(1);
+        string customPbId = _editor.SelectedEntityId!;
+        InvokeCmd(ui, "cmd.spawn.fella");
+        await Frames(1);
+        string fellaId = _editor.SelectedEntityId!;
+        InvokeCmd(ui, "cmd.spawn.crate");
+        await Frames(1);
+        string crateA = _editor.SelectedEntityId!;
+        InvokeCmd(ui, "cmd.spawn.crate");
+        await Frames(1);
+        string crateB = _editor.SelectedEntityId!;
+        session.SetEntityTransform(fellaId, (0f, 0f, 0f), (0f, 0f, 0f, 1f));
+        session.SetEntityTransform(crateA, (0.65f, 1.8f, 0f), (0f, 0f, 0f, 1f));
+        session.SetEntityTransform(crateB, (-0.65f, 0.25f, 0.2f), (0f, 0f, 0f, 1f));
+        _editor.Camera.Focus(new Vector3(0f, 0.9f, 0f), 2.8f);
+        InvokeCmd(ui, "cmd.hierarchy.select_entity", items: new[] { fellaId });
+        await Frames(2);
+
+        // Enter Play -> PainBox hum starts, Crate A drops and emits ImpactThud
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        int shots0 = audio.OneShotPlayCount;
+        await PhysicsFrames(90);
+        await Frames(1);
+        Check(audio.IsAmbientPlaying(customPbId), "PainBox on Empty Floor should play in Play mode");
+        Check(audio.OneShotPlayCount > shots0, "Dropping crate did not trigger ImpactThud one-shot");
+
+        // Torso poke does NOT raise Arousal
+        InvokeCmd(ui, "cmd.tool.poke");
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+        var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        int shotsBeforeTorso = audio.OneShotPlayCount;
+        PushClick(torsoScreen);
+        await PhysicsFrames(36);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforeTorso && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
+            $"Torso poke did not trigger PokeTap (screen={torsoScreen}, count {shotsBeforeTorso}->{audio.OneShotPlayCount}, last={audio.LastOneShotKind})");
+        Check(session.GetFellaState(fellaId)!.Value.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
+            $"Torso poke raised Arousal ({session.GetFellaState(fellaId)!.Value.Arousal:F3} / {ui.CurrentState.ArousalValue})");
+
+        // Pelvis poke DOES raise Arousal + updates EditorUi.CurrentState.ArousalValue
+        var pelvisScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value.Origin);
+        int shotsBeforePelvis = audio.OneShotPlayCount;
+        PushClick(pelvisScreen);
+        await PhysicsFrames(36);
+        await Frames(2);
+        var pelvisSt = session.GetFellaState(fellaId)!.Value;
+        Check(audio.OneShotPlayCount > shotsBeforePelvis && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
+            "Pelvis poke did not trigger PokeTap");
+        Check(pelvisSt.Arousal > 0.01 && ui.CurrentState.ArousalValue != "0.00",
+            $"Pelvis poke did not raise Arousal in UI (Arousal={pelvisSt.Arousal:F4}, Ui={ui.CurrentState.ArousalValue})");
+
+        // Knife one-shot
+        InvokeCmd(ui, "cmd.tool.knife");
+        int shotsBeforeKnife = audio.OneShotPlayCount;
+        PushClick(torsoScreen);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforeKnife && audio.LastOneShotKind == OneShotSoundKind.KnifeSlash,
+            $"Knife did not trigger KnifeSlash (last={audio.LastOneShotKind})");
+
+        // Weld one-shot
+        InvokeCmd(ui, "cmd.tool.weld");
+        var crateBScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(crateB)!.Value.Origin);
+        int shotsBeforeWeld = audio.OneShotPlayCount;
+        PushClick(crateBScreen);
+        PushClick(torsoScreen);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforeWeld && audio.LastOneShotKind == OneShotSoundKind.WeldClink,
+            $"Weld did not trigger WeldClink (last={audio.LastOneShotKind})");
+
+        // Reset clears PainBox hum and leaves clean state
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(audio.AmbientSlotCount == 0, $"Final Reset left {audio.AmbientSlotCount} ambient slots");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P4 checks left a Light3D in Editor scene");
+    }
+
+    private static int PeakPcm16(byte[] data)
+    {
+        int peak = 0;
+        for (int i = 0; i + 1 < data.Length; i += 2)
+        {
+            short s = (short)(data[i] | (data[i + 1] << 8));
+            int abs = s == short.MinValue ? 32768 : Math.Abs((int)s);
+            if (abs > peak) peak = abs;
+        }
+        return peak;
     }
 
     private async Task CheckInputRoutingAndLiveClicksAsync(EditorUi ui)
