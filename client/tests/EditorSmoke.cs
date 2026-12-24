@@ -389,14 +389,18 @@ public partial class EditorSmoke : Godot.Node
         var propBPos1 = _editor.Bodies.EntityPoseOf(propBId)!.Value.Origin;
         Check(propBPos0.DistanceTo(propBPos1) > 0.05f, $"Poke did not displace Crate B ({propBPos0} -> {propBPos1})");
 
-        // 12. Tool 4 (Knife): Wounds > 0 + BloodRenderer drops/patches + skin stain + multi-Fella isolation + no floating pancakes
+        // 12. Tool 4 (Knife): stab + jitter dedup, BloodRenderer drops/patches, skin stain, multi-Fella isolation, sweep/overhang/reentry/dock-release
         InvokeCmd(ui, "cmd.tool.knife");
         int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
         var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin);
-        PushClick(torsoScreen);
+        int woundsBeforeStab = session.GetFellaState("fella-1")!.Value.Wounds;
+        PushMouse(MouseButton.Left, true, torsoScreen);
+        PushMotion(torsoScreen + new Vector2(3f, 0f), MouseButtonMask.Left);
+        PushMouse(MouseButton.Left, false, torsoScreen + new Vector2(3f, 0f));
         await PhysicsFrames(60);
         var woundedState = session.GetFellaState("fella-1")!.Value;
-        Check(woundedState.Wounds > 0, $"Knife click did not increment Wounds ({woundedState.Wounds})");
+        Check(woundedState.Wounds == woundsBeforeStab + 1,
+            $"Knife stab + 3px jitter expected Wounds delta=1 ({woundsBeforeStab} -> {woundedState.Wounds})");
         Check(_editor.Blood.DropCount > 0 || _editor.Blood.PatchCount > 0,
             $"Knife cut did not emit visible blood (drops={_editor.Blood.DropCount}, patches={_editor.Blood.PatchCount})");
         Check(_editor.Bodies.SkinOf("fella-1")!.StainedVertexCount() > 0, "Knife cut did not stain fella-1 FellaSkin");
@@ -408,6 +412,95 @@ public partial class EditorSmoke : Godot.Node
             $"Cutting fella-1 stained fella-2 (count={_editor.Bodies.SkinOf(fella2Id)!.StainedVertexCount()}, max={_editor.Bodies.SkinOf(fella2Id)!.MaxStain():0.000})");
         session.RemoveEntity(fella2Id);
         await Frames(1);
+
+        int headPart = SeatedPuppet.Plan.PartIndex("Head");
+        int pelvisPart = SeatedPuppet.Plan.PartIndex("Pelvis");
+        var headScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", headPart)!.Value.Origin);
+        var pelvisScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", pelvisPart)!.Value.Origin);
+        var airStart = new Vector2(headScreen.X - 160f, headScreen.Y - 40f);
+        int woundsBeforeSweep = session.GetFellaState("fella-1")!.Value.Wounds;
+        PushMouse(MouseButton.Left, true, airStart);
+        PushMotion(headScreen, MouseButtonMask.Left);
+        PushMotion(torsoScreen, MouseButtonMask.Left);
+        PushMotion(pelvisScreen, MouseButtonMask.Left);
+        PushMouse(MouseButton.Left, false, pelvisScreen);
+        await Frames(1);
+        int woundsAfterSweep = session.GetFellaState("fella-1")!.Value.Wounds;
+        Check(woundsAfterSweep >= woundsBeforeSweep + 2,
+            $"Air-start knife sweep across Head/Torso/Pelvis expected >= 2 cuts ({woundsBeforeSweep} -> {woundsAfterSweep})");
+
+        // Reset so fella-1 has fresh 64-slot physiology capacity for overhang + air-reentry tests
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(2);
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin);
+
+        Vector2? overhangPt = null;
+        for (int dy = -140; dy <= 140 && !overhangPt.HasValue; dy += 3)
+        {
+            for (int dx = -120; dx <= 120; dx += 3)
+            {
+                var probe = torsoScreen + new Vector2(dx, dy);
+                if (probe.X < 240f || probe.X > 1000f || probe.Y < 80f || probe.Y > 600f) continue;
+                var phys = _editor.PickAt(probe, includeMarkers: false);
+                var knife = _editor.PickForKnife(probe);
+                if ((!phys.Hit || phys.IsGround || phys.EntityId != "fella-1") &&
+                    knife.Hit && !knife.IsGround && knife.EntityId == "fella-1" && knife.PartIndex >= 0)
+                {
+                    overhangPt = probe;
+                    break;
+                }
+            }
+        }
+        Check(overhangPt.HasValue, "Could not locate a FellaSkin overhang point outside collider capsules");
+        if (overhangPt.HasValue)
+        {
+            int woundsBeforeOverhang = session.GetFellaState("fella-1")!.Value.Wounds;
+            PushClick(overhangPt.Value);
+            await Frames(1);
+            int woundsAfterOverhang = session.GetFellaState("fella-1")!.Value.Wounds;
+            Check(woundsAfterOverhang == woundsBeforeOverhang + 1,
+                $"Skin-overhang knife click expected Wounds delta=1 ({woundsBeforeOverhang} -> {woundsAfterOverhang})");
+        }
+
+        var airReentryPt = new Vector2(torsoScreen.X + 180f, torsoScreen.Y);
+        int woundsBeforeSaw = session.GetFellaState("fella-1")!.Value.Wounds;
+        PushMouse(MouseButton.Left, true, torsoScreen);
+        PushMotion(airReentryPt, MouseButtonMask.Left);
+        PushMotion(torsoScreen, MouseButtonMask.Left);
+        PushMouse(MouseButton.Left, false, torsoScreen);
+        await Frames(1);
+        int woundsAfterSaw = session.GetFellaState("fella-1")!.Value.Wounds;
+        Check(woundsAfterSaw >= woundsBeforeSaw + 2,
+            $"Air-reentry knife saw on Torso expected >= 2 cuts ({woundsBeforeSaw} -> {woundsAfterSaw})");
+
+        PushMouse(MouseButton.Left, true, torsoScreen);
+        Check(_editor.HasActiveViewportDrag, "HasActiveViewportDrag should be true during Knife drag");
+        var knifeDockReleasePos = new Vector2(40f, 360f);
+        bool knifeMoveOverDockHandled = ui.HandleInputEvent(new InputEventMouseMotion
+        {
+            Position = knifeDockReleasePos,
+            GlobalPosition = knifeDockReleasePos,
+            ButtonMask = MouseButtonMask.Left,
+        });
+        Check(!knifeMoveOverDockHandled, "PointerMove over dock during active Knife drag must return false");
+        bool knifeReleaseOverDockHandled = ui.HandleInputEvent(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = false,
+            Position = knifeDockReleasePos,
+            GlobalPosition = knifeDockReleasePos,
+        });
+        Check(!knifeReleaseOverDockHandled, "PointerUp over dock from Knife drag must return false (never swallowed)");
+        GetViewport().PushInput(new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = false,
+            Position = knifeDockReleasePos,
+            GlobalPosition = knifeDockReleasePos,
+        }, inLocalCoords: true);
+        Check(!_editor.HasActiveViewportDrag, "HasActiveViewportDrag must clear after Knife release over dock");
 
         // 13. Tool 5 (Weld): two-click CreateJoint + marker + Break/Remove
         InvokeCmd(ui, "cmd.tool.weld");
@@ -676,6 +769,15 @@ public partial class EditorSmoke : Godot.Node
             Check(wav.LoopMode == AudioStreamWav.LoopModeEnum.Disabled, $"SoundBank one-shot {kind} should not loop");
             Check(PeakPcm16(wav.Data) > 0, $"SoundBank one-shot {kind} has zero peak");
         }
+        double painHf = HighFreqEnergyRatio(SoundBank.GetAmbient(AmbientSoundKind.PainBox).Data, SoundBank.SampleRate, 500.0);
+        Check(painHf < 0.005, $"SoundBank PainBox >=500 Hz energy={painHf:P2} >= 0.5% (crackle/static regression)");
+        var genericData = SoundBank.GetAmbient(AmbientSoundKind.AudioGeneric).Data;
+        double genericRmsRatio = WindowMaxMedianRmsRatio(genericData, SoundBank.SampleRate, 0.1);
+        double genericHf = HighFreqEnergyRatio(genericData, SoundBank.SampleRate, 1000.0);
+        Check(genericRmsRatio < 1.8, $"SoundBank AudioGeneric 100ms max/median RMS={genericRmsRatio:F2} >= 1.8 (ping/transient)");
+        Check(genericHf < 0.005, $"SoundBank AudioGeneric >=1 kHz energy={genericHf:P2} >= 0.5%");
+        double chimeHf = HighFreqEnergyRatio(SoundBank.GetAmbient(AmbientSoundKind.InterruptChime).Data, SoundBank.SampleRate, 1000.0);
+        Check(chimeHf < 0.15, $"SoundBank InterruptChime >=1 kHz energy={chimeHf:P2} >= 15% (sonar ping)");
 
         // 2. Office preset: printer at 5.2 s, silence kills it immediately, desk-phone at 25.2 s
         InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:office")) });
@@ -812,6 +914,96 @@ public partial class EditorSmoke : Godot.Node
             if (abs > peak) peak = abs;
         }
         return peak;
+    }
+
+    private static double WindowMaxMedianRmsRatio(byte[] data, int sampleRate, double windowSec)
+    {
+        int totalSamples = data.Length / 2;
+        int win = Math.Max(1, (int)Math.Round(sampleRate * windowSec));
+        int count = totalSamples / win;
+        var rms = new double[count];
+        for (int w = 0; w < count; w++)
+        {
+            double sumSq = 0.0;
+            int baseIdx = w * win;
+            for (int i = 0; i < win; i++)
+            {
+                int byteIdx = (baseIdx + i) * 2;
+                short s = (short)(data[byteIdx] | (data[byteIdx + 1] << 8));
+                double v = s / 32767.0;
+                sumSq += v * v;
+            }
+            rms[w] = Math.Sqrt(sumSq / win);
+        }
+        Array.Sort(rms);
+        double median = count % 2 == 1 ? rms[count / 2] : 0.5 * (rms[count / 2 - 1] + rms[count / 2]);
+        return median > 1e-12 ? rms[^1] / median : double.PositiveInfinity;
+    }
+
+    private static double HighFreqEnergyRatio(byte[] data, int sampleRate, double cutoffHz)
+    {
+        int m = data.Length / 2;
+        const int n = 65536; // >= 2.0 s @ 22050 Hz
+        var re = new double[n];
+        var im = new double[n];
+        int copyCount = Math.Min(m, n);
+        for (int i = 0; i < copyCount; i++)
+        {
+            short s = (short)(data[i * 2] | (data[i * 2 + 1] << 8));
+            double hann = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (copyCount - 1)));
+            re[i] = (s / 32767.0) * hann;
+        }
+
+        // In-place radix-2 Cooley-Tukey FFT
+        for (int i = 1, j = 0; i < n; i++)
+        {
+            int bit = n >> 1;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j)
+            {
+                (re[i], re[j]) = (re[j], re[i]);
+                (im[i], im[j]) = (im[j], im[i]);
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1)
+        {
+            double ang = -2.0 * Math.PI / len;
+            double wlenRe = Math.Cos(ang);
+            double wlenIm = Math.Sin(ang);
+            int half = len >> 1;
+            for (int i = 0; i < n; i += len)
+            {
+                double wRe = 1.0;
+                double wIm = 0.0;
+                for (int j = 0; j < half; j++)
+                {
+                    int u = i + j;
+                    int v = u + half;
+                    double tRe = re[v] * wRe - im[v] * wIm;
+                    double tIm = re[v] * wIm + im[v] * wRe;
+                    re[v] = re[u] - tRe;
+                    im[v] = im[u] - tIm;
+                    re[u] += tRe;
+                    im[u] += tIm;
+                    double nextRe = wRe * wlenRe - wIm * wlenIm;
+                    wIm = wRe * wlenIm + wIm * wlenRe;
+                    wRe = nextRe;
+                }
+            }
+        }
+
+        double total = 0.0;
+        double high = 0.0;
+        int cutoffBin = (int)Math.Ceiling(cutoffHz * n / sampleRate);
+        int nyquist = n / 2;
+        for (int k = 1; k <= nyquist; k++)
+        {
+            double mag2 = re[k] * re[k] + im[k] * im[k];
+            total += mag2;
+            if (k >= cutoffBin) high += mag2;
+        }
+        return total > 1e-18 ? high / total : 0.0;
     }
 
     private async Task CheckInputRoutingAndLiveClicksAsync(EditorUi ui)
