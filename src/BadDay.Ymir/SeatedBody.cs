@@ -24,6 +24,12 @@ public interface IBodyRun : IDisposable
     void Step();
     /// <summary>Moves the queued events (oldest first) into <paramref name="buffer"/>; returns how many.</summary>
     int DrainEvents(Span<BodyEvent> buffer);
+    /// <summary>Reads the body's blood stain marks, monotonic token, and version.</summary>
+    bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks);
+    /// <summary>True when <paramref name="stableId"/> is a ragdoll part or internal anchor whose wet patches are excluded from floor/prop rendering.</summary>
+    bool IsExcludedWetSupport(ulong stableId);
+    /// <summary>Static-surface pools captured when Ymir's body-contact rule hijacked a floor/platform drop onto a Fella or stool lane.</summary>
+    ReadOnlySpan<StaticBloodPool> StaticBloodPools { get; }
 }
 
 /// <summary>
@@ -60,6 +66,7 @@ public sealed class SeatedBody : IDisposable
             _ragdoll = SeatedPuppet.Build(_world);
             var plan = _ragdoll.Plan;
             _blood = new Blood(_world, _ragdoll, blood);
+            _blood.AddInternalSupport(2); // SeatedPuppet's pelvis-weld static stool box (stable id 2)
             _airLive = new float[plan.AirwayOpenings.Count];
             _airPooled = new float[plan.AirwayOpenings.Count];
             _airDrop = new float[plan.AirwayOpenings.Count];
@@ -204,6 +211,9 @@ public sealed class SeatedBody : IDisposable
     public double BloodExpelled { get { Live(); return _blood.Expelled; } }
     public double ExpelBacklog { get { Live(); return _blood.ExpelBacklog; } }
     public int LiveDrops { get { Live(); return _blood.Live; } }
+    public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _blood.TryGetStains(_ragdoll, out token, out version, out marks); }
+    public bool IsExcludedWetSupport(ulong stableId) { Live(); return _blood.IsExcludedWetSupport(stableId); }
+    public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _blood.StaticPools; } }
 
     public void Enqueue(long tick, TickEvents events)
     {

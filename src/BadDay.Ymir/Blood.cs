@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Lodur;
 using Lodur.Body.Ymir;
 using Ymir.Box3D;
@@ -16,6 +17,12 @@ public readonly record struct BloodView(
     double TotalBacklog,
     double TotalExpelled,
     double TotalExpelBacklog);
+
+/// <summary>A blood stain mark in a ragdoll part's local frame (24 bytes).</summary>
+public readonly record struct BloodStainMark(int Part, float Px, float Py, float Pz, float Radius, float Amount);
+
+/// <summary>A static-surface blood pool captured when Ymir's body-contact rule hijacks a floor/platform drop onto a Fella or stool lane.</summary>
+public readonly record struct StaticBloodPool(ulong SupportStableId, int SupportLane, float Lx, float Ly, float Lz, float Radius, float Volume);
 
 /// <summary>
 /// Content for the blood of a seated body: every number is a balance knob (ruling economy-numbers-are-sim-tuned-knobs).
@@ -48,9 +55,17 @@ public sealed record BloodParameters
     public int WetLanes { get; init; } = 256;
     /// <summary>The blood material's table index and its friction, viscosity and wet friction.</summary>
     public int Material { get; init; } = 1;
-    public float Friction { get; init; } = 0.3f;
+    // Sweep across 0.05f/0.10f/0.15f/0.20f/0.30f: <=0.20f fails LowerArm x5 drop speed cap (42-88 m/s vs 12 m/s) and 0.05f leaks carotid cut into airway (0.0059); 0.30f keeps peak live 69 and all blood/airway bounds green.
+    public float Friction { get; init; } = 0.30f;
     public float Viscosity { get; init; } = 0.01f;
     public float WetFriction { get; init; } = 0.1f;
+    public float WoundStainRadius { get; init; } = 0.09f;
+    public float WoundStainAmount { get; init; } = 0.90f;
+    public float DropStainRadius { get; init; } = 0.055f;
+    public float DropStainAmount { get; init; } = 0.18f;
+    public float StainMergeRadius { get; init; } = 0.04f;
+    public int MaxStainMarks { get; init; } = 256;
+    public int StaticPoolLanes { get; init; } = 256;
 
     /// <summary>Sets the blood material in <paramref name="world"/>: the one place the table entry is written, used by the seated body.</summary>
     public void ApplyTo(Box3DSoaWorld world) => world.SetMaterial(Material, Friction, viscosity: Viscosity, wetFriction: WetFriction);
@@ -84,12 +99,18 @@ public sealed class Blood
         public readonly Ragdoll Ragdoll;
         public readonly int[] PointsOnPart;
         public readonly int[] ExpelPoint; // per airway opening: index of cough point, drain point at +1
+        public readonly BloodStainMark[] Stains;
+        public int StainCount;
+        public readonly ulong StainToken;
+        public int StainVersion;
 
-        public RagdollEntry(Ragdoll ragdoll, int[] pointsOnPart, int[] expelPoint)
+        public RagdollEntry(Ragdoll ragdoll, int[] pointsOnPart, int[] expelPoint, int maxStainMarks, ulong stainToken)
         {
             Ragdoll = ragdoll;
             PointsOnPart = pointsOnPart;
             ExpelPoint = expelPoint;
+            Stains = new BloodStainMark[maxStainMarks];
+            StainToken = stainToken;
         }
     }
 
@@ -106,8 +127,15 @@ public sealed class Blood
     }
 
     private const int SpiralSpots = 40;
+    private static long _nextStainToken;
     private readonly Box3DSoaWorld _world;
     private readonly List<RagdollEntry> _ragdolls = new();
+    private readonly List<ulong> _internalSupports = new();
+    private readonly HashSet<ulong> _excludedStableIds = new();
+    private int[] _laneOwnerIndex = Array.Empty<int>();
+    private int[] _lanePart = Array.Empty<int>();
+    private readonly StaticBloodPool[] _staticPools;
+    private int _staticPoolCount;
     private readonly BloodParameters _p;
     private readonly double _dropVolume;
     private readonly float _mass;
@@ -134,6 +162,7 @@ public sealed class Blood
     {
         _world = world;
         _p = parameters;
+        _staticPools = new StaticBloodPool[parameters.StaticPoolLanes];
         _dropVolume = parameters.DropVolume;
         _mass = (float)(parameters.Density * _dropVolume);
         _phase = Box3DSoaPhase.Of(1, fluid: true);
@@ -182,7 +211,26 @@ public sealed class Blood
             }
         }
 
-        _ragdolls.Add(new RagdollEntry(ragdoll, pointsOnPart, expelPoint));
+        ulong token = (ulong)Interlocked.Increment(ref _nextStainToken);
+        _ragdolls.Add(new RagdollEntry(ragdoll, pointsOnPart, expelPoint, _p.MaxStainMarks, token));
+        RebuildLaneMap();
+    }
+
+    internal void AddInternalSupport(ulong stableId)
+    {
+        if (stableId == 0) return;
+        if (!_internalSupports.Contains(stableId))
+        {
+            _internalSupports.Add(stableId);
+            _excludedStableIds.Add(stableId);
+        }
+    }
+
+    internal void RemoveInternalSupport(ulong stableId)
+    {
+        if (stableId == 0) return;
+        if (_internalSupports.Remove(stableId))
+            RebuildLaneMap();
     }
 
     internal void RemoveRagdoll(Ragdoll ragdoll)
@@ -205,6 +253,7 @@ public sealed class Blood
         _pointCount = kept;
         _cursor = _pointCount > 0 ? _cursor % _pointCount : 0;
         RefreshExpelPoints();
+        RebuildLaneMap();
     }
 
     internal void ClearWounds(Ragdoll ragdoll)
@@ -213,6 +262,9 @@ public sealed class Blood
         if (entry is null) return;
 
         Array.Clear(entry.PointsOnPart);
+        Array.Clear(entry.Stains, 0, entry.StainCount);
+        entry.StainCount = 0;
+        entry.StainVersion++;
         int kept = 0;
         for (int i = 0; i < _pointCount; i++)
         {
@@ -252,8 +304,48 @@ public sealed class Blood
         _pointCount = 0;
         _cursor = 0;
         _ragdolls.Clear();
+        _internalSupports.Clear();
+        _excludedStableIds.Clear();
+        Array.Fill(_laneOwnerIndex, -1);
+        Array.Fill(_lanePart, -1);
+        Array.Clear(_staticPools, 0, _staticPoolCount);
+        _staticPoolCount = 0;
         Emitted = 0.0;
         Expelled = 0.0;
+    }
+
+    private void RebuildLaneMap()
+    {
+        var v = _world.View;
+        int cap = Math.Max(v.Capacity, v.Count);
+        if (_laneOwnerIndex.Length < cap)
+        {
+            _laneOwnerIndex = new int[cap];
+            _lanePart = new int[cap];
+        }
+        Array.Fill(_laneOwnerIndex, -1);
+        Array.Fill(_lanePart, -1);
+        _excludedStableIds.Clear();
+        for (int i = 0; i < _internalSupports.Count; i++)
+            _excludedStableIds.Add(_internalSupports[i]);
+
+        var stableIds = v.StableId;
+        for (int i = 0; i < _ragdolls.Count; i++)
+        {
+            var r = _ragdolls[i].Ragdoll;
+            int parts = r.Plan.Parts.Count;
+            for (int p = 0; p < parts; p++)
+            {
+                int lane = r.BodyLane(p);
+                if ((uint)lane < (uint)_laneOwnerIndex.Length)
+                {
+                    _laneOwnerIndex[lane] = i;
+                    _lanePart[lane] = p;
+                    if ((uint)lane < (uint)stableIds.Length && stableIds[lane] != 0)
+                        _excludedStableIds.Add(stableIds[lane]);
+                }
+            }
+        }
     }
 
     private RagdollEntry? FindEntry(Ragdoll ragdoll)
@@ -333,7 +425,29 @@ public sealed class Blood
             ExpelKind = -1,
         });
         entry.PointsOnPart[part]++;
+        RecordStain(entry, part, px, py, pz, _p.WoundStainRadius, _p.WoundStainAmount);
     }
+
+    internal bool TryGetStains(Ragdoll ragdoll, out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks)
+    {
+        var entry = FindEntry(ragdoll);
+        if (entry is null)
+        {
+            token = 0;
+            version = 0;
+            marks = default;
+            return false;
+        }
+        token = entry.StainToken;
+        version = entry.StainVersion;
+        marks = entry.Stains.AsSpan(0, entry.StainCount);
+        return true;
+    }
+
+    public bool IsExcludedWetSupport(ulong stableId) =>
+        stableId != 0 && _excludedStableIds.Contains(stableId);
+
+    public ReadOnlySpan<StaticBloodPool> StaticPools => _staticPools.AsSpan(0, _staticPoolCount);
 
     /// <summary>Gathers a tick's cough and drain (world m^3, the gain not applied) at <paramref name="opening"/>'s expulsion points on the first registered ragdoll.</summary>
     internal void Expel(int opening, double cough, double drain) =>
@@ -529,12 +643,28 @@ public sealed class Blood
         var support = v.SupportBody;
         var onParticle = v.SupportParticle;
         var vx = v.ParticleVx; var vy = v.ParticleVy; var vz = v.ParticleVz;
+        var px = v.ParticleX; var py = v.ParticleY; var pz = v.ParticleZ;
+        var bx = v.PositionX; var by = v.PositionY; var bz = v.PositionZ;
+        var rx = v.RotationX; var ry = v.RotationY; var rz = v.RotationZ; var rw = v.RotationW;
         float slow2 = _p.SettleSpeed * _p.SettleSpeed;
         int settling = 0;
         for (int i = 0; i < _liveCount; i++)
         {
             int lane = _live[i].Lane;
-            bool supported = support[lane] >= 0 || onParticle[lane] >= 0;
+            int supportLane = support[lane];
+            if ((uint)supportLane < (uint)_laneOwnerIndex.Length)
+            {
+                int ownerIdx = _laneOwnerIndex[supportLane];
+                if (ownerIdx >= 0)
+                {
+                    RotateInverse(
+                        rx[supportLane], ry[supportLane], rz[supportLane], rw[supportLane],
+                        px[lane] - bx[supportLane], py[lane] - by[supportLane], pz[lane] - bz[supportLane],
+                        out float lx, out float ly, out float lz);
+                    RecordStain(_ragdolls[ownerIdx], _lanePart[supportLane], lx, ly, lz, _p.DropStainRadius, _p.DropStainAmount);
+                }
+            }
+            bool supported = supportLane >= 0 || onParticle[lane] >= 0;
             bool still = vx[lane] * vx[lane] + vy[lane] * vy[lane] + vz[lane] * vz[lane] < slow2;
             _calm[i] = supported && still ? _calm[i] + 1 : 0;
             _supported[i] = supported;
@@ -550,8 +680,18 @@ public sealed class Blood
         }
         if (settling == 0) return;
 
+        var stableIds = v.StableId;
+        var radii = v.ParticleRadius;
         int s = 0, kept = 0;
-        for (int i = 0; i < _liveCount; i++) if (_chosen[i]) _settling[s++] = _live[i];
+        for (int i = 0; i < _liveCount; i++)
+        {
+            if (!_chosen[i]) continue;
+            int lane = _live[i].Lane;
+            int supportLane = support[lane];
+            if ((uint)supportLane < (uint)stableIds.Length && IsExcludedWetSupport(stableIds[supportLane]))
+                RecordStaticPool(in v, px[lane], py[lane], pz[lane], radii[lane]);
+            _settling[s++] = _live[i];
+        }
         _world.Settle(_settling.AsSpan(0, s));
         for (int i = 0; i < _liveCount; i++)
         {
@@ -561,5 +701,133 @@ public sealed class Blood
             kept++;
         }
         _liveCount = kept;
+    }
+
+    private void RecordStain(RagdollEntry entry, int part, float px, float py, float pz, float radius, float amount)
+    {
+        if (entry.Stains.Length == 0 || amount <= 0f || radius <= 0f) return;
+        float merge2 = _p.StainMergeRadius * _p.StainMergeRadius;
+        float clampedAmount = Math.Clamp(amount, 0f, 1f);
+        for (int i = 0; i < entry.StainCount; i++)
+        {
+            var existing = entry.Stains[i];
+            if (existing.Part != part) continue;
+            float dx = existing.Px - px, dy = existing.Py - py, dz = existing.Pz - pz;
+            if (dx * dx + dy * dy + dz * dz <= merge2)
+            {
+                float nextAmount = Math.Min(1f, existing.Amount + clampedAmount);
+                float nextRadius = MathF.Max(existing.Radius, radius);
+                if (nextAmount != existing.Amount || nextRadius != existing.Radius)
+                {
+                    entry.Stains[i] = existing with { Radius = nextRadius, Amount = nextAmount };
+                    entry.StainVersion++;
+                }
+                return;
+            }
+        }
+        if (entry.StainCount >= entry.Stains.Length) return;
+        entry.Stains[entry.StainCount++] = default(BloodStainMark) with
+        {
+            Part = part,
+            Px = px,
+            Py = py,
+            Pz = pz,
+            Radius = radius,
+            Amount = clampedAmount,
+        };
+        entry.StainVersion++;
+    }
+
+    private void RecordStaticPool(in Box3DSoaView v, float px, float py, float pz, float r)
+    {
+        if (_staticPools.Length == 0) return;
+        var kinds = v.Kind;
+        var stableIds = v.StableId;
+        var posX = v.PositionX; var posY = v.PositionY; var posZ = v.PositionZ;
+        var rotX = v.RotationX; var rotY = v.RotationY; var rotZ = v.RotationZ; var rotW = v.RotationW;
+        var size0 = v.Size0; var size1 = v.Size1; var size2 = v.Size2;
+
+        int bestBox = -1;
+        ulong bestId = 0;
+        float bestLx = 0f, bestSy = 0f, bestLz = 0f;
+        float bestGap = float.MaxValue;
+        int bodyCount = v.Count;
+        for (int b = 0; b < bodyCount; b++)
+        {
+            if ((Box3DSoaKind)kinds[b] != Box3DSoaKind.StaticBox) continue;
+            ulong bId = stableIds[b];
+            if (bId == 0 || IsExcludedWetSupport(bId)) continue;
+            float sx = size0[b], sy = size1[b], sz = size2[b];
+            RotateInverse(rotX[b], rotY[b], rotZ[b], rotW[b], px - posX[b], py - posY[b], pz - posZ[b], out float lx, out float ly, out float lz);
+            if (MathF.Abs(ly - sy) <= r + 0.015f && MathF.Abs(lx) <= sx && MathF.Abs(lz) <= sz)
+            {
+                float gap = MathF.Abs(ly - (sy + r));
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    bestBox = b;
+                    bestId = bId;
+                    bestLx = lx;
+                    bestSy = sy;
+                    bestLz = lz;
+                }
+            }
+        }
+        if (bestBox < 0) return;
+
+        float dropVol = (float)_dropVolume;
+        int into = -1;
+        int nearest = -1;
+        float nearestD2 = float.MaxValue;
+        for (int i = 0; i < _staticPoolCount; i++)
+        {
+            var pool = _staticPools[i];
+            if (pool.SupportStableId != bestId) continue;
+            float dx = bestLx - pool.Lx, dy = bestSy - pool.Ly, dz = bestLz - pool.Lz;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= pool.Radius * pool.Radius && into < 0)
+                into = i;
+            if (d2 < nearestD2)
+            {
+                nearestD2 = d2;
+                nearest = i;
+            }
+        }
+
+        if (into < 0 && _staticPoolCount < _staticPools.Length)
+        {
+            float rad = MathF.Sqrt(dropVol / (MathF.PI * 0.001f));
+            _staticPools[_staticPoolCount++] = default(StaticBloodPool) with
+            {
+                SupportStableId = bestId,
+                SupportLane = bestBox,
+                Lx = bestLx,
+                Ly = bestSy,
+                Lz = bestLz,
+                Radius = rad,
+                Volume = dropVol,
+            };
+            return;
+        }
+
+        if (into < 0) into = nearest;
+        if (into >= 0)
+        {
+            var existing = _staticPools[into];
+            float vol = existing.Volume + dropVol;
+            float rad = MathF.Sqrt(vol / (MathF.PI * 0.001f));
+            _staticPools[into] = existing with { SupportLane = bestBox, Volume = vol, Radius = rad };
+        }
+    }
+
+    private static void RotateInverse(float qx, float qy, float qz, float qw, float vx, float vy, float vz, out float rx, out float ry, out float rz)
+    {
+        float cx = -qx, cy = -qy, cz = -qz;
+        float tx = 2f * (cy * vz - cz * vy);
+        float ty = 2f * (cz * vx - cx * vz);
+        float tz = 2f * (cx * vy - cy * vx);
+        rx = vx + qw * tx + (cy * tz - cz * ty);
+        ry = vy + qw * ty + (cz * tx - cx * tz);
+        rz = vz + qw * tz + (cx * ty - cy * tx);
     }
 }

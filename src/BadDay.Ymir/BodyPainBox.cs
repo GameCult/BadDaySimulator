@@ -227,6 +227,9 @@ public sealed class BodyPainBoxSession : IBodyRun
 
     /// <summary>Moves the queued events (oldest first) into <paramref name="buffer"/>; see <see cref="SeatedBody.DrainEvents"/>.</summary>
     public int DrainEvents(Span<BodyEvent> buffer) => _body.DrainEvents(buffer);
+    public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _body.TryGetStains(out token, out version, out marks); }
+    public bool IsExcludedWetSupport(ulong stableId) { Live(); return _body.IsExcludedWetSupport(stableId); }
+    public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _body.StaticBloodPools; } }
 
     /// <summary>Sets the box intensity from the next tick; refuses a level outside 0 to <see cref="PainBox.MaxLevel"/>.</summary>
     public void SetIntensity(double level)

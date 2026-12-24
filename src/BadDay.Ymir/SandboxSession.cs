@@ -100,6 +100,7 @@ public sealed class SandboxSession : IDisposable
         public required Box3DSoaBodyHandle[] PartBodies;
         public required ulong FirstStableId;
         public Box3DSoaBodyHandle? StoolBody;
+        public ulong StoolStableId;
         public Box3DSoaJointHandle? StoolJoint;
         public Box3DSoaBodyHandle? FreezeAnchor;
         public Box3DSoaJointHandle? FreezeJoint;
@@ -1488,17 +1489,20 @@ public sealed class SandboxSession : IDisposable
 
         Box3DSoaBodyHandle? stoolBody = null;
         Box3DSoaJointHandle? stoolJoint = null;
+        ulong stoolStableId = 0;
         if (def.Restrained)
         {
             var qDelta = IsIdentityRotation(def) ? Quat.Identity : NormalizeQuat((def.RotX, def.RotY, def.RotZ, def.RotW));
             qDelta.Rotate(0f, 1.11f, -0.115f, out float sx, out float sy, out float sz);
             qDelta.Rotate(0f, 1.11f, -0.09f, out float wx, out float wy, out float wz);
-            stoolBody = _world.AddStaticBox(_nextStableId++, (def.X + sx, def.Y + sy, def.Z + sz), (0.05f, 0.05f, 0.025f), friction: 0.8f);
+            stoolStableId = _nextStableId++;
+            stoolBody = _world.AddStaticBox(stoolStableId, (def.X + sx, def.Y + sy, def.Z + sz), (0.05f, 0.05f, 0.025f), friction: 0.8f);
             stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, stoolBody.Value.Lane, ragdoll.BodyLane(_pelvisPart),
                 (def.X + wx, def.Y + wy, def.Z + wz), (0f, 1f, 0f));
         }
 
         _blood.AddRagdoll(ragdoll);
+        if (stoolStableId != 0) _blood.AddInternalSupport(stoolStableId);
         BodySeverance.ConfigureJointThresholds(ragdoll, _touchParameters);
 
         ulong traitSeed = MixSeed(_setup.Seed, HashString(def.Id) ^ 0xD6E8FEB86659FD93UL);
@@ -1511,6 +1515,7 @@ public sealed class SandboxSession : IDisposable
             PartBodies = partBodies,
             FirstStableId = firstStableId,
             StoolBody = stoolBody,
+            StoolStableId = stoolStableId,
             StoolJoint = stoolJoint,
             Physiology = phys,
             Actor = actor,
@@ -1721,6 +1726,11 @@ public sealed class SandboxSession : IDisposable
         {
             _world.RemoveBody(sb);
             fella.StoolBody = null;
+        }
+        if (fella.StoolStableId != 0)
+        {
+            _blood.RemoveInternalSupport(fella.StoolStableId);
+            fella.StoolStableId = 0;
         }
     }
 
@@ -1974,6 +1984,32 @@ public sealed class SandboxSession : IDisposable
         return _fellas.TryGetValue(entityId, out var fella)
             ? BodySeverance.SeveredJointMask(fella.Ragdoll)
             : 0u;
+    }
+
+    public bool TryGetStains(string entityId, out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks)
+    {
+        Live();
+        if (_fellas.TryGetValue(entityId, out var fella))
+            return _blood.TryGetStains(fella.Ragdoll, out token, out version, out marks);
+        token = 0;
+        version = 0;
+        marks = default;
+        return false;
+    }
+
+    public bool IsExcludedWetSupport(ulong stableId)
+    {
+        Live();
+        return _blood.IsExcludedWetSupport(stableId);
+    }
+
+    public ReadOnlySpan<StaticBloodPool> StaticBloodPools
+    {
+        get
+        {
+            Live();
+            return _blood.StaticPools;
+        }
     }
 
     private void ApplyUprightAssist(FellaState fella)
