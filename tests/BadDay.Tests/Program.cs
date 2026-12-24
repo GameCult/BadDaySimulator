@@ -2112,6 +2112,160 @@ public static class Program
             Check(MathF.Abs(s.Entities.Single(e => e.Id == heavy).Y - 3f) < 1e-4f, "ResetToSetup did not restore prop position");
         }),
 
+        ("sandbox: default BeginGrab lifts Crate, Heavy Sphere, Steel Block, and unrestrained Fella", () =>
+        {
+            using var s = new SandboxSession();
+            var crate = s.SpawnProp(SandboxPropShape.Box, (-2f, 0.30f, 0f), (0.25f, 0.25f, 0.25f), density: 400f, name: "Crate");
+            var sphere = s.SpawnProp(SandboxPropShape.Sphere, (0f, 0.35f, 0f), (0.25f, 0.25f, 0.25f), density: 3000f, name: "Heavy Sphere");
+            var steel = s.SpawnProp(SandboxPropShape.Box, (2f, 0.35f, 0f), (0.25f, 0.25f, 0.25f), density: 7800f, name: "Steel Block");
+            var fella = s.SpawnFella((4f, 0f, 0f), FellaBrainKind.Passive, restrained: false, name: "Fella");
+
+            s.Play();
+            foreach (var (id, part, target) in new[]
+            {
+                (crate, -1, new BodyPoint(-2f, 1.4f, 0f)),
+                (sphere, -1, new BodyPoint(0f, 1.45f, 0f)),
+                (steel, -1, new BodyPoint(2f, 1.45f, 0f)),
+                (fella, SeatedPuppet.Plan.PartIndex("Torso"), new BodyPoint(4f, 2.2f, 0f)),
+            })
+            {
+                float y0 = s.Entities.Single(e => e.Id == id).Y;
+                var pos = s.Entities.Single(e => e.Id == id);
+                s.BeginGrab(id, part, new BodyPoint(pos.X, part >= 0 ? y0 + 0.3f : y0, pos.Z));
+                s.MoveGrab(target);
+                for (int t = 0; t < 60; t++) s.Step();
+                s.EndGrab();
+                float y1 = s.Entities.Single(e => e.Id == id).Y;
+                Check(y1 - y0 > 0.3f, $"default BeginGrab did not lift {id} > 0.3 m ({y0:0.00} -> {y1:0.00})");
+            }
+        }),
+
+        ("sandbox: two welded 50 kg Crates lift together under default BeginGrab with live JointOrigin", () =>
+        {
+            using var s = new SandboxSession();
+            var a = s.SpawnProp(SandboxPropShape.Box, (-0.5f, 0.30f, 0f), (0.25f, 0.25f, 0.25f), density: 400f, name: "Crate A");
+            var b = s.SpawnProp(SandboxPropShape.Box, (0.05f, 0.30f, 0f), (0.25f, 0.25f, 0.25f), density: 400f, name: "Crate B");
+            var jid = s.CreateJoint(SandboxJointKind.Weld, a, -1, b, -1, (-0.225f, 0.30f, 0f));
+
+            var a0 = s.Entities.Single(e => e.Id == a);
+            var b0 = s.Entities.Single(e => e.Id == b);
+            float initialGap = MathF.Sqrt((a0.X - b0.X) * (a0.X - b0.X) + (a0.Y - b0.Y) * (a0.Y - b0.Y) + (a0.Z - b0.Z) * (a0.Z - b0.Z));
+            var jo0 = s.JointOrigin(jid);
+            Check(jo0.HasValue, "JointOrigin should return live coordinates");
+
+            s.Play();
+            s.BeginGrab(a, -1, new BodyPoint(a0.X, a0.Y, a0.Z));
+            s.MoveGrab(new BodyPoint(a0.X, 1.5f, 0f));
+            for (int t = 0; t < 60; t++) s.Step();
+            s.EndGrab();
+
+            var a1 = s.Entities.Single(e => e.Id == a);
+            var b1 = s.Entities.Single(e => e.Id == b);
+            float finalGap = MathF.Sqrt((a1.X - b1.X) * (a1.X - b1.X) + (a1.Y - b1.Y) * (a1.Y - b1.Y) + (a1.Z - b1.Z) * (a1.Z - b1.Z));
+            var jo1 = s.JointOrigin(jid)!.Value;
+            Check(a1.Y - a0.Y > 0.3f && b1.Y - b0.Y > 0.3f, $"welded crates did not lift together (A={a1.Y:0.00}, B={b1.Y:0.00})");
+            Check(MathF.Abs(finalGap - initialGap) < 0.05f, $"welded crates separated (gap {initialGap:0.00} -> {finalGap:0.00})");
+            Check(jo1.Y - jo0!.Value.Y > 0.3f, $"JointOrigin did not move with welded pair ({jo0.Value.Y:0.00} -> {jo1.Y:0.00})");
+        }),
+
+        ("sandbox: 3 consecutive Pokes each strictly increase Crate displacement and BodyMass matches View.Mass", () =>
+        {
+            using var s = new SandboxSession();
+            var crate = s.SpawnProp(SandboxPropShape.Box, (0f, 0.30f, 0f), (0.25f, 0.25f, 0.25f), density: 400f, name: "Crate");
+            float mass = s.BodyMass(crate, -1);
+            Check(MathF.Abs(mass - 50f) < 0.5f, $"expected ~50 kg Crate mass, got {mass}");
+
+            var start = s.Entities.Single(e => e.Id == crate);
+            float impulseMag = Math.Clamp(mass * 4.5f, 15f, 5000f);
+            s.Play();
+            float prevDisp = 0f;
+            for (int k = 0; k < 3; k++)
+            {
+                var cur = s.Entities.Single(e => e.Id == crate);
+                s.Poke(crate, -1, new BodyPoint(cur.X, cur.Y, cur.Z), new BodyPoint(0f, impulseMag * 0.12f, -impulseMag));
+                for (int t = 0; t < 15; t++) s.Step();
+                var after = s.Entities.Single(e => e.Id == crate);
+                float disp = MathF.Sqrt((after.X - start.X) * (after.X - start.X) + (after.Z - start.Z) * (after.Z - start.Z));
+                Check(disp > prevDisp + 0.05f, $"poke {k + 1} did not strictly increase displacement ({prevDisp:0.000} -> {disp:0.000})");
+                prevDisp = disp;
+            }
+        }),
+
+        ("sandbox: free Passive Fella stands upright with breathing, drops from Y=3.0 m, and collapses when dead", () =>
+        {
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false, slowScale: 200.0);
+                s.Play();
+                for (int t = 0; t < 360; t++) s.Step();
+                var st1 = s.GetFellaState(fella)!.Value;
+                Check(st1.Pelvis.Y > 0.90f && st1.Head.Y > 1.50f,
+                    $"free Fella did not stay upright after 360 ticks (Pelvis.Y={st1.Pelvis.Y:0.00}, Head.Y={st1.Head.Y:0.00})");
+
+                // Measure breathing motion over 2 s (240 ticks)
+                var minHand = st1.HandL;
+                var maxHand = st1.HandL;
+                var minHead = st1.Head;
+                var maxHead = st1.Head;
+                for (int t = 0; t < 240; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    minHand = new BodyPoint(MathF.Min(minHand.X, st.HandL.X), MathF.Min(minHand.Y, st.HandL.Y), MathF.Min(minHand.Z, st.HandL.Z));
+                    maxHand = new BodyPoint(MathF.Max(maxHand.X, st.HandL.X), MathF.Max(maxHand.Y, st.HandL.Y), MathF.Max(maxHand.Z, st.HandL.Z));
+                    minHead = new BodyPoint(MathF.Min(minHead.X, st.Head.X), MathF.Min(minHead.Y, st.Head.Y), MathF.Min(minHead.Z, st.Head.Z));
+                    maxHead = new BodyPoint(MathF.Max(maxHead.X, st.Head.X), MathF.Max(maxHead.Y, st.Head.Y), MathF.Max(maxHead.Z, st.Head.Z));
+                }
+                float handSpan = MathF.Sqrt((maxHand.X - minHand.X) * (maxHand.X - minHand.X) + (maxHand.Y - minHand.Y) * (maxHand.Y - minHand.Y) + (maxHand.Z - minHand.Z) * (maxHand.Z - minHand.Z));
+                float headSpan = MathF.Sqrt((maxHead.X - minHead.X) * (maxHead.X - minHead.X) + (maxHead.Y - minHead.Y) * (maxHead.Y - minHead.Y) + (maxHead.Z - minHead.Z) * (maxHead.Z - minHead.Z));
+                Check(MathF.Max(handSpan, headSpan) > 0.002f, $"Passive Fella showed no breathing motion over 2 s (hand={handSpan:0.0000}, head={headSpan:0.0000})");
+
+                // Wound major vessels (both carotids + femoral) so blood loss kills Fella -> must collapse to floor (Head.Y < 0.60)
+                int headPart = SeatedPuppet.Plan.PartIndex("Head");
+                int thighLPart = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+                int thighRPart = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right);
+                var v = s.View;
+                foreach (var (part, localPt) in new[]
+                {
+                    (headPart, (0.0778f, -0.0778f, 0f)),
+                    (headPart, (-0.0778f, -0.0778f, 0f)),
+                    (thighLPart, (-0.0495f, 0.12f, 0.0495f)),
+                    (thighRPart, (0.0495f, 0.12f, 0.0495f)),
+                })
+                {
+                    var wp = new BodyPoint(st1.Pelvis.X, st1.Pelvis.Y, st1.Pelvis.Z);
+                    // Raycast or transform via part center from View
+                    for (int lane = 0; lane < v.Count; lane++)
+                    {
+                        if (s.PartOf(v.StableId[lane]) == (fella, part))
+                        {
+                            var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+                            q.Rotate(localPt.Item1, localPt.Item2, localPt.Item3, out float rx, out float ry, out float rz);
+                            wp = new BodyPoint(v.PositionX[lane] + rx, v.PositionY[lane] + ry, v.PositionZ[lane] + rz);
+                            break;
+                        }
+                    }
+                    Check(s.Wound(fella, part, wp, new BodyPoint(0f, 0f, 1f)), $"vessel wound failed on part {part}");
+                }
+                for (int t = 0; t < 4800 && !s.GetFellaState(fella)!.Value.Dead; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Dead, "heavily wounded Fella did not die");
+                for (int t = 0; t < 360; t++) s.Step();
+                var deadSt = s.GetFellaState(fella)!.Value;
+                Check(deadSt.Head.Y < 0.60f, $"dead Fella did not collapse (Head.Y={deadSt.Head.Y:0.00})");
+            }
+
+            // Drop from Y=3.0 m: upright assist must fade above AssistFadeEndY so Fella falls under gravity
+            using (var sDrop = new SandboxSession())
+            {
+                var fella = sDrop.SpawnFella((0f, 3.0f, 0f), FellaBrainKind.Passive, restrained: false);
+                float y0 = sDrop.GetFellaState(fella)!.Value.Pelvis.Y;
+                sDrop.Play();
+                for (int t = 0; t < 120; t++) sDrop.Step();
+                float y1 = sDrop.GetFellaState(fella)!.Value.Pelvis.Y;
+                Check(y0 > 3.8f && y1 < 1.6f, $"free Fella dropped from Y=3.0 m did not fall under gravity ({y0:0.00} -> {y1:0.00})");
+            }
+        }),
+
         ("sandbox: ResetToSetup restores Play-mode ReleaseFellaRestraints, moved props, and clears blood", () =>
         {
             using var s = new SandboxSession();
