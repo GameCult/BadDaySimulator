@@ -26,6 +26,12 @@ public partial class EditorMain : Node3D
 {
     private const float PickRayLength = 40f;
     private const float EmitterPickRadius = 0.18f;
+    private const float KnifeMinDragStepPx = 4f;
+    private const float KnifeSampleSpacingPx = 8f;
+    private const int KnifeMaxSamplesPerMove = 32;
+    private const float KnifeSamePartSpacingM = 0.08f;
+    private const float KnifeReenterAirPx = 16f;
+    private const ulong KnifeSoundCooldownMsec = 70;
 
     public readonly record struct PickHit(
         bool Hit,
@@ -67,6 +73,15 @@ public partial class EditorMain : Node3D
     private int _weldSourcePartIndex = -1;
     private Vector3 _weldSourcePoint;
 
+    private bool _knifeDragging;
+    private Vector2 _knifeLastScreenPos;
+    private string? _knifeLastCutEntityId;
+    private int _knifeLastCutPartIndex = -1;
+    private Vector3 _knifeLastCutWorldPoint;
+    private float _knifeAirDistancePx;
+    private bool _hasKnifeSound;
+    private ulong _lastKnifeSoundMsec;
+
     private int _spawnRingIndex;
 
     public string? StorePath { get; set; }
@@ -87,7 +102,7 @@ public partial class EditorMain : Node3D
     public Vector2 SnapRes { get; private set; }
     public string StatusMessage { get; private set; } = "Ready";
     public string ActiveStorePath { get; private set; } = string.Empty;
-    public bool HasActiveViewportDrag => _grabbing || _dragEntityId is not null || (_camera?.IsDragging ?? false);
+    public bool HasActiveViewportDrag => _grabbing || _dragEntityId is not null || _knifeDragging || (_camera?.IsDragging ?? false);
 
     public override void _Ready()
     {
@@ -546,6 +561,7 @@ public partial class EditorMain : Node3D
             _session?.EndGrab();
             _grabbing = false;
         }
+        EndKnifeDrag();
         _dragEntityId = null;
         _fellaDragDelta = Vector3.Zero;
         _weldSourceEntityId = null;
@@ -1045,6 +1061,25 @@ public partial class EditorMain : Node3D
         return best;
     }
 
+    public PickHit PickForKnife(Vector2 screenPoint)
+    {
+        if (_session is null) return default;
+        var physHit = PickAt(screenPoint, includeMarkers: false);
+        var origin = _camera.ProjectRayOrigin(screenPoint);
+        var dir = _camera.ProjectRayNormal(screenPoint);
+        float maxDist = physHit.Hit ? physHit.Distance : PickRayLength;
+
+        if (_bodies.TryPickSkin(origin, dir, maxDist, out var entityId, out int partIndex, out var point, out var normal, out float distance)
+            && entityId is not null)
+        {
+            if (physHit.Hit && !physHit.IsGround && physHit.EntityId == entityId && physHit.PartIndex == partIndex)
+                return physHit;
+            return new PickHit(true, false, entityId, partIndex, SandboxEntityKind.Fella, point, normal, distance);
+        }
+
+        return physHit;
+    }
+
     public override void _UnhandledInput(InputEvent e)
     {
         if (_session is null) return;
@@ -1124,7 +1159,7 @@ public partial class EditorMain : Node3D
                 break;
 
             case InputEventMouseMotion motion:
-                HandleMouseMove(motion.Position, motion.ShiftPressed);
+                HandleMouseMove(motion.Position, motion.ShiftPressed, motion.ButtonMask);
                 break;
 
             case InputEventMouseButton { Pressed: false, ButtonIndex: MouseButton.Left }:
@@ -1233,20 +1268,14 @@ public partial class EditorMain : Node3D
 
             case EditorTool.Knife:
             {
-                var hit = PickAt(screenPos, includeMarkers: false);
-                if (!hit.Hit || hit.IsGround || hit.EntityId is null || hit.PartIndex < 0)
-                {
-                    SetStatus("Knife: click a Fella body part to cut");
-                    return;
-                }
-                SelectedEntityId = hit.EntityId;
-                SelectedJointId = null;
-                bool cut = _session.Wound(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z), WoundTool.Knife);
-                if (cut)
-                    _audio.PlayOneShot(OneShotSoundKind.KnifeSlash, hit.Point);
+                _knifeDragging = true;
+                _knifeLastScreenPos = screenPos;
+                _knifeLastCutEntityId = null;
+                _knifeLastCutPartIndex = -1;
+                _knifeLastCutWorldPoint = Vector3.Zero;
+                _knifeAirDistancePx = 0f;
+                TryKnifeCutAt(screenPos, isStab: true, stepPx: 0f);
                 Present(teleport: false);
-                var part = SeatedPuppet.Plan.Parts[hit.PartIndex];
-                SetStatus(cut ? $"Cut {hit.EntityId} ({part.Label})" : $"Cut missed tissue on {part.Label}");
                 break;
             }
 
@@ -1318,9 +1347,35 @@ public partial class EditorMain : Node3D
         }
     }
 
-    private void HandleMouseMove(Vector2 screenPos, bool shiftPressed)
+    private void HandleMouseMove(Vector2 screenPos, bool shiftPressed, MouseButtonMask buttonMask)
     {
         if (_session is null) return;
+
+        if (_knifeDragging)
+        {
+            if ((buttonMask & MouseButtonMask.Left) == 0)
+            {
+                EndKnifeDrag();
+                return;
+            }
+
+            var delta = screenPos - _knifeLastScreenPos;
+            float segLen = delta.Length();
+            if (segLen < KnifeMinDragStepPx) return;
+
+            int steps = Math.Clamp((int)MathF.Ceiling(segLen / KnifeSampleSpacingPx), 1, KnifeMaxSamplesPerMove);
+            float stepPx = segLen / steps;
+            bool anyCut = false;
+            for (int i = 1; i <= steps; i++)
+            {
+                var sample = _knifeLastScreenPos.Lerp(screenPos, (float)i / steps);
+                if (TryKnifeCutAt(sample, isStab: false, stepPx))
+                    anyCut = true;
+            }
+            _knifeLastScreenPos = screenPos;
+            if (anyCut) Present(teleport: false);
+            return;
+        }
 
         if (_grabbing)
         {
@@ -1381,6 +1436,7 @@ public partial class EditorMain : Node3D
 
     private void HandleLeftRelease()
     {
+        EndKnifeDrag();
         if (_grabbing)
         {
             _session?.EndGrab();
@@ -1511,6 +1567,79 @@ public partial class EditorMain : Node3D
         return true;
     }
 
+    private bool TryKnifeCutAt(Vector2 screenPos, bool isStab, float stepPx)
+    {
+        if (_session is null) return false;
+
+        var hit = PickForKnife(screenPos);
+        if (!hit.Hit || hit.IsGround || hit.EntityId is null || hit.PartIndex < 0 ||
+            (hit.Kind ?? GetEntityLiveDef(hit.EntityId)?.Kind) != SandboxEntityKind.Fella)
+        {
+            if (isStab)
+                SetStatus("Knife: click or drag across a Fella body part to cut");
+            else
+                _knifeAirDistancePx += stepPx;
+            return false;
+        }
+
+        bool reenteredFromAir = _knifeAirDistancePx >= KnifeReenterAirPx;
+        _knifeAirDistancePx = 0f;
+
+        if (!isStab && !reenteredFromAir &&
+            _knifeLastCutEntityId == hit.EntityId &&
+            _knifeLastCutPartIndex == hit.PartIndex &&
+            hit.Point.DistanceTo(_knifeLastCutWorldPoint) < KnifeSamePartSpacingM)
+        {
+            return false;
+        }
+
+        if (isStab || _knifeLastCutEntityId is null)
+        {
+            SelectedEntityId = hit.EntityId;
+            SelectedJointId = null;
+        }
+
+        bool cut = _session.Wound(
+            hit.EntityId,
+            hit.PartIndex,
+            new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z),
+            new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z),
+            WoundTool.Knife);
+
+        _knifeLastCutEntityId = hit.EntityId;
+        _knifeLastCutPartIndex = hit.PartIndex;
+        _knifeLastCutWorldPoint = hit.Point;
+
+        var part = SeatedPuppet.Plan.Parts[hit.PartIndex];
+        if (cut)
+        {
+            ulong now = Time.GetTicksMsec();
+            if (isStab || !_hasKnifeSound || now - _lastKnifeSoundMsec >= KnifeSoundCooldownMsec)
+            {
+                _audio.PlayOneShot(OneShotSoundKind.KnifeSlash, hit.Point);
+                _hasKnifeSound = true;
+                _lastKnifeSoundMsec = now;
+            }
+            SetStatus($"Cut {hit.EntityId} ({part.Label})");
+            return true;
+        }
+
+        bool isDead = _session.GetFellaState(hit.EntityId) is { Dead: true };
+        SetStatus(isDead
+            ? $"Cannot cut {hit.EntityId}: dead"
+            : $"Cannot cut {hit.EntityId} ({part.Label}): physiology full (64/64)");
+        return false;
+    }
+
+    private void EndKnifeDrag()
+    {
+        _knifeDragging = false;
+        _knifeLastCutEntityId = null;
+        _knifeLastCutPartIndex = -1;
+        _knifeLastCutWorldPoint = Vector3.Zero;
+        _knifeAirDistancePx = 0f;
+    }
+
     private void CancelInteractions()
     {
         if (_grabbing)
@@ -1518,6 +1647,7 @@ public partial class EditorMain : Node3D
             _session?.EndGrab();
             _grabbing = false;
         }
+        EndKnifeDrag();
         _dragEntityId = null;
         _fellaDragDelta = Vector3.Zero;
         _weldSourceEntityId = null;

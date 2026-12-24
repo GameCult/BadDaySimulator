@@ -86,6 +86,31 @@ public partial class BodyRenderer : Node3D
         return null;
     }
 
+    /// <summary>Raycasts all live <see cref="FellaSkin"/> meshes, returning the closest hit strictly nearer than <paramref name="maxDist"/>.</summary>
+    public bool TryPickSkin(Vector3 origin, Vector3 dir, float maxDist, out string? entityId, out int partIndex, out Vector3 point, out Vector3 normal, out float distance)
+    {
+        entityId = null;
+        partIndex = -1;
+        point = default;
+        normal = default;
+        distance = maxDist;
+        bool any = false;
+
+        foreach (var (id, skin) in _skins)
+        {
+            if (skin.TryRaycast(origin, dir, distance, out int part, out var pt, out var nm, out float d))
+            {
+                any = true;
+                entityId = id;
+                partIndex = part;
+                point = pt;
+                normal = nm;
+                distance = d;
+            }
+        }
+        return any;
+    }
+
     /// <summary>Makes the carriers and skins match the live lanes (creates the missing, frees the gone, poses every one). <paramref name="teleport"/> skips interpolation from the previous pose.</summary>
     public void Sync(in Box3DSoaView view, bool teleport = false)
     {

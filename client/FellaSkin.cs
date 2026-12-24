@@ -526,6 +526,67 @@ public partial class FellaSkin : Node3D
         RenderingServer.MeshSurfaceUpdateAttributeRegion(_rid, 0, 0, _attrData);
     }
 
+    /// <summary>
+    /// Raycasts against the deformed world-space skin triangles, returning the closest hit strictly nearer than <paramref name="maxDist"/>.
+    /// Zero-alloc; uses AABB coarse rejection and Möller–Trumbore intersection.
+    /// </summary>
+    public bool TryRaycast(Vector3 origin, Vector3 dir, float maxDist, out int ownerPart, out Vector3 point, out Vector3 normal, out float distance)
+    {
+        ownerPart = -1;
+        point = default;
+        normal = default;
+        distance = 0f;
+
+        if (_t is null || _bounds is not { } bounds || _indices.Length == 0 || maxDist <= 0f)
+            return false;
+        if (!bounds.HasPoint(origin) && !bounds.IntersectsSegment(origin, origin + dir * maxDist))
+            return false;
+
+        const float eps = 1e-7f;
+        float bestT = maxDist;
+        int bestK = -1;
+        Vector3 bestNormal = default;
+
+        for (int k = 0; k + 2 < _indices.Length; k += 3)
+        {
+            Vector3 p0 = _drawn[_indices[k]];
+            Vector3 p1 = _drawn[_indices[k + 1]];
+            Vector3 p2 = _drawn[_indices[k + 2]];
+
+            Vector3 e1 = p1 - p0;
+            Vector3 e2 = p2 - p0;
+            Vector3 pvec = dir.Cross(e2);
+            float det = e1.Dot(pvec);
+            if (MathF.Abs(det) < eps) continue;
+
+            float invDet = 1f / det;
+            Vector3 tvec = origin - p0;
+            float u = tvec.Dot(pvec) * invDet;
+            if (u < 0f || u > 1f) continue;
+
+            Vector3 qvec = tvec.Cross(e1);
+            float v = dir.Dot(qvec) * invDet;
+            if (v < 0f || u + v > 1f) continue;
+
+            float t = e2.Dot(qvec) * invDet;
+            if (t >= 0f && t < bestT)
+            {
+                bestT = t;
+                bestK = k;
+                bestNormal = FaceNormal(p0, p1, p2);
+            }
+        }
+
+        if (bestK < 0) return false;
+
+        ownerPart = _ownerPart[_indices[bestK]];
+        point = origin + dir * bestT;
+        if (bestNormal.Dot(dir) > 0f) bestNormal = -bestNormal;
+        normal = bestNormal;
+        distance = bestT;
+        return true;
+    }
+
     private static Vector3 FaceNormal(Vector3 p0, Vector3 p1, Vector3 p2)
     {
         var n = (p2 - p0).Cross(p1 - p0);
