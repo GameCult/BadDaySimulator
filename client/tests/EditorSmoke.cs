@@ -770,6 +770,125 @@ public partial class EditorSmoke : Godot.Node
             Check(session.SeveredJointMask(freeFellaId) == 0u, "Reset after Wrist.Left sever did not clear SeveredJointMask");
             var resetWristSkin = _editor.Bodies.SkinOf(freeFellaId)!;
             Check(resetWristSkin.RingGap() * 1e6 < 195.0, $"Reset after Wrist.Left sever left stale ring (RingGap={resetWristSkin.RingGap() * 1e6:F1} um)");
+            Check(resetWristSkin.VisibleStumpCapCount == 0, $"intact Fella has VisibleStumpCapCount={resetWristSkin.VisibleStumpCapCount}");
+
+            // P6: Spine sever kills Fella, reveals 2 rigidly attached Spine caps matching pose * invCreation,
+            // and post-mortem Neck sever + corpse skin stain + detached-arm Shoulder.Left -> Elbow.Left sever work cleanly.
+            static Transform3D CreationInverseOf(int partIdx)
+            {
+                var def = SeatedPuppet.Plan.Parts[partIdx];
+                return new Transform3D(new Basis(new Quaternion(def.Rotation.X, def.Rotation.Y, def.Rotation.Z, def.Rotation.W)),
+                    new Vector3(def.Position.X, def.Position.Y, def.Position.Z)).AffineInverse();
+            }
+            static bool TransformsClose(Transform3D a, Transform3D b, float posTol = 2e-3f, float rotTol = 2e-3f)
+            {
+                if (a.Origin.DistanceTo(b.Origin) > posTol) return false;
+                for (int c = 0; c < 3; c++)
+                    if (a.Basis[c].DistanceTo(b.Basis[c]) > rotTol) return false;
+                return true;
+            }
+
+            InvokeCmd(ui, "cmd.spawn.fella");
+            string p6OtherFellaId = _editor.SelectedEntityId!;
+            session.SetEntityTransform(p6OtherFellaId, (1.5f, 0f, 0f), (0f, 0f, 0f, 1f));
+            await Frames(1);
+
+            int p6PelvisPart = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int p6TorsoPart = SeatedPuppet.Plan.PartIndex("Torso");
+            int p6HeadPart = SeatedPuppet.Plan.PartIndex("Head");
+            int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+            int spineJoint = SeatedPuppet.Plan.JointIndex("Spine");
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            int shoulderJointL = SeatedPuppet.Plan.JointIndex("Shoulder", Lodur.Side.Left);
+            int elbowJointL = SeatedPuppet.Plan.JointIndex("Elbow", Lodur.Side.Left);
+
+            var torsoPos = _editor.Bodies.EntityPoseOf(freeFellaId, p6TorsoPart)!.Value.Origin;
+            var torsoHit = session.Raycast(new BodyPoint(torsoPos.X, torsoPos.Y, torsoPos.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+            Check(torsoHit is { PartIndex: var thp } && thp == p6TorsoPart, "raycast missed Torso for P6 Spine sever");
+            if (torsoHit is { } th)
+            {
+                for (int c = 0; c < 5; c++)
+                    Check(session.Wound(freeFellaId, p6TorsoPart, th.Point, th.Normal, WoundTool.Knife), $"Spine sever knife {c} refused");
+            }
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await PhysicsFrames(20);
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await Frames(2);
+
+            uint spineMask = session.SeveredJointMask(freeFellaId);
+            var p6Skin = _editor.Bodies.SkinOf(freeFellaId)!;
+            var p6OtherSkin = _editor.Bodies.SkinOf(p6OtherFellaId)!;
+            Check(session.GetFellaState(freeFellaId) is { Dead: true }, "Spine sever did not kill Fella");
+            Check((spineMask & (1u << spineJoint)) != 0u, "Spine sever did not set Spine joint bit");
+            Check(p6Skin.VisibleStumpCapCount == 2 * System.Numerics.BitOperations.PopCount(spineMask),
+                $"Spine sever VisibleStumpCapCount={p6Skin.VisibleStumpCapCount}, expected {2 * System.Numerics.BitOperations.PopCount(spineMask)}");
+            Check(p6Skin.IsStumpCapVisible(spineJoint, false) && p6Skin.IsStumpCapVisible(spineJoint, true),
+                "Spine parent/child stump caps not both visible");
+            Check(p6OtherSkin.VisibleStumpCapCount == 0 && session.SeveredJointMask(p6OtherFellaId) == 0u,
+                $"multi-Fella isolation broken on intact second Fella (caps={p6OtherSkin.VisibleStumpCapCount}, mask={session.SeveredJointMask(p6OtherFellaId)})");
+
+            var expectedPelvisCap = _editor.Bodies.EntityPoseOf(freeFellaId, p6PelvisPart)!.Value * CreationInverseOf(p6PelvisPart);
+            var expectedTorsoCap = _editor.Bodies.EntityPoseOf(freeFellaId, p6TorsoPart)!.Value * CreationInverseOf(p6TorsoPart);
+            Check(p6Skin.StumpCapTransform(spineJoint, false) is { } pCap && TransformsClose(pCap, expectedPelvisCap),
+                $"Pelvis Spine cap transform did not match pose * invCreation");
+            Check(p6Skin.StumpCapTransform(spineJoint, true) is { } tCap && TransformsClose(tCap, expectedTorsoCap),
+                $"Torso Spine cap transform did not match pose * invCreation");
+
+            // Active-cap raycasting: ray straight into Pelvis Spine cap center hits p6PelvisPart (not empty air)
+            var spineAnchor = SeatedPuppet.Plan.Joints[spineJoint].Anchor;
+            var spineAnchorRest = new Vector3(spineAnchor.X, spineAnchor.Y, spineAnchor.Z);
+            var pelvisCapNormalW = (expectedPelvisCap.Basis * Vector3.Up).Normalized();
+            var pelvisCapRayOrigin = expectedPelvisCap * spineAnchorRest + pelvisCapNormalW * 0.015f;
+            bool capHit = p6Skin.TryRaycast(pelvisCapRayOrigin, -pelvisCapNormalW, 0.04f, out int capHitPart, out _, out _, out float capHitDist);
+            Check(capHit && capHitPart == p6PelvisPart && capHitDist < 0.035f,
+                $"TryRaycast missed Pelvis Spine stump cap (hit={capHit}, part={capHitPart}, dist={capHitDist:F4})");
+
+            // Post-mortem Neck cut/sever + corpse skin stain + detached arm Shoulder.Left -> Elbow.Left sever
+            int stainsBeforePostMortem = p6Skin.StainedVertexCount();
+            var headPoseNow = _editor.Bodies.EntityPoseOf(freeFellaId, p6HeadPart)!.Value;
+            var headHitPt = headPoseNow * new Vector3(0f, -0.07f, 0.06f);
+            var headHitNm = (headPoseNow.Basis * Vector3.Back).Normalized();
+            for (int c = 0; c < 5; c++)
+                Check(session.Wound(freeFellaId, p6HeadPart, new BodyPoint(headHitPt.X, headHitPt.Y, headHitPt.Z), new BodyPoint(headHitNm.X, headHitNm.Y, headHitNm.Z), WoundTool.Knife),
+                    $"post-mortem Neck knife {c} refused");
+
+            var upperArmPoseNow = _editor.Bodies.EntityPoseOf(freeFellaId, upperArmL)!.Value;
+            var upperArmNm = (upperArmPoseNow.Basis * Vector3.Right).Normalized();
+            for (int c = 0; c < 4; c++)
+                Check(session.Wound(freeFellaId, upperArmL, new BodyPoint(upperArmPoseNow.Origin.X, upperArmPoseNow.Origin.Y, upperArmPoseNow.Origin.Z),
+                    new BodyPoint(upperArmNm.X, upperArmNm.Y, upperArmNm.Z), WoundTool.Knife),
+                    $"post-mortem UpperArm.Left knife {c} refused");
+
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await PhysicsFrames(20);
+            await Frames(2);
+
+            uint postMortemMask = session.SeveredJointMask(freeFellaId);
+            Check((postMortemMask & (1u << neckJoint)) != 0u, "post-mortem Neck cuts did not sever Neck");
+            Check((postMortemMask & (1u << shoulderJointL)) != 0u, "post-mortem UpperArm.Left cuts did not sever Shoulder.Left");
+            Check(p6Skin.StainedVertexCount() > stainsBeforePostMortem || p6Skin.MaxStain() > 0f,
+                $"post-mortem corpse cuts did not stain FellaSkin (stains {stainsBeforePostMortem} -> {p6Skin.StainedVertexCount()}, max={p6Skin.MaxStain():F3})");
+
+            // Detached-limb LowerArm.Left sever after Shoulder.Left is already severed
+            var detachedArmPoseNow = _editor.Bodies.EntityPoseOf(freeFellaId, lowerArmL)!.Value;
+            var detachedArmNm = (detachedArmPoseNow.Basis * Vector3.Right).Normalized();
+            for (int c = 0; c < 3; c++)
+                Check(session.Wound(freeFellaId, lowerArmL, new BodyPoint(detachedArmPoseNow.Origin.X, detachedArmPoseNow.Origin.Y, detachedArmPoseNow.Origin.Z),
+                    new BodyPoint(detachedArmNm.X, detachedArmNm.Y, detachedArmNm.Z), WoundTool.Knife),
+                    $"detached-arm LowerArm.Left knife {c} refused");
+            await PhysicsFrames(20);
+            await Frames(2);
+
+            uint detachedMask = session.SeveredJointMask(freeFellaId);
+            Check((detachedMask & (1u << elbowJointL)) != 0u, "detached-arm LowerArm.Left cuts did not sever Elbow.Left");
+            Check(p6Skin.VisibleStumpCapCount == 2 * System.Numerics.BitOperations.PopCount(detachedMask),
+                $"detached-arm VisibleStumpCapCount={p6Skin.VisibleStumpCapCount}, expected {2 * System.Numerics.BitOperations.PopCount(detachedMask)}");
+
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(2);
+            Check(session.SeveredJointMask(freeFellaId) == 0u, "Reset after P6 severs did not clear SeveredJointMask");
+            var resetP6Skin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check(resetP6Skin.VisibleStumpCapCount == 0, $"Reset after P6 severs left VisibleStumpCapCount={resetP6Skin.VisibleStumpCapCount}");
         }
 
         InvokeCmd(ui, "cmd.timescale.1_0");

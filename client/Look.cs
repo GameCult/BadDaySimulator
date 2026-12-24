@@ -37,10 +37,16 @@ public static class Look
     /// <summary>The chamber's light at full glow (it reaches 0.9 m): added per vertex to the key and the ambient.</summary>
     public const float GlowLightEnergy = 4f;
 
-    private static ImageTexture? _skinTexture, _tileTexture, _propTexture;
+    private static ImageTexture? _skinTexture, _tileTexture, _propTexture, _stumpTexture, _stumpExtremityTexture;
 
     /// <summary>The skin: 8 x 8 texels of <see cref="Skin"/> with a little noise.</summary>
     public static ImageTexture SkinTexture => _skinTexture ??= Noise(8, 8, Skin, 0.035f, 7);
+
+    /// <summary>32 x 32 radial cross-section tissue strip for stump caps with subcutis fat (marrow -> bone -> periosteum -> striated muscle -> fat -> dermis -> skin).</summary>
+    public static ImageTexture StumpTexture => _stumpTexture ??= RadialTissue(hasFat: true, 19);
+
+    /// <summary>32 x 32 radial cross-section tissue strip for extremity stump caps without fat (Foot, Palm, Thumb, Fingers).</summary>
+    public static ImageTexture StumpExtremityTexture => _stumpExtremityTexture ??= RadialTissue(hasFat: false, 23);
 
     /// <summary>The floor's tile: 32 x 32 texels of <see cref="Scenery"/> with noise and a texel of grout on two edges.</summary>
     public static ImageTexture TileTexture => _tileTexture ??= Noise(32, 32, Scenery, 0.02f, 11, (x, y) => x == 0 || y == 0, Grout);
@@ -134,6 +140,46 @@ public static class Look
                 image.SetPixel(x, y, handle ? grip : across > half - 1f || along < 1f ? edge : steel);
             }
         return image;
+    }
+
+    private static ImageTexture RadialTissue(bool hasFat, ulong seed)
+    {
+        const int size = 32;
+        var rng = new RandomNumberGenerator { Seed = seed };
+        var image = Image.CreateEmpty(size, size, false, Image.Format.Rgb8);
+        var marrow = new Color(0.28f, 0.05f, 0.06f);
+        var bone = new Color(0.88f, 0.84f, 0.72f);
+        var periosteum = new Color(0.20f, 0.03f, 0.04f);
+        var muscle = new Color(0.48f, 0.07f, 0.08f);
+        var fascia = new Color(0.62f, 0.22f, 0.20f);
+        var fat = new Color(0.92f, 0.82f, 0.42f);
+        var dermis = new Color(0.56f, 0.04f, 0.05f);
+        int muscleEnd = hasFat ? 24 : 27;
+
+        for (int y = 0; y < size; y++)
+        {
+            bool fascicle = (y & 3) == 0;
+            for (int x = 0; x < size; x++)
+            {
+                Color c;
+                float spread;
+                if (x <= 2) { c = marrow; spread = 0.03f; }
+                else if (x <= 7) { c = bone; spread = 0.025f; }
+                else if (x <= 9) { c = periosteum; spread = 0.02f; }
+                else if (x <= muscleEnd)
+                {
+                    c = fascicle ? fascia : muscle;
+                    spread = 0.04f;
+                }
+                else if (hasFat && x <= 27) { c = fat; spread = 0.035f; }
+                else if (x <= 29) { c = dermis; spread = 0.025f; }
+                else { c = Skin; spread = 0.035f; }
+
+                float k = rng.RandfRange(-spread, spread);
+                image.SetPixel(x, y, new Color(Math.Clamp(c.R + k, 0, 1), Math.Clamp(c.G + k, 0, 1), Math.Clamp(c.B + k, 0, 1)));
+            }
+        }
+        return ImageTexture.CreateFromImage(image);
     }
 
     private static ImageTexture Noise(int w, int h, Color baseColour, float spread, ulong seed, Func<int, int, bool>? grouted = null, Color? groutColour = null)

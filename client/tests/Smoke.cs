@@ -251,6 +251,7 @@ public partial class Smoke : Node
         Check(office.SeveredJointMask != 0u, "3x Knife on LowerArm.Left in Main.tscn did not sever Elbow.Left");
         Check(_main.Bodies.Skin.BridgedVertexCount() == 0, $"Main.tscn severed skin had {_main.Bodies.Skin.BridgedVertexCount()} bridged vertices");
         Check(_main.Bodies.Skin.RingGap() > 0.01f, $"Main.tscn severed FellaSkin did not split (RingGap={_main.Bodies.Skin.RingGap():0.0000} m)");
+        Check(_main.Bodies.Skin.VisibleStumpCapCount == 2, $"Main.tscn Elbow.Left sever left VisibleStumpCapCount={_main.Bodies.Skin.VisibleStumpCapCount} (expected 2)");
 
         // Back to the chamber: the office run is gone and the chamber is drawn.
         Hud.ScenarioPicker.Select((int)Scenario.Chamber);
@@ -262,6 +263,7 @@ public partial class Smoke : Node
         Check(_main.Bodies.Skin.RingGap() * 1e6 < RingGapMicrometres, $"switching back left split FellaSkin ring ({_main.Bodies.Skin.RingGap() * 1e6:F1} um)");
         Check(_main.Bodies.Skin.StainedVertexCount() == 0 && _main.Bodies.Skin.MaxStain() == 0f,
             $"switching back left FellaSkin stained (count={_main.Bodies.Skin.StainedVertexCount()}, max={_main.Bodies.Skin.MaxStain():F3})");
+        Check(_main.Bodies.Skin.VisibleStumpCapCount == 0, $"switching back left {_main.Bodies.Skin.VisibleStumpCapCount} visible stump caps");
         Check(_main.Blood.PatchCount == 0, $"switching back left {_main.Blood.PatchCount} blood patches");
         Check(_main.Chamber.Visible, "the chamber is hidden after switching back");
         Check(_main.Audio.IsAmbientPlaying("pain-box") && !_main.Audio.IsAmbientPlaying("printer") && !_main.Audio.IsAmbientPlaying("desk-phone"),

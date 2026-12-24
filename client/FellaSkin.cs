@@ -22,6 +22,16 @@ public partial class FellaSkin : Node3D
     private const int NormalBytes = 8;    // octahedral normal and tangent, four 16-bit values each vertex; the tangent is never written
     private const int AttrBytes = 12;     // RGBA8 color (4 bytes) + float2 UV (8 bytes)
 
+    private sealed class CapTemplate
+    {
+        public required int JointIndex;
+        public required int OwnerPart;
+        public required bool HasFat;
+        public required ArrayMesh Mesh;
+        public required Vector3[] Vertices;
+        public required Vector3 PlaneNormal;
+    }
+
     private sealed class SkinTemplate
     {
         public required Vector3[] Rest;
@@ -37,6 +47,9 @@ public partial class FellaSkin : Node3D
         public required int[] Owned;
         public required Transform3D[] Creation;
         public required Transform3D[] InverseCreation;
+        public required CapTemplate[] Caps;
+        public required ShaderMaterial CapMaterialFat;
+        public required ShaderMaterial CapMaterialNoFat;
     }
 
     private static SkinTemplate? _template;
@@ -48,6 +61,7 @@ public partial class FellaSkin : Node3D
     private int[] _partA = Array.Empty<int>(), _partB = Array.Empty<int>(), _ownerPart = Array.Empty<int>();
     private float[] _weightA = Array.Empty<float>(), _weightB = Array.Empty<float>();
     private uint _severedMask;
+    private MeshInstance3D?[] _capNodes = Array.Empty<MeshInstance3D?>();
     private int[][] _rings = Array.Empty<int[]>();
     private int[] _owned = Array.Empty<int>();
     private Transform3D[] _creation = Array.Empty<Transform3D>();
@@ -93,6 +107,32 @@ public partial class FellaSkin : Node3D
 
     /// <summary>How many vertices part <paramref name="part"/> owns (the copies of joint-ring vertices count for the part each is emitted for).</summary>
     public int OwnedVertices(int part) => _owned[part];
+
+    /// <summary>Number of currently visible stump-cap MeshInstance3D nodes on this skin instance.</summary>
+    public int VisibleStumpCapCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _capNodes.Length; i++)
+                if (_capNodes[i] is { Visible: true }) count++;
+            return count;
+        }
+    }
+
+    /// <summary>True when the stump cap for (<paramref name="jointIndex"/>, <paramref name="childSide"/>) is currently instantiated and visible.</summary>
+    public bool IsStumpCapVisible(int jointIndex, bool childSide)
+    {
+        int idx = 2 * jointIndex + (childSide ? 1 : 0);
+        return (uint)idx < (uint)_capNodes.Length && _capNodes[idx] is { Visible: true };
+    }
+
+    /// <summary>Current local Transform of the visible stump cap for (<paramref name="jointIndex"/>, <paramref name="childSide"/>), or null if hidden/uncreated.</summary>
+    public Transform3D? StumpCapTransform(int jointIndex, bool childSide)
+    {
+        int idx = 2 * jointIndex + (childSide ? 1 : 0);
+        return (uint)idx < (uint)_capNodes.Length && _capNodes[idx] is { Visible: true } node ? node.Transform : null;
+    }
 
     /// <summary>Number of vertices whose live weights reference a bone outside their owner's unsevered connected component.</summary>
     public int BridgedVertexCount()
@@ -235,6 +275,23 @@ public partial class FellaSkin : Node3D
             inverseCreation[p] = frame.AffineInverse();
         }
 
+        var physPlan = PhysiologyPlans.Humanoid();
+        int[] stackOf = physPlan.Resolve(plan);
+        var partHasFat = new bool[plan.Parts.Count];
+        for (int p = 0; p < plan.Parts.Count; p++)
+        {
+            foreach (var tissue in physPlan.Parts[stackOf[p]].Tissues)
+            {
+                if (string.Equals(tissue.Label, "Fat", StringComparison.Ordinal))
+                {
+                    partHasFat[p] = true;
+                    break;
+                }
+            }
+        }
+
+        var caps = BuildCapTemplates(plan, rest, indices.ToArray(), ownerPart.ToArray(), byPosition, creation, partHasFat);
+
         _template = new SkinTemplate
         {
             Rest = rest,
@@ -250,8 +307,246 @@ public partial class FellaSkin : Node3D
             Owned = ownedCounts,
             Creation = creation,
             InverseCreation = inverseCreation,
+            Caps = caps,
+            CapMaterialFat = Look.Ps1(Look.StumpTexture, Colors.White),
+            CapMaterialNoFat = Look.Ps1(Look.StumpExtremityTexture, Colors.White),
         };
         return _template;
+    }
+
+    private static CapTemplate[] BuildCapTemplates(
+        BodyPlan plan,
+        Vector3[] rest,
+        int[] indices,
+        int[] ownerPart,
+        Dictionary<Vector3, List<int>> byPosition,
+        Transform3D[] creation,
+        bool[] partHasFat)
+    {
+        var halfEdges = new HashSet<(int Part, Vector3 A, Vector3 B)>();
+        for (int k = 0; k + 2 < indices.Length; k += 3)
+        {
+            int i0 = indices[k], i1 = indices[k + 1], i2 = indices[k + 2];
+            int part = ownerPart[i0];
+            if (ownerPart[i1] != part || ownerPart[i2] != part)
+                throw new InvalidOperationException($"{ResourceName}: triangle {k / 3} spans multiple owner parts");
+            Vector3 p0 = rest[i0], p1 = rest[i1], p2 = rest[i2];
+            if (!halfEdges.Add((part, p0, p1)) || !halfEdges.Add((part, p1, p2)) || !halfEdges.Add((part, p2, p0)))
+                throw new InvalidOperationException($"{ResourceName}: non-manifold duplicate half-edge in part {part}");
+        }
+
+        var boundaryByPair = new Dictionary<(int Owner, int Other), List<(Vector3 A, Vector3 B)>>();
+        int totalBoundaryEdges = 0;
+        foreach (var (part, a, b) in halfEdges)
+        {
+            if (halfEdges.Contains((part, b, a))) continue;
+            totalBoundaryEdges++;
+
+            int sharedOther = -1;
+            var listA = byPosition[a];
+            var listB = byPosition[b];
+            for (int ia = 0; ia < listA.Count; ia++)
+            {
+                int oa = ownerPart[listA[ia]];
+                if (oa == part) continue;
+                for (int ib = 0; ib < listB.Count; ib++)
+                {
+                    if (ownerPart[listB[ib]] != oa) continue;
+                    if (sharedOther >= 0 && sharedOther != oa)
+                        throw new InvalidOperationException($"{ResourceName}: boundary edge in part {part} touches multiple parts ({sharedOther}, {oa})");
+                    sharedOther = oa;
+                }
+            }
+            if (sharedOther < 0)
+                throw new InvalidOperationException($"{ResourceName}: unclosed boundary edge in part {part} has no paired neighbor part");
+
+            var key = (part, sharedOther);
+            if (!boundaryByPair.TryGetValue(key, out var list))
+                boundaryByPair[key] = list = new List<(Vector3 A, Vector3 B)>();
+            list.Add((a, b));
+        }
+
+        int jointCount = plan.Joints.Count;
+        var caps = new CapTemplate[2 * jointCount];
+        int assignedEdges = 0;
+        for (int j = 0; j < jointCount; j++)
+        {
+            var jd = plan.Joints[j];
+            for (int side = 0; side < 2; side++)
+            {
+                int owner = side == 0 ? jd.Parent : jd.Child;
+                int other = side == 0 ? jd.Child : jd.Parent;
+                if (!boundaryByPair.TryGetValue((owner, other), out var edges) || edges.Count < 3)
+                    throw new InvalidOperationException($"{ResourceName}: missing or degenerate boundary loop for joint {j} ({jd.Label}.{jd.Side}) owner={owner} other={other}");
+                assignedEdges += edges.Count;
+                caps[2 * j + side] = BuildCapForLoop(j, owner, other, partHasFat[owner], edges, creation);
+            }
+        }
+        if (assignedEdges != totalBoundaryEdges)
+            throw new InvalidOperationException($"{ResourceName}: {totalBoundaryEdges - assignedEdges} boundary edges did not map to any plan joint");
+        return caps;
+    }
+
+    private static CapTemplate BuildCapForLoop(
+        int jointIndex,
+        int ownerPart,
+        int otherPart,
+        bool hasFat,
+        List<(Vector3 A, Vector3 B)> edges,
+        Transform3D[] creation)
+    {
+        int n = edges.Count;
+        var next = new Dictionary<Vector3, Vector3>(n);
+        var inDeg = new Dictionary<Vector3, int>(n);
+        for (int i = 0; i < n; i++)
+        {
+            var (a, b) = edges[i];
+            if (!next.TryAdd(a, b))
+                throw new InvalidOperationException($"{ResourceName}: branching vertex in boundary loop joint={jointIndex} owner={ownerPart}");
+            inDeg[b] = inDeg.GetValueOrDefault(b) + 1;
+        }
+        if (inDeg.Count != n)
+            throw new InvalidOperationException($"{ResourceName}: non-manifold vertex count in boundary loop joint={jointIndex} owner={ownerPart}");
+        foreach (int deg in inDeg.Values)
+            if (deg != 1)
+                throw new InvalidOperationException($"{ResourceName}: in-degree != 1 in boundary loop joint={jointIndex} owner={ownerPart}");
+
+        var loop = new Vector3[n];
+        Vector3 cur = edges[0].A;
+        Vector3 centroid = Vector3.Zero;
+        for (int i = 0; i < n; i++)
+        {
+            loop[i] = cur;
+            centroid += cur;
+            cur = next[cur];
+        }
+        if (cur != loop[0])
+            throw new InvalidOperationException($"{ResourceName}: boundary loop has multiple components for joint={jointIndex} owner={ownerPart}");
+        centroid /= n;
+
+        Vector3 newell = Vector3.Zero;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 a = loop[i];
+            Vector3 b = loop[(i + 1) % n];
+            newell.X += (a.Y - b.Y) * (a.Z + b.Z);
+            newell.Y += (a.Z - b.Z) * (a.X + b.X);
+            newell.Z += (a.X - b.X) * (a.Y + b.Y);
+        }
+        float newellLen = newell.Length();
+        if (newellLen <= 1e-8f)
+            throw new InvalidOperationException($"{ResourceName}: degenerate Newell normal for joint={jointIndex} owner={ownerPart}");
+        Vector3 planeNormal = newell / newellLen;
+        Vector3 expectedAxis = creation[otherPart].Origin - creation[ownerPart].Origin;
+        if (planeNormal.Dot(expectedAxis) <= 0f)
+            throw new InvalidOperationException($"{ResourceName}: Newell normal points opposite to creation[other]-creation[owner] for joint={jointIndex} owner={ownerPart}");
+
+        static float MinEdgeSignedMargin(Vector3[] ring, Vector3 cand, Vector3 nrm)
+        {
+            float worst = float.MaxValue;
+            for (int i = 0; i < ring.Length; i++)
+            {
+                Vector3 u = ring[i];
+                Vector3 v = ring[(i + 1) % ring.Length];
+                float edgeLen = (u - v).Length();
+                float signedDist = edgeLen > 1e-8f ? (cand - v).Cross(u - v).Dot(nrm) / edgeLen : 0f;
+                if (signedDist < worst) worst = signedDist;
+            }
+            return worst;
+        }
+
+        Vector3 center = centroid;
+        float centroidMargin = MinEdgeSignedMargin(loop, centroid, planeNormal);
+        if (centroidMargin <= 0f)
+        {
+            Vector3 refAxis = MathF.Abs(planeNormal.Y) < 0.9f ? Vector3.Up : Vector3.Right;
+            Vector3 tangent = refAxis.Cross(planeNormal).Normalized();
+            Vector3 bitangent = planeNormal.Cross(tangent).Normalized();
+            float minU = float.MaxValue, maxU = float.MinValue;
+            float minV = float.MaxValue, maxV = float.MinValue;
+            for (int i = 0; i < n; i++)
+            {
+                float pu = loop[i].Dot(tangent);
+                float pv = loop[i].Dot(bitangent);
+                if (pu < minU) minU = pu;
+                if (pu > maxU) maxU = pu;
+                if (pv < minV) minV = pv;
+                if (pv > maxV) maxV = pv;
+            }
+            float centN = centroid.Dot(planeNormal);
+            float bestMargin = centroidMargin;
+            for (int ix = 0; ix <= 32; ix++)
+            {
+                float cu = Mathf.Lerp(minU, maxU, ix / 32f);
+                for (int iy = 0; iy <= 32; iy++)
+                {
+                    float cv = Mathf.Lerp(minV, maxV, iy / 32f);
+                    Vector3 cand = cu * tangent + cv * bitangent + centN * planeNormal;
+                    float margin = MinEdgeSignedMargin(loop, cand, planeNormal);
+                    if (margin > bestMargin)
+                    {
+                        bestMargin = margin;
+                        center = cand;
+                    }
+                }
+            }
+        }
+
+        const float uCenter = 0.5f / 32f;
+        const float uRim = 31.5f / 32f;
+        var verts = new List<Vector3>(n * 3);
+        var norms = new List<Vector3>(n * 3);
+        var capUvs = new List<Vector2>(n * 3);
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 u = loop[i];
+            Vector3 v = loop[(i + 1) % n];
+            float v0 = i / (float)n;
+            float v1 = (i + 1) / (float)n;
+            float vc = (i + 0.5f) / (float)n;
+            float dot = (center - v).Cross(u - v).Dot(planeNormal);
+            if (dot > 0f)
+            {
+                Vector3 fn = FaceNormal(v, u, center);
+                verts.Add(v); verts.Add(u); verts.Add(center);
+                norms.Add(fn); norms.Add(fn); norms.Add(fn);
+                capUvs.Add(new Vector2(uRim, v1)); capUvs.Add(new Vector2(uRim, v0)); capUvs.Add(new Vector2(uCenter, vc));
+            }
+            else
+            {
+                verts.Add(v); verts.Add(u); verts.Add(center);
+                norms.Add(planeNormal); norms.Add(planeNormal); norms.Add(planeNormal);
+                capUvs.Add(new Vector2(uRim, v1)); capUvs.Add(new Vector2(uRim, v0)); capUvs.Add(new Vector2(uCenter, vc));
+
+                verts.Add(u); verts.Add(v); verts.Add(center);
+                norms.Add(planeNormal); norms.Add(planeNormal); norms.Add(planeNormal);
+                capUvs.Add(new Vector2(uRim, v0)); capUvs.Add(new Vector2(uRim, v1)); capUvs.Add(new Vector2(uCenter, vc));
+            }
+        }
+
+        var vertArr = verts.ToArray();
+        var colors = new Color[vertArr.Length];
+        Array.Fill(colors, Colors.White);
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = vertArr;
+        arrays[(int)Mesh.ArrayType.Normal] = norms.ToArray();
+        arrays[(int)Mesh.ArrayType.TexUV] = capUvs.ToArray();
+        arrays[(int)Mesh.ArrayType.Color] = colors;
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+
+        return new CapTemplate
+        {
+            JointIndex = jointIndex,
+            OwnerPart = ownerPart,
+            HasFat = hasFat,
+            Mesh = mesh,
+            Vertices = vertArr,
+            PlaneNormal = planeNormal,
+        };
     }
 
     public override void _Ready()
@@ -265,7 +560,6 @@ public partial class FellaSkin : Node3D
         _ownerPart = _t.OwnerPart;
         _weightA = _t.WeightA;
         _weightB = _t.WeightB;
-        if (_severedMask != 0u) ApplySeveredMask();
         _rings = _t.Rings;
         _owned = _t.Owned;
         _creation = _t.Creation;
@@ -273,6 +567,8 @@ public partial class FellaSkin : Node3D
         _stain = new float[_rest.Length];
         _skin = new Transform3D[_inverseCreation.Length];
         for (int p = 0; p < _skin.Length; p++) _skin[p] = Transform3D.Identity;
+        _capNodes = new MeshInstance3D?[2 * SeatedPuppet.Plan.Joints.Count];
+        if (_severedMask != 0u) ApplySeveredMask();
 
         int drawCount = _indices.Length;
         var flatVerts = new Vector3[drawCount];
@@ -335,6 +631,8 @@ public partial class FellaSkin : Node3D
             _partB = _t.PartB;
             _weightA = _t.WeightA;
             _weightB = _t.WeightB;
+            for (int i = 0; i < _capNodes.Length; i++)
+                if (_capNodes[i] is { } existing) existing.Visible = false;
             return;
         }
 
@@ -355,6 +653,39 @@ public partial class FellaSkin : Node3D
                 _partB[i] = owner;
                 _weightA[i] = 1f;
                 _weightB[i] = 0f;
+            }
+        }
+
+        int jointCount = Math.Min(SeatedPuppet.Plan.Joints.Count, 32);
+        for (int j = 0; j < jointCount; j++)
+        {
+            bool severed = (_severedMask & (1u << j)) != 0u;
+            for (int side = 0; side < 2; side++)
+            {
+                int capIdx = 2 * j + side;
+                if (severed)
+                {
+                    var cap = _t.Caps[capIdx];
+                    var node = _capNodes[capIdx];
+                    if (node is null)
+                    {
+                        node = new MeshInstance3D
+                        {
+                            Name = $"Cap_{capIdx}",
+                            Mesh = cap.Mesh,
+                            MaterialOverride = cap.HasFat ? _t.CapMaterialFat : _t.CapMaterialNoFat,
+                            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                        };
+                        AddChild(node);
+                        _capNodes[capIdx] = node;
+                    }
+                    node.Transform = _skin[cap.OwnerPart];
+                    node.Visible = true;
+                }
+                else if (_capNodes[capIdx] is { } existing)
+                {
+                    existing.Visible = false;
+                }
             }
         }
     }
@@ -431,6 +762,20 @@ public partial class FellaSkin : Node3D
         {
             _bounds = new Aabb(low, high - low);
             _mesh.CustomAabb = _bounds.Value;
+        }
+        if (_severedMask != 0u)
+        {
+            int jointCount = Math.Min(SeatedPuppet.Plan.Joints.Count, 32);
+            for (int j = 0; j < jointCount; j++)
+            {
+                if ((_severedMask & (1u << j)) == 0u) continue;
+                for (int side = 0; side < 2; side++)
+                {
+                    int capIdx = 2 * j + side;
+                    if (_capNodes[capIdx] is { } node)
+                        node.Transform = _skin[_t.Caps[capIdx].OwnerPart];
+                }
+            }
         }
     }
 
@@ -546,6 +891,7 @@ public partial class FellaSkin : Node3D
         const float eps = 1e-7f;
         float bestT = maxDist;
         int bestK = -1;
+        int bestCapOwnerPart = -1;
         Vector3 bestNormal = default;
 
         for (int k = 0; k + 2 < _indices.Length; k += 3)
@@ -578,12 +924,59 @@ public partial class FellaSkin : Node3D
             }
         }
 
-        if (bestK < 0) return false;
+        if (_severedMask != 0u)
+        {
+            int jointCount = Math.Min(SeatedPuppet.Plan.Joints.Count, 32);
+            for (int j = 0; j < jointCount; j++)
+            {
+                if ((_severedMask & (1u << j)) == 0u) continue;
+                for (int side = 0; side < 2; side++)
+                {
+                    var cap = _t.Caps[2 * j + side];
+                    var skin = _skin[cap.OwnerPart];
+                    var inv = skin.AffineInverse();
+                    Vector3 localOrigin = inv * origin;
+                    Vector3 localDir = inv.Basis * dir;
+                    var verts = cap.Vertices;
+                    for (int k = 0; k + 2 < verts.Length; k += 3)
+                    {
+                        Vector3 p0 = verts[k];
+                        Vector3 p1 = verts[k + 1];
+                        Vector3 p2 = verts[k + 2];
 
-        ownerPart = _ownerPart[_indices[bestK]];
+                        Vector3 e1 = p1 - p0;
+                        Vector3 e2 = p2 - p0;
+                        Vector3 pvec = localDir.Cross(e2);
+                        float det = e1.Dot(pvec);
+                        if (MathF.Abs(det) < eps) continue;
+
+                        float invDet = 1f / det;
+                        Vector3 tvec = localOrigin - p0;
+                        float u = tvec.Dot(pvec) * invDet;
+                        if (u < 0f || u > 1f) continue;
+
+                        Vector3 qvec = tvec.Cross(e1);
+                        float v = localDir.Dot(qvec) * invDet;
+                        if (v < 0f || u + v > 1f) continue;
+
+                        float t = e2.Dot(qvec) * invDet;
+                        if (t >= 0f && t < bestT)
+                        {
+                            bestT = t;
+                            bestCapOwnerPart = cap.OwnerPart;
+                            bestNormal = skin.Basis * FaceNormal(p0, p1, p2);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (bestCapOwnerPart < 0 && bestK < 0) return false;
+
+        ownerPart = bestCapOwnerPart >= 0 ? bestCapOwnerPart : _ownerPart[_indices[bestK]];
         point = origin + dir * bestT;
         if (bestNormal.Dot(dir) > 0f) bestNormal = -bestNormal;
-        normal = bestNormal;
+        normal = bestNormal.Normalized();
         distance = bestT;
         return true;
     }
