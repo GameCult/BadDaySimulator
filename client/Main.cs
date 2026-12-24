@@ -83,9 +83,23 @@ public partial class Main : Node3D
             Name = "Bodies",
             PartResolver = id => SeatedPuppet.PartOf(id) is { } p ? ("fella", p) : null,
             SeveredJointsResolver = _ => _run is OfficeBodySession office ? office.SeveredJointMask : 0u,
+            StainResolver = (string id, out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) =>
+            {
+                if (id == "fella" && _run is not null)
+                    return _run.TryGetStains(out token, out version, out marks);
+                token = 0;
+                version = 0;
+                marks = default;
+                return false;
+            },
         };
         AddChild(_bodies);
-        _blood = new BloodRenderer { Name = "Blood" };
+        _blood = new BloodRenderer
+        {
+            Name = "Blood",
+            ExcludeWetBody = id => _run?.IsExcludedWetSupport(id) ?? false,
+            StaticPools = () => _run is not null ? _run.StaticBloodPools : default,
+        };
         AddChild(_blood);
         _chamber = new Chamber { Name = "Chamber" };
         AddChild(_chamber);

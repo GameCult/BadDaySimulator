@@ -23,6 +23,7 @@ global uniform float ps1_glow_energy;
 
 uniform sampler2D albedo_tex : hint_default_white, filter_nearest, repeat_enable;
 uniform vec3 tint = vec3(1.0);
+uniform vec3 stain_color = vec3(0.52, 0.02, 0.03);
 uniform float alpha = 1.0;
 uniform bool emissive = false;
 uniform float tile = 0.0; // metres per texture repeat on the world's axes; 0 takes the mesh's own UV
@@ -30,6 +31,7 @@ uniform float tile = 0.0; // metres per texture repeat on the world's axes; 0 ta
 varying vec3 auv;
 varying vec3 light;
 varying float fog;
+varying float v_stain;
 
 void vertex() {
 	vec4 mv = MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
@@ -55,6 +57,7 @@ void vertex() {
 	vec3 glow = ps1_glow_color * ps1_glow_energy * max(dot(n, to_glow / max(d, 1e-4)), 0.0) * near * near;
 	light = emissive ? vec3(1.0) : ps1_ambient + ps1_key_color * max(dot(n, ps1_key_dir), 0.0) + glow;
 	fog = smoothstep(ps1_fog_near, ps1_fog_far, -mv.z);
+	v_stain = clamp(1.0 - COLOR.a, 0.0, 1.0);
 }
 
 vec3 srgb_to_linear(vec3 c) {
@@ -64,6 +67,7 @@ vec3 srgb_to_linear(vec3 c) {
 
 void fragment() {
 	vec3 c = texture(albedo_tex, auv.xy / auv.z).rgb * tint * light;
+	c = mix(c, stain_color * light, v_stain);
 	c = mix(c, ps1_fog_color, fog);
 	ALBEDO = OUTPUT_IS_SRGB ? c : srgb_to_linear(c);
 #ifdef TRANSLUCENT

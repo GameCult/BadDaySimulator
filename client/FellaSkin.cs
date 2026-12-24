@@ -20,6 +20,7 @@ public partial class FellaSkin : Node3D
 
     private const int PositionBytes = 12; // three floats
     private const int NormalBytes = 8;    // octahedral normal and tangent, four 16-bit values each vertex; the tangent is never written
+    private const int AttrBytes = 12;     // RGBA8 color (4 bytes) + float2 UV (8 bytes)
 
     private sealed class SkinTemplate
     {
@@ -34,6 +35,7 @@ public partial class FellaSkin : Node3D
         public required float[] WeightB;
         public required int[][] Rings;
         public required int[] Owned;
+        public required Transform3D[] Creation;
         public required Transform3D[] InverseCreation;
     }
 
@@ -48,10 +50,15 @@ public partial class FellaSkin : Node3D
     private uint _severedMask;
     private int[][] _rings = Array.Empty<int[]>();
     private int[] _owned = Array.Empty<int>();
+    private Transform3D[] _creation = Array.Empty<Transform3D>();
     private Transform3D[] _inverseCreation = Array.Empty<Transform3D>();
     private Transform3D[] _skin = Array.Empty<Transform3D>();
     private ulong[] _partStableIds;
     private byte[] _data = Array.Empty<byte>();
+    private byte[] _attrData = Array.Empty<byte>();
+    private float[] _stain = Array.Empty<float>();
+    private ulong _lastStainToken;
+    private int _lastStainVersion = -1;
     private ArrayMesh _mesh = null!;
     private Rid _rid;
     private Aabb? _bounds;
@@ -218,11 +225,13 @@ public partial class FellaSkin : Node3D
         var rings = new List<int[]>();
         foreach (var list in byPosition.Values) if (list.Count > 1) rings.Add(list.ToArray());
 
+        var creation = new Transform3D[plan.Parts.Count];
         var inverseCreation = new Transform3D[plan.Parts.Count];
         for (int p = 0; p < plan.Parts.Count; p++)
         {
             var def = plan.Parts[p];
             var frame = new Transform3D(new Basis(new Quaternion(def.Rotation.X, def.Rotation.Y, def.Rotation.Z, def.Rotation.W)), new Vector3(def.Position.X, def.Position.Y, def.Position.Z));
+            creation[p] = frame;
             inverseCreation[p] = frame.AffineInverse();
         }
 
@@ -239,6 +248,7 @@ public partial class FellaSkin : Node3D
             WeightB = weightB.ToArray(),
             Rings = rings.ToArray(),
             Owned = ownedCounts,
+            Creation = creation,
             InverseCreation = inverseCreation,
         };
         return _template;
@@ -258,7 +268,9 @@ public partial class FellaSkin : Node3D
         if (_severedMask != 0u) ApplySeveredMask();
         _rings = _t.Rings;
         _owned = _t.Owned;
+        _creation = _t.Creation;
         _inverseCreation = _t.InverseCreation;
+        _stain = new float[_rest.Length];
         _skin = new Transform3D[_inverseCreation.Length];
         for (int p = 0; p < _skin.Length; p++) _skin[p] = Transform3D.Identity;
 
@@ -266,6 +278,8 @@ public partial class FellaSkin : Node3D
         var flatVerts = new Vector3[drawCount];
         var flatNormals = new Vector3[drawCount];
         var flatUvs = new Vector2[drawCount];
+        var flatColors = new Color[drawCount];
+        Array.Fill(flatColors, Colors.White);
         for (int k = 0; k < drawCount; k += 3)
         {
             int i0 = _indices[k], i1 = _indices[k + 1], i2 = _indices[k + 2];
@@ -281,11 +295,21 @@ public partial class FellaSkin : Node3D
         surface[(int)Mesh.ArrayType.Vertex] = flatVerts;
         surface[(int)Mesh.ArrayType.Normal] = flatNormals;
         surface[(int)Mesh.ArrayType.TexUV] = flatUvs;
+        surface[(int)Mesh.ArrayType.Color] = flatColors;
         _mesh = new ArrayMesh();
         _mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, surface, flags: Mesh.ArrayFormat.FlagUseDynamicUpdate);
         _rid = _mesh.GetRid();
-        _data = RenderingServer.MeshGetSurface(_rid, 0)["vertex_data"].AsByteArray(); // positions, then normals and tangents: the layout this class rewrites in place
+        var surfaceDict = RenderingServer.MeshGetSurface(_rid, 0);
+        _data = surfaceDict["vertex_data"].AsByteArray(); // positions, then normals and tangents: the layout this class rewrites in place
         if (_data.Length != drawCount * (PositionBytes + NormalBytes)) throw new InvalidOperationException($"the dynamic surface holds {_data.Length} vertex bytes, not {drawCount * (PositionBytes + NormalBytes)}");
+        var format = (RenderingServer.ArrayFormat)surfaceDict["format"].AsUInt64();
+        int attrStride = (int)RenderingServer.MeshSurfaceGetFormatAttributeStride(format, drawCount);
+        int colorOffset = (int)RenderingServer.MeshSurfaceGetFormatOffset(format, drawCount, (int)RenderingServer.ArrayType.Color);
+        _attrData = surfaceDict["attribute_data"].AsByteArray();
+        if (attrStride != AttrBytes || colorOffset != 0 || _attrData.Length != drawCount * AttrBytes)
+            throw new InvalidOperationException($"unexpected dynamic attribute layout: stride={attrStride} (expected {AttrBytes}), colorOffset={colorOffset}, bytes={_attrData.Length} (expected {drawCount * AttrBytes})");
+        _lastStainToken = 0;
+        _lastStainVersion = 0;
         AddChild(new MeshInstance3D { Name = "Mesh", Mesh = _mesh, MaterialOverride = Look.Ps1(Look.SkinTexture, Colors.White) });
         MeshBuilds = 1;
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off; // the vertices are already placed from interpolated poses
@@ -304,6 +328,7 @@ public partial class FellaSkin : Node3D
 
     private void ApplySeveredMask()
     {
+        _lastStainVersion = -1;
         if (_severedMask == 0u)
         {
             _partA = _t.PartA;
@@ -406,6 +431,99 @@ public partial class FellaSkin : Node3D
             _bounds = new Aabb(low, high - low);
             _mesh.CustomAabb = _bounds.Value;
         }
+    }
+
+    /// <summary>Updates per-vertex RGBA8 stain alpha from <paramref name="marks"/> when (token, version) or severed components change.</summary>
+    public void SyncStains(ulong token, int version, ReadOnlySpan<BloodStainMark> marks)
+    {
+        if (_t is null) return;
+        if (token == _lastStainToken && version == _lastStainVersion) return;
+        _lastStainToken = token;
+        _lastStainVersion = version;
+
+        Array.Clear(_stain);
+        if (!marks.IsEmpty)
+        {
+            Span<int> comp = stackalloc int[SeatedPuppet.Plan.Parts.Count];
+            ComputeConnectedComponents(_severedMask, comp);
+            for (int m = 0; m < marks.Length; m++)
+            {
+                var mark = marks[m];
+                if ((uint)mark.Part >= (uint)_creation.Length || mark.Radius <= 0f || mark.Amount <= 0f) continue;
+                Vector3 center = _creation[mark.Part] * new Vector3(mark.Px, mark.Py, mark.Pz);
+                int markComp = comp[mark.Part];
+                float r2 = mark.Radius * mark.Radius;
+                bool anyHit = false;
+                int nearestOwned = -1;
+                float nearestOwnedDist2 = float.MaxValue;
+                for (int i = 0; i < _rest.Length; i++)
+                {
+                    if (comp[_ownerPart[i]] != markComp) continue;
+                    float d2 = _rest[i].DistanceSquaredTo(center);
+                    if (_ownerPart[i] == mark.Part && d2 < nearestOwnedDist2)
+                    {
+                        nearestOwnedDist2 = d2;
+                        nearestOwned = i;
+                    }
+                    if (d2 <= r2)
+                    {
+                        float falloff = 1f - MathF.Sqrt(d2) / mark.Radius;
+                        float s = Math.Clamp(mark.Amount * falloff, 0f, 1f);
+                        if (s > _stain[i]) _stain[i] = s;
+                        anyHit = true;
+                    }
+                }
+                if (!anyHit && nearestOwned >= 0)
+                {
+                    float s = Math.Clamp(mark.Amount, 0f, 1f);
+                    if (s > _stain[nearestOwned]) _stain[nearestOwned] = s;
+                }
+            }
+        }
+        UploadStainAttributes();
+    }
+
+    /// <summary>Clears all vertex blood stains on this skin instance.</summary>
+    public void ClearStains()
+    {
+        if (_t is null) return;
+        if (_lastStainToken == 0 && _lastStainVersion == 0) return;
+        _lastStainToken = 0;
+        _lastStainVersion = 0;
+        Array.Clear(_stain);
+        UploadStainAttributes();
+    }
+
+    public float MaxStain()
+    {
+        float max = 0f;
+        for (int i = 0; i < _stain.Length; i++)
+            if (_stain[i] > max) max = _stain[i];
+        return max;
+    }
+
+    public int StainedVertexCount(float threshold = 0.05f)
+    {
+        int count = 0;
+        for (int i = 0; i < _stain.Length; i++)
+            if (_stain[i] >= threshold) count++;
+        return count;
+    }
+
+    private void UploadStainAttributes()
+    {
+        int drawCount = _indices.Length;
+        for (int k = 0; k < drawCount; k++)
+        {
+            float stain = _stain[_indices[k]];
+            byte a = (byte)(255 - (int)MathF.Round(Math.Clamp(stain, 0f, 1f) * 255f));
+            int off = k * AttrBytes;
+            _attrData[off] = 255;
+            _attrData[off + 1] = 255;
+            _attrData[off + 2] = 255;
+            _attrData[off + 3] = a;
+        }
+        RenderingServer.MeshSurfaceUpdateAttributeRegion(_rid, 0, 0, _attrData);
     }
 
     private static Vector3 FaceNormal(Vector3 p0, Vector3 p1, Vector3 p2)

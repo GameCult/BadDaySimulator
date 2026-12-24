@@ -24,6 +24,7 @@ public static class Look
     public static readonly Color Glow = new(0.85f, 0.95f, 1f);
     /// <summary>Blood: a saturated red, a placeholder tuned by eye later.</summary>
     public static readonly Color Blood = new(0.78f, 0.04f, 0.05f);
+    public static readonly Color BloodStain = new(0.52f, 0.02f, 0.03f);
 
     /// <summary>The key light's direction (where it comes from, in the world), its colour and the ambient: ps1.js's.</summary>
     public static readonly Vector3 KeyDirection = new Vector3(-0.4f, 0.8f, 0.45f).Normalized();
@@ -102,6 +103,7 @@ public static class Look
         var material = new ShaderMaterial { Shader = shader };
         material.SetShaderParameter("albedo_tex", texture);
         material.SetShaderParameter("tint", Rgb(tint));
+        material.SetShaderParameter("stain_color", Rgb(BloodStain));
         material.SetShaderParameter("alpha", alpha);
         material.SetShaderParameter("emissive", emissive);
         material.SetShaderParameter("tile", tile);

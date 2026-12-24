@@ -6,6 +6,8 @@ using Ymir.Box3D;
 
 namespace BadDay.Client;
 
+public delegate bool BloodStainResolver(string entityId, out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks);
+
 /// <summary>
 /// Draws Ymir's world from its lanes and writes nothing back: one carrier Node3D per live stable id, posed each frame from the lanes so
 /// physics interpolation has something to interpolate. Fella parts (resolved via <see cref="PartResolver"/> with <c>PartIndex &gt;= 0</c>) are
@@ -30,6 +32,9 @@ public partial class BodyRenderer : Node3D
 
     /// <summary>Resolves a Fella entity id to its severed joint bitmask.</summary>
     public Func<string, uint>? SeveredJointsResolver { get; set; }
+
+    /// <summary>Resolves a Fella entity id to its blood stain marks, monotonic token, and version.</summary>
+    public BloodStainResolver? StainResolver { get; set; }
 
     /// <summary>Live bodies drawn, static and dynamic.</summary>
     public int BodyCount => _carriers.Count;
@@ -186,6 +191,17 @@ public partial class BodyRenderer : Node3D
         {
             foreach (var (entityId, skin) in _skins)
                 skin.SetSeveredJointMask(severResolver(entityId));
+        }
+
+        if (StainResolver is { } stainResolver)
+        {
+            foreach (var (entityId, skin) in _skins)
+            {
+                if (stainResolver(entityId, out ulong token, out int version, out var marks))
+                    skin.SyncStains(token, version, marks);
+                else
+                    skin.ClearStains();
+            }
         }
     }
 

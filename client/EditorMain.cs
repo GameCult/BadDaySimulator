@@ -94,10 +94,24 @@ public partial class EditorMain : Node3D
             Name = "Bodies",
             PartResolver = id => _session?.PartOf(id),
             SeveredJointsResolver = id => _session?.SeveredJointMask(id) ?? 0u,
+            StainResolver = (string id, out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) =>
+            {
+                if (_session is not null)
+                    return _session.TryGetStains(id, out token, out version, out marks);
+                token = 0;
+                version = 0;
+                marks = default;
+                return false;
+            },
         };
         AddChild(_bodies);
 
-        _blood = new BloodRenderer { Name = "Blood" };
+        _blood = new BloodRenderer
+        {
+            Name = "Blood",
+            ExcludeWetBody = id => _session?.IsExcludedWetSupport(id) ?? false,
+            StaticPools = () => _session is not null ? _session.StaticBloodPools : default,
+        };
         AddChild(_blood);
 
         _markers = new EditorMarkers { Name = "Markers" };
