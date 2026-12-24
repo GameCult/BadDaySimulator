@@ -496,12 +496,12 @@ public partial class EditorMain : Node3D
         try
         {
             CancelInteractions();
-            _audio.StopAll();
             if (!_session.LoadSavedScene(key))
             {
                 SetStatus($"Scene '{key}' not found in .cc store");
                 return false;
             }
+            _audio.StopAll();
             _painBoxRestoreIntensity.Clear();
             _emitterRestoreIntensity.Clear();
             _events.Clear();

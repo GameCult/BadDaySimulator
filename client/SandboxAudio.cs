@@ -106,7 +106,7 @@ public partial class SandboxAudio : Node3D
 
     public void SyncAmbient(string id, AmbientSoundKind kind, Vector3 pos, double liveIntensity)
     {
-        if (liveIntensity <= 1e-6)
+        if (!double.IsFinite(liveIntensity) || liveIntensity <= 1e-6)
         {
             if (_ambient.TryGetValue(id, out var existing))
             {

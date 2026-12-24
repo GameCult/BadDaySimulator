@@ -291,7 +291,7 @@ public static class SoundBank
             phase += 2.0 * Math.PI * freq / SampleRate;
             double thump = Math.Sin(phase) * Math.Exp(-t * 13.0) * 0.65;
             double fadeOut = i > n - 96 ? (double)(n - i) / 96.0 : 1.0;
-            double s = (crack + thump) * Math.Min(1.0, t / 0.0015) * fadeOut * 0.85;
+            double s = (crack + thump) * Math.Min(1.0, t / 0.0015) * fadeOut * 0.55;
             pcm[i] = ToPcm16(s);
         }
         return pcm;
