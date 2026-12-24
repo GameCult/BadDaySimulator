@@ -24,7 +24,7 @@ public enum OneShotSoundKind
 }
 
 /// <summary>
-/// Deterministic procedural 22050 Hz mono PCM16 AudioStreamWav cache (~304 KB total).
+/// Deterministic procedural 22050 Hz mono PCM16 AudioStreamWav cache (~400 KB total).
 /// Zero external audio asset files; synthesized once per clip on first use via <see cref="SplitMix64"/>.
 /// </summary>
 public static class SoundBank
@@ -160,73 +160,83 @@ public static class SoundBank
         return pcm;
     }
 
-    /// <summary>1.0 s 60/120/180/300 Hz transformer hum + deterministic crackle loop.</summary>
+    /// <summary>1.0 s warm 60/120/180 Hz induction coil hum with gentle 2 Hz pulse.</summary>
     private static short[] SynthPainBox()
     {
         int n = SampleRate; // 1.0 s
         var pcm = new short[n];
-        var rng = new SplitMix64(0x5041494E424F5801UL);
-        double crackleEnv = 0.0;
         for (int i = 0; i < n; i++)
         {
-            double t = (double)i / SampleRate;
+            double phase = 2.0 * Math.PI * i / n;
             double hum =
-                0.42 * Math.Sin(2.0 * Math.PI * 60.0 * t) +
-                0.28 * Math.Sin(2.0 * Math.PI * 120.0 * t) +
-                0.18 * Math.Sin(2.0 * Math.PI * 180.0 * t) +
-                0.12 * Math.Sin(2.0 * Math.PI * 300.0 * t);
-
-            if (rng.NextDouble() < 0.0045)
-                crackleEnv = 0.5 + 0.5 * rng.NextDouble();
-            crackleEnv *= 0.90;
-            double crackle = crackleEnv * rng.NextSigned() * LoopSeamFade(i, n, 220);
-
-            double s = (hum * 0.55 + crackle * 0.35) * 0.72;
-            pcm[i] = ToPcm16(s);
+                0.56 * Math.Sin(60.0 * phase) +
+                0.28 * Math.Sin(120.0 * phase) +
+                0.14 * Math.Sin(180.0 * phase);
+            double pulse = 0.82 + 0.18 * Math.Sin(2.0 * phase);
+            pcm[i] = ToPcm16(hum * pulse * 0.56);
         }
         return pcm;
     }
 
-    /// <summary>1.0 s office vent / fluorescent relay loop.</summary>
+    /// <summary>2.0 s soft office HVAC / equipment fan hum with seamless equal-power loop.</summary>
     private static short[] SynthAudioGeneric()
     {
-        int n = SampleRate; // 1.0 s
-        var pcm = new short[n];
+        int n = SampleRate * 2; // 2.0 s
+        int fade = (int)(SampleRate * 0.2);
+        var air = new double[n + SampleRate];
         var rng = new SplitMix64(0x415544494F47454EUL);
-        double lp = 0.0;
+        double lp1 = 0.0;
+        double lp2 = 0.0;
+        const double alpha = 0.045;
+        for (int i = 0; i < air.Length; i++)
+        {
+            lp1 += alpha * (rng.NextSigned() - lp1);
+            lp2 += alpha * (lp1 - lp2);
+            air[i] = lp2;
+        }
+
+        var pcm = new short[n];
         for (int i = 0; i < n; i++)
         {
-            double t = (double)i / SampleRate;
-            double hum = 0.25 * Math.Sin(2.0 * Math.PI * 120.0 * t) + 0.14 * Math.Sin(2.0 * Math.PI * 240.0 * t);
-            lp += 0.06 * (rng.NextSigned() - lp);
-            double relay = (t >= 0.02 && t < 0.05) ? Math.Exp(-(t - 0.02) * 140.0) * Math.Sin(2.0 * Math.PI * 920.0 * t) * 0.25 : 0.0;
-            double s = (hum + lp * 0.45 + relay) * 0.55 * LoopSeamFade(i, n, 110);
-            pcm[i] = ToPcm16(s);
+            double airSample = air[SampleRate + i];
+            int tailIdx = i - (n - fade);
+            if (tailIdx >= 0)
+            {
+                double w = 0.5 * Math.PI * ((double)tailIdx / fade);
+                airSample = airSample * Math.Cos(w) + air[SampleRate - fade + tailIdx] * Math.Sin(w);
+            }
+
+            double ph = 2.0 * Math.PI * i / n;
+            double drone =
+                0.20 * Math.Sin(180.0 * ph) +
+                0.09 * Math.Sin(270.0 * ph) +
+                0.05 * Math.Sin(360.0 * ph);
+            pcm[i] = ToPcm16((airSample + drone) * 0.65);
         }
         return pcm;
     }
 
-    /// <summary>1.0 s 880 -> 1175 Hz notification blip loop starting at t = 0.</summary>
+    /// <summary>2.0 s soft office chime (C5 -> E5) starting at t = 0.</summary>
     private static short[] SynthInterruptChime()
     {
-        int n = SampleRate; // 1.0 s
+        int n = SampleRate * 2; // 2.0 s
         var pcm = new short[n];
         for (int i = 0; i < n; i++)
         {
             double t = (double)i / SampleRate;
             double s = 0.0;
-            if (t < 0.09)
+            if (t < 0.22)
             {
-                double env = Math.Min(1.0, t / 0.004) * Math.Exp(-t * 14.0);
-                s = env * Math.Sin(2.0 * Math.PI * 880.0 * t);
+                double env = Math.Min(1.0, t / 0.018) * Math.Min(1.0, (0.22 - t) / 0.012) * Math.Exp(-14.0 * t);
+                s = env * (Math.Sin(2.0 * Math.PI * 523.25 * t) + 0.15 * Math.Sin(2.0 * Math.PI * 1046.5 * t));
             }
-            else if (t < 0.34)
+            else if (t < 0.56)
             {
-                double u = t - 0.09;
-                double env = Math.Min(1.0, u / 0.004) * Math.Exp(-u * 12.0);
-                s = env * Math.Sin(2.0 * Math.PI * 1174.66 * u);
+                double u = t - 0.22;
+                double env = Math.Min(1.0, u / 0.018) * Math.Min(1.0, (0.56 - t) / 0.012) * Math.Exp(-10.0 * u);
+                s = env * (Math.Sin(2.0 * Math.PI * 659.25 * u) + 0.15 * Math.Sin(2.0 * Math.PI * 1318.5 * u));
             }
-            pcm[i] = ToPcm16(s * 0.62);
+            pcm[i] = ToPcm16(s * 0.34);
         }
         return pcm;
     }
