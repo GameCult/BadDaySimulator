@@ -45,6 +45,7 @@ public static class OfficeBrain
     public const int CalmIndex = 2;
     public const int ClutchIndex = 3;
     public const int ThrashIndex = 4;
+    public const int PainThrashIndex = 5;
 
     public const string RageId = "rage";
 
@@ -57,7 +58,18 @@ public static class OfficeBrain
     /// <summary>The thrash goal's id.</summary>
     public const string ThrashId = "thrash";
 
-    public static OfficeGoal GoalAt(int index) => index switch { RageIndex => OfficeGoal.Rage, CalmIndex => OfficeGoal.Calm, ClutchIndex => OfficeGoal.Clutch, ThrashIndex => OfficeGoal.Thrash, _ => OfficeGoal.KeepComposure };
+    /// <summary>The involuntary pain-thrash goal's id.</summary>
+    public const string PainThrashId = "pain-thrash";
+
+    public static OfficeGoal GoalAt(int index) => index switch
+    {
+        RageIndex => OfficeGoal.Rage,
+        CalmIndex => OfficeGoal.Calm,
+        ClutchIndex => OfficeGoal.Clutch,
+        ThrashIndex => OfficeGoal.Thrash,
+        PainThrashIndex => OfficeGoal.Thrash,
+        _ => OfficeGoal.KeepComposure,
+    };
 
     public static Brain Build(StressParameters p, OfficePoses poses) => new()
     {
@@ -113,6 +125,20 @@ public static class OfficeBrain
                 Id = ThrashId,
                 Priority = 4.0,
                 When = new[] { new Condition(DriveQuantity.WillBroken, ConditionOp.AtLeast, 1.0), new Condition(DriveQuantity.AirHunger, ConditionOp.AtLeast, p.ClutchAirHunger) },
+                InvoluntarySeconds = double.PositiveInfinity,
+                Behaviour = new PoseBehaviour
+                {
+                    Keys = poses.ThrashKeys,
+                    SecondsPerKey = p.ThrashKeySeconds,
+                    FlinchPose = poses.ThrashKeys[0],
+                    Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
+                },
+            },
+            new GoalSpec
+            {
+                Id = PainThrashId,
+                Priority = 2.5,
+                When = new[] { new Condition(DriveQuantity.Pain, ConditionOp.AtLeast, p.PainThrashThreshold) },
                 InvoluntarySeconds = double.PositiveInfinity,
                 Behaviour = new PoseBehaviour
                 {

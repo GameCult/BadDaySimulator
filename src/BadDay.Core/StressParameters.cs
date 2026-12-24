@@ -28,6 +28,9 @@ public sealed record StressParameters
     /// <summary>Seconds from one thrash key to the next [P] (ruling lodur:ruling:bds-thrash-when-will-breaks): a look knob, tuned on the capture.</summary>
     public double ThrashKeySeconds { get; init; } = 0.2;
 
+    /// <summary>Combined drive pain at which Office Fella involuntarily thrashes [P].</summary>
+    public double PainThrashThreshold { get; init; } = 0.35;
+
     public Setting Setting { get; init; } = Setting.Office;
     public Character Character { get; init; } = Character.OfficeFella;
     public Cause Cause { get; init; } = Cause.Office;

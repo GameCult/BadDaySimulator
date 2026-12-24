@@ -13,9 +13,13 @@ public static class ChamberBrain
 {
     public const int HoldIndex = 0;
     public const int WithdrawIndex = 1;
+    public const int PainThrashIndex = 2;
 
     /// <summary>The withdraw goal's id: what the pain box's release waits for (<see cref="PainBoxParameters.ReleaseGoalId"/>).</summary>
     public const string WithdrawId = "withdraw";
+
+    /// <summary>The involuntary pain-thrash goal's id when <c>thrashKeys</c> are provided.</summary>
+    public const string PainThrashId = "pain-thrash";
 
     /// <summary>The objective's pull for the payment: 0 for nothing, 0.5 at <see cref="PainBoxParameters.DollarsAtHalfPull"/>, toward 1 for more.</summary>
     public static double Pull(PainBoxParameters p)
@@ -35,37 +39,63 @@ public static class ChamberBrain
     /// for good (the withdrawal is the body's, it costs no will and does not weaken as the will mends), the withdraw pose
     /// with no leak or shake.
     /// </summary>
-    public static Brain Build(PainBoxParameters p, ReadOnlySpan<Quat> hold, ReadOnlySpan<Quat> withdraw)
+    public static Brain Build(
+        PainBoxParameters p,
+        ReadOnlySpan<Quat> hold,
+        ReadOnlySpan<Quat> withdraw,
+        Quat[][]? thrashKeys = null,
+        double thrashKeySeconds = 0.2,
+        double thrashTissuePain = 0.30)
     {
         var holdPose = hold.ToArray();
         var withdrawPose = withdraw.ToArray();
-        return new Brain
+        var holdGoal = new GoalSpec
         {
-            Start = HoldIndex,
-            Goals = new[]
+            Id = "hold-hand",
+            Priority = 0.0,
+            Pull = Pull(p),
+            Behaviour = new PoseBehaviour { Keys = new[] { holdPose }, FlinchPose = withdrawPose, Hold = p.Hold },
+        };
+        var withdrawGoal = new GoalSpec
+        {
+            Id = WithdrawId,
+            Priority = 1.0,
+            Pull = 0.0,
+            When = new[] { new Condition(DriveQuantity.Breaks, ConditionOp.AtLeast, 1.0) },
+            InvoluntarySeconds = double.PositiveInfinity,
+            Behaviour = new PoseBehaviour
             {
+                Keys = new[] { withdrawPose },
+                FlinchPose = withdrawPose,
+                Hold = p.Hold with { FlinchGain = 0.0, StrainShake = 0.0 },
+            },
+        };
+        var goals = thrashKeys is null
+            ? new[] { holdGoal, withdrawGoal }
+            : new[]
+            {
+                holdGoal,
+                withdrawGoal,
                 new GoalSpec
                 {
-                    Id = "hold-hand",
-                    Priority = 0.0,
-                    Pull = Pull(p),
-                    Behaviour = new PoseBehaviour { Keys = new[] { holdPose }, FlinchPose = withdrawPose, Hold = p.Hold },
-                },
-                new GoalSpec
-                {
-                    Id = WithdrawId,
-                    Priority = 1.0,
+                    Id = PainThrashId,
+                    Priority = 2.0,
                     Pull = 0.0,
-                    When = new[] { new Condition(DriveQuantity.Breaks, ConditionOp.AtLeast, 1.0) },
+                    When = new[] { new Condition(DriveQuantity.TissuePain, ConditionOp.AtLeast, thrashTissuePain) },
                     InvoluntarySeconds = double.PositiveInfinity,
                     Behaviour = new PoseBehaviour
                     {
-                        Keys = new[] { withdrawPose },
-                        FlinchPose = withdrawPose,
-                        Hold = p.Hold with { FlinchGain = 0.0, StrainShake = 0.0 },
+                        Keys = thrashKeys,
+                        SecondsPerKey = thrashKeySeconds,
+                        FlinchPose = thrashKeys[0],
+                        Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
                     },
                 },
-            },
+            };
+        return new Brain
+        {
+            Start = HoldIndex,
+            Goals = goals,
         };
     }
 }
