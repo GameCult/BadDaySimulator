@@ -1191,7 +1191,7 @@ public static class Program
                 double at = s.TickIndex / (double)Hz;
                 Console.WriteLine($"  vessel at {part} {side} {point}: dead at {at:F2} s of {s.DeathCause}");
                 Check(s.Dead && s.DeathCause == Lodur.DeathCause.BloodLoss && at > 21.9 && at < 48.6, $"{part} {point}: dead {s.Dead} at {at:F2} s of {s.DeathCause}");
-                Check(maxOcclusion < 0.05, $"{part} {point}: the airway filled to {maxOcclusion:F3}");
+                Check(maxOcclusion < 0.005, $"{part} {point}: the airway filled to {maxOcclusion:F4}");
             }
         }),
 
@@ -2669,54 +2669,225 @@ public static class Program
             }
         }),
 
-        ("sandbox p2: head bash / fall from Y=4 m causes pain spike and non-lethal KO", () =>
+        ("sandbox p2: untouched Office, Chamber, and Passive Fellas stay calm (pain < 0.05, no thrash) over 10 s", () =>
+        {
+            foreach (var (brain, restrained) in new[]
+            {
+                (FellaBrainKind.Office, false),
+                (FellaBrainKind.Chamber, false),
+                (FellaBrainKind.Passive, false),
+                (FellaBrainKind.Chamber, true),
+            })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: restrained);
+                s.Play();
+                double maxPain = 0.0;
+                bool thrashed = false;
+                for (int t = 0; t < 1200; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                    if (st.GoalId.Contains("thrash", StringComparison.Ordinal)) thrashed = true;
+                }
+                Console.WriteLine($"  rest {brain} (restr={restrained}): maxPain={maxPain:0.000}, thrash={thrashed}");
+                Check(maxPain < 0.05, $"{brain} (restr={restrained}) rest pain exceeded 0.05 ({maxPain:0.000})");
+                Check(!thrashed, $"{brain} (restr={restrained}) triggered involuntary thrash at rest");
+            }
+        }),
+
+        ("sandbox p2: gentle Palm.Left pickup/hold and gentle torso sway stay pain < 0.15 with no KO or sever", () =>
+        {
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+                var p0 = SeatedPuppet.Plan.Parts[palmL].Position;
+                s.BeginGrab(fella, palmL, new BodyPoint(p0.X, p0.Y, p0.Z));
+                s.Play();
+                double maxPain = 0.0;
+                double minConsc = 1.0;
+                for (int t = 0; t < 1200; t++)
+                {
+                    float lift = MathF.Min(1f, t / 120f) * 0.6f;
+                    s.MoveGrab(new BodyPoint(p0.X, p0.Y + lift, p0.Z));
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                    if (st.Consciousness < minConsc) minConsc = st.Consciousness;
+                    Check(s.SeveredJointMask(fella) == 0u, $"gentle Palm.Left hold severed joint at tick {t}");
+                }
+                Console.WriteLine($"  gentle PalmL hold: maxPain={maxPain:0.000}, minConsc={minConsc:0.000}");
+                Check(maxPain < 0.15, $"gentle Palm.Left hold pain >= 0.15 ({maxPain:0.000})");
+                Check(minConsc > 0.25, $"gentle Palm.Left hold caused KO ({minConsc:0.000})");
+            }
+
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 10f, 0f), FellaBrainKind.Passive, restrained: false);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.BeginGrab(fella, torso, new BodyPoint(st0.Pelvis.X, st0.Pelvis.Y + 0.30f, st0.Pelvis.Z));
+                s.Play();
+                double maxPain = 0.0;
+                for (int t = 0; t < 600; t++)
+                {
+                    float x = t < 24 ? 0f : 0.25f * MathF.Sin(2f * MathF.PI * 1.0f * ((t - 24) / (float)Hz));
+                    s.MoveGrab(new BodyPoint(x, 11.4f, 0f));
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                    Check(s.SeveredJointMask(fella) == 0u, $"gentle torso sway severed joint at tick {t}");
+                }
+                Console.WriteLine($"  gentle sway 0.25m@1Hz: maxPain={maxPain:0.000}");
+                Check(maxPain < 0.15, $"gentle 0.25m@1Hz torso sway pain >= 0.15 ({maxPain:0.000})");
+            }
+        }),
+
+        ("sandbox p2: Y=0.5 m drop causes no thrash or KO", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0.5f, 0f), FellaBrainKind.Passive, restrained: false);
+            s.Play();
+            double maxPain = 0.0;
+            double minConsc = 1.0;
+            bool thrashed = false;
+            for (int t = 0; t < 1200; t++)
+            {
+                s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                if (st.Pain > maxPain) maxPain = st.Pain;
+                if (st.Consciousness < minConsc) minConsc = st.Consciousness;
+                if (st.GoalId.Contains("thrash", StringComparison.Ordinal)) thrashed = true;
+            }
+            Console.WriteLine($"  fall Y=0.5m: maxPain={maxPain:0.000}, minConsc={minConsc:0.000}, thrash={thrashed}");
+            Check(!thrashed, "Y=0.5 m drop triggered thrash");
+            Check(minConsc > 0.50, $"Y=0.5 m drop caused KO/low consciousness ({minConsc:0.000})");
+        }),
+
+        ("sandbox p2: head bash / fall from Y=4 m causes pain spike, collapse, temporary KO, and recovery within 15 s", () =>
         {
             using var s = new SandboxSession();
             var fella = s.SpawnFella((0f, 4.0f, 0f), FellaBrainKind.Passive, restrained: false);
             s.Play();
             double maxPain = 0.0;
             double minConsciousness = 1.0;
-            for (int t = 0; t < 480; t++)
+            float minPelvisY = float.MaxValue;
+            float minHeadY = float.MaxValue;
+            bool koSeen = false;
+            bool recovered = false;
+            for (int t = 0; t < 1800; t++)
             {
                 s.Step();
                 var st = s.GetFellaState(fella)!.Value;
                 if (st.Pain > maxPain) maxPain = st.Pain;
                 if (st.Consciousness < minConsciousness) minConsciousness = st.Consciousness;
+                if (st.Consciousness <= 0.25)
+                {
+                    koSeen = true;
+                    if (st.Pelvis.Y < minPelvisY) minPelvisY = st.Pelvis.Y;
+                    if (st.Head.Y < minHeadY) minHeadY = st.Head.Y;
+                }
+                else if (koSeen && st.Consciousness > 0.50)
+                {
+                    recovered = true;
+                }
             }
             var finalSt = s.GetFellaState(fella)!.Value;
-            Console.WriteLine($"  fall Y=4m: maxPain={maxPain:0.000}, minConsc={minConsciousness:0.000}, dead={finalSt.Dead}, pelvisY={finalSt.Pelvis.Y:0.00}, headY={finalSt.Head.Y:0.00}");
+            Console.WriteLine($"  fall Y=4m: maxPain={maxPain:0.000}, minConsc={minConsciousness:0.000}, endConsc={finalSt.Consciousness:0.000}, dead={finalSt.Dead}, minPY={minPelvisY:0.00}, minHY={minHeadY:0.00}, recovered={recovered}");
             Check(maxPain > 0.25, $"fall from Y=4.0 m did not spike pain enough ({maxPain:0.000})");
             Check(minConsciousness <= 0.25, $"fall from Y=4.0 m did not knock Fella unconscious (minConsc={minConsciousness:0.000})");
             Check(!finalSt.Dead, $"fall from Y=4.0 m killed Fella ({finalSt.DeathCause})");
-            Check(finalSt.Pelvis.Y < 0.55f && finalSt.Head.Y < 0.60f,
-                $"knocked-out Fella did not collapse (Pelvis.Y={finalSt.Pelvis.Y:0.00}, Head.Y={finalSt.Head.Y:0.00})");
+            Check(minPelvisY < 0.55f && minHeadY < 0.60f,
+                $"knocked-out Fella did not collapse (minPelvisY={minPelvisY:0.00}, minHeadY={minHeadY:0.00})");
+            Check(recovered && finalSt.Consciousness > 0.50,
+                $"fall from Y=4.0 m did not recover consciousness > 0.50 within 15 s (endConsc={finalSt.Consciousness:0.000})");
         }),
 
-        ("sandbox p2: violent midair motion raises pain with zero collisions", () =>
+        ("sandbox p2: 2x head slam causes Concussion KO without death and recovers within 15 s", () =>
         {
             using var s = new SandboxSession();
-            var fella = s.SpawnFella((0f, 10.0f, 0f), FellaBrainKind.Passive, restrained: false);
-            int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
-            var st0 = s.GetFellaState(fella)!.Value;
-            s.BeginGrab(fella, torsoPart, new BodyPoint(st0.Pelvis.X, st0.Pelvis.Y + 0.30f, st0.Pelvis.Z), stiffness: 45f, maxForce: 20000f);
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            var h0 = SeatedPuppet.Plan.Parts[head].Position;
+            s.BeginGrab(fella, head, new BodyPoint(h0.X, h0.Y, h0.Z));
             s.Play();
-            for (int t = 0; t < 20; t++)
+            double minConsc = 1.0;
+            bool koSeen = false;
+            bool recovered = false;
+            for (int t = 0; t < 1800; t++)
             {
-                s.Step();
-                Check(s.GetFellaState(fella)!.Value.Pelvis.Y > 5.0f, $"Fella fell near ground during warmup tick {t}");
-            }
-            double maxPain = 0.0;
-            for (int t = 0; t < 120; t++)
-            {
-                float x = 0.9f * MathF.Sin(2f * MathF.PI * 4.0f * (t / (float)Hz));
-                s.MoveGrab(new BodyPoint(x, 11.4f, 0f));
+                if (t < 40) s.MoveGrab(new BodyPoint(0f, 1.5f, 0.3f));
+                else if (t < 75) s.MoveGrab(new BodyPoint(0f, 0.1f, 0.3f));
+                else if (t < 115) s.MoveGrab(new BodyPoint(0f, 1.5f, 0.3f));
+                else if (t < 150) s.MoveGrab(new BodyPoint(0f, 0.1f, 0.3f));
+                else if (t == 150) s.EndGrab();
                 s.Step();
                 var st = s.GetFellaState(fella)!.Value;
-                Check(st.Pelvis.Y > 5.0f, $"Fella hit ground during midair whip tick {t} (Pelvis.Y={st.Pelvis.Y:0.00})");
-                if (st.Pain > maxPain) maxPain = st.Pain;
+                if (st.Consciousness < minConsc) minConsc = st.Consciousness;
+                if (st.Consciousness <= 0.25) koSeen = true;
+                else if (koSeen && st.Consciousness > 0.50) recovered = true;
             }
-            Console.WriteLine($"  midair whip: maxPain={maxPain:0.000}");
-            Check(maxPain > 0.20, $"violent midair motion did not raise pain > 0.20 ({maxPain:0.000})");
+            var finalSt = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  2x head slam: minConsc={minConsc:0.000}, endConsc={finalSt.Consciousness:0.000}, dead={finalSt.Dead}, recovered={recovered}");
+            Check(minConsc <= 0.25, $"2x head slam did not knock Fella unconscious (minConsc={minConsc:0.000})");
+            Check(!finalSt.Dead, $"2x head slam killed Fella ({finalSt.DeathCause})");
+            Check(recovered && finalSt.Consciousness > 0.50, $"2x head slam did not recover within 15 s (endConsc={finalSt.Consciousness:0.000})");
+        }),
+
+        ("sandbox p2: violent midair motion raises pain > 0.30 with zero collisions without severing Spine or Elbow", () =>
+        {
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 10.0f, 0f), FellaBrainKind.Passive, restrained: false);
+                int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.BeginGrab(fella, torsoPart, new BodyPoint(st0.Pelvis.X, st0.Pelvis.Y + 0.30f, st0.Pelvis.Z), stiffness: 45f, maxForce: 20000f);
+                s.Play();
+                for (int t = 0; t < 20; t++)
+                {
+                    s.Step();
+                    Check(s.GetFellaState(fella)!.Value.Pelvis.Y > 5.0f, $"Fella fell near ground during warmup tick {t}");
+                }
+                double maxPain = 0.0;
+                for (int t = 0; t < 120; t++)
+                {
+                    float x = 0.9f * MathF.Sin(2f * MathF.PI * 4.0f * (t / (float)Hz));
+                    s.MoveGrab(new BodyPoint(x, 11.4f, 0f));
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    Check(st.Pelvis.Y > 5.0f, $"Fella hit ground during midair whip tick {t} (Pelvis.Y={st.Pelvis.Y:0.00})");
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                }
+                Console.WriteLine($"  midair whip Torso: maxPain={maxPain:0.000}, mask=0x{s.SeveredJointMask(fella):X}");
+                Check(maxPain > 0.30, $"violent midair Torso motion did not raise pain > 0.30 ({maxPain:0.000})");
+                Check(s.SeveredJointMask(fella) == 0u, $"violent midair Torso shake severed joint (mask=0x{s.SeveredJointMask(fella):X})");
+            }
+
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 10.0f, 0f), FellaBrainKind.Passive, restrained: false);
+                int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                var p0 = SeatedPuppet.Plan.Parts[lowerArmL].Position;
+                s.BeginGrab(fella, lowerArmL, new BodyPoint(p0.X, 10f + p0.Y, p0.Z));
+                s.Play();
+                double maxPain = 0.0;
+                for (int t = 0; t < 240; t++)
+                {
+                    if (t >= 20)
+                    {
+                        float x = p0.X + 0.7f * MathF.Sin(2f * MathF.PI * 3.0f * ((t - 20) / (float)Hz));
+                        s.MoveGrab(new BodyPoint(x, 10f + p0.Y + 0.3f, p0.Z));
+                    }
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                }
+                Console.WriteLine($"  midair whip LowerArmL: maxPain={maxPain:0.000}, mask=0x{s.SeveredJointMask(fella):X}");
+                Check(maxPain > 0.30, $"violent midair LowerArm.Left motion did not raise pain > 0.30 ({maxPain:0.000})");
+                Check(s.SeveredJointMask(fella) == 0u, $"violent midair LowerArm.Left shake severed joint (mask=0x{s.SeveredJointMask(fella):X})");
+            }
         }),
 
         ("sandbox p2: knife cut raises pain and triggers thrash in Passive, Office, and Chamber", () =>
@@ -2823,12 +2994,15 @@ public static class Program
             s.Play();
 
             bool severed = false;
+            double maxPain = 0.0;
             string? brokenEvent = null;
             var eventBuf = new SandboxEvent[16];
             for (int t = 0; t < 120; t++)
             {
                 s.MoveGrab(new BodyPoint(palmPos.X + 3.0f, palmPos.Y, palmPos.Z));
                 s.Step();
+                double pain = s.GetFellaState(fella)!.Value.Pain;
+                if (pain > maxPain) maxPain = pain;
                 int n = s.DrainEvents(eventBuf);
                 for (int i = 0; i < n; i++)
                 {
@@ -2841,7 +3015,10 @@ public static class Program
                 }
             }
             uint mask = s.SeveredJointMask(fella);
+            int spineJoint = SeatedPuppet.Plan.JointIndex("Spine");
+            Check(maxPain > 0.30, $"hard pull did not raise pain > 0.30 ({maxPain:0.000})");
             Check(severed && brokenEvent is not null && mask != 0u, $"pull overload did not sever a joint (mask={mask}, event={brokenEvent})");
+            Check((mask & (1u << spineJoint)) == 0u, $"limb pull fatally snapped Spine (mask=0x{mask:X})");
 
             for (int t = 0; t < 120; t++) s.Step(); // Ragdoll.Drive must not throw after sever
 
@@ -2902,8 +3079,104 @@ public static class Program
                 for (int i = 0; i < 3; i++)
                     Check(ob.Wound(hit, WoundTool.Knife), $"Office knife cut {i} refused");
                 for (int t = 0; t < 240; t++) ob.Step();
+                Check((ob.SeveredJointMask & (1u << elbowL)) != 0u, $"OfficeBodySession did not expose SeveredJointMask for Elbow.Left (0x{ob.SeveredJointMask:X})");
                 Check(ob.BloodEmitted > 0.0, "Office blade sever did not shed stump blood");
             }
+        }),
+
+        ("sandbox p2: Shoulder.Left stump sits on lateral socket and Elbow.Left stump is 180-deg rotation invariant", () =>
+        {
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var c = SeatedPuppet.Plan.Parts[upperArmL].Position;
+                var hit = s.Raycast(new BodyPoint(c.X + 0.5f, c.Y, c.Z), new BodyPoint(-1f, 0f, 0f))!.Value;
+                for (int i = 0; i < 3; i++)
+                    Check(s.Wound(fella, upperArmL, hit.Point, hit.Normal, WoundTool.Knife), $"Shoulder knife {i} refused");
+                s.Play();
+                float firstRelZ = float.NaN;
+                double maxSpeed = 0.0;
+                for (int t = 0; t < 240; t++)
+                {
+                    s.Step();
+                    var v = s.View;
+                    int torsoLane = -1;
+                    for (int i = 0; i < v.Count; i++)
+                        if (s.PartOf(v.StableId[i]) is { EntityId: var eid, PartIndex: var p } && eid == fella && p == torso) { torsoLane = i; break; }
+                    for (int i = 0; i < v.ParticleCount; i++)
+                    {
+                        if (v.ParticleLive[i] == 0) continue;
+                        double spd = Math.Sqrt(v.ParticleVx[i] * v.ParticleVx[i] + v.ParticleVy[i] * v.ParticleVy[i] + v.ParticleVz[i] * v.ParticleVz[i]);
+                        if (spd > maxSpeed) maxSpeed = spd;
+                        if (float.IsNaN(firstRelZ)) firstRelZ = v.ParticleZ[i] - v.PositionZ[torsoLane];
+                    }
+                }
+                Console.WriteLine($"  Shoulder.Left stump: firstRelZ={firstRelZ:0.000}, maxDropSpd={maxSpeed:0.00} m/s");
+                Check(!float.IsNaN(firstRelZ) && MathF.Abs(firstRelZ) < 0.03f, $"Shoulder.Left stump spawned off-socket in Z ({firstRelZ:0.000})");
+                Check(maxSpeed < 12.0, $"Shoulder.Left stump drop speed spiked to {maxSpeed:0.00} m/s");
+            }
+
+            (float Lx, float Ly, float Lz, double MaxSpd) RunRotatedElbow(float rotYDeg)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                if (rotYDeg != 0f)
+                {
+                    float rad = rotYDeg * MathF.PI / 180f;
+                    s.SetEntityTransform(fella, (0f, 0f, 0f), (0f, MathF.Sin(rad / 2f), 0f, MathF.Cos(rad / 2f)));
+                }
+                int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+                var v0 = s.View;
+                int uaLane = -1, laLane = -1;
+                for (int i = 0; i < v0.Count; i++)
+                {
+                    if (s.PartOf(v0.StableId[i]) is { EntityId: var eid, PartIndex: var p } && eid == fella)
+                    {
+                        if (p == upperArmL) uaLane = i;
+                        if (p == lowerArmL) laLane = i;
+                    }
+                }
+                float dirX = rotYDeg == 0f ? -1f : 1f;
+                var hit = s.Raycast(new BodyPoint(v0.PositionX[laLane] - dirX * 0.5f, v0.PositionY[laLane], v0.PositionZ[laLane]), new BodyPoint(dirX, 0f, 0f))!.Value;
+                for (int i = 0; i < 3; i++)
+                    Check(s.Wound(fella, lowerArmL, hit.Point, hit.Normal, WoundTool.Knife), $"rot={rotYDeg} knife {i} refused");
+                s.Play();
+                double maxSpeed = 0.0;
+                float lx = float.NaN, ly = float.NaN, lz = float.NaN;
+                int severTick = -1;
+                for (int t = 0; t < 240; t++)
+                {
+                    s.Step();
+                    if (severTick < 0 && s.SeveredJointMask(fella) != 0u) severTick = t;
+                    if (severTick >= 0 && t > severTick)
+                    {
+                        var v = s.View;
+                        for (int i = 0; i < v.ParticleCount; i++)
+                        {
+                            if (v.ParticleLive[i] == 0) continue;
+                            double spd = Math.Sqrt(v.ParticleVx[i] * v.ParticleVx[i] + v.ParticleVy[i] * v.ParticleVy[i] + v.ParticleVz[i] * v.ParticleVz[i]);
+                            if (spd > maxSpeed) maxSpeed = spd;
+                            if (float.IsNaN(lx))
+                            {
+                                var qInv = new Quat(v.RotationX[uaLane], v.RotationY[uaLane], v.RotationZ[uaLane], v.RotationW[uaLane]).Conjugate();
+                                qInv.Rotate(v.ParticleX[i] - v.PositionX[uaLane], v.ParticleY[i] - v.PositionY[uaLane], v.ParticleZ[i] - v.PositionZ[uaLane],
+                                    out lx, out ly, out lz);
+                            }
+                        }
+                    }
+                }
+                return (lx, ly, lz, maxSpeed);
+            }
+            var r0 = RunRotatedElbow(0f);
+            var r180 = RunRotatedElbow(180f);
+            Console.WriteLine($"  Elbow.Left rot0=({r0.Lx:0.000},{r0.Ly:0.000},{r0.Lz:0.000}) spd={r0.MaxSpd:0.00}, rot180=({r180.Lx:0.000},{r180.Ly:0.000},{r180.Lz:0.000}) spd={r180.MaxSpd:0.00}");
+            Check(!float.IsNaN(r0.Lx) && !float.IsNaN(r180.Lx), "rotated Elbow.Left sever emitted no drops");
+            Check(MathF.Abs(r0.Lx - r180.Lx) < 0.02f && MathF.Abs(r0.Ly - r180.Ly) < 0.02f,
+                $"180-deg Y rotation shifted stump drop local offset: ({r0.Lx:0.000},{r0.Ly:0.000}) vs ({r180.Lx:0.000},{r180.Ly:0.000})");
+            Check(r180.MaxSpd < 12.0, $"180-deg rotated Elbow.Left drop speed spiked to {r180.MaxSpd:0.00} m/s");
         }),
     };
 

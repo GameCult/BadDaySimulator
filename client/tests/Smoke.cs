@@ -230,11 +230,26 @@ public partial class Smoke : Node
         Check(office.Result().Timeline.Count(e => e.Kind == StressEntryKind.Silenced) == silenced + 1, "Silence did not put a Silenced row in the result");
         await Frame();
 
+        // Two more Knife cuts on LowerArm.Left sever Elbow.Left and split Main's FellaSkin via SeveredJointsResolver.
+        Vector2 armNow = camera.UnprojectPosition(_main.Bodies.PoseOf(SeatedPuppet.FirstStableId + (ulong)arm)!.Value.Origin);
+        Click(armNow, alt: false);
+        Click(armNow, alt: false);
+        long severUntil = office.TickIndex + 60;
+        await UntilTick(severUntil);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(office.SeveredJointMask != 0u, "3x Knife on LowerArm.Left in Main.tscn did not sever Elbow.Left");
+        Check(_main.Bodies.Skin.BridgedVertexCount() == 0, $"Main.tscn severed skin had {_main.Bodies.Skin.BridgedVertexCount()} bridged vertices");
+        Check(_main.Bodies.Skin.RingGap() > 0.01f, $"Main.tscn severed FellaSkin did not split (RingGap={_main.Bodies.Skin.RingGap():0.0000} m)");
+
         // Back to the chamber: the office run is gone and the chamber is drawn.
         Hud.ScenarioPicker.Select((int)Scenario.Chamber);
         Hud.ScenarioPicker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)Scenario.Chamber);
         await Frame();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.Scenario == Scenario.Chamber && _main.Run is BodyPainBoxSession, "switching back did not make the pain box the live run");
+        Check(_main.Bodies.Skin.RingGap() * 1e6 < RingGapMicrometres, $"switching back left split FellaSkin ring ({_main.Bodies.Skin.RingGap() * 1e6:F1} um)");
         Check(_main.Chamber.Visible, "the chamber is hidden after switching back");
         Check(Throws(() => _ = office.TickIndex), "the office run was not disposed by the switch");
     }

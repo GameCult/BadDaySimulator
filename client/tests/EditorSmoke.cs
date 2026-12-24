@@ -597,6 +597,7 @@ public partial class EditorSmoke : Godot.Node
             await Frames(2);
             var severSkin = _editor.Bodies.SkinOf(freeFellaId)!;
             Check(session.SeveredJointMask(freeFellaId) != 0u, "sever smoke did not sever Elbow.Left");
+            Check(severSkin.BridgedVertexCount() == 0, $"severed Elbow.Left left {severSkin.BridgedVertexCount()} bridged vertices");
             Check(severSkin.RingGap() > 0.01f, $"severed FellaSkin ring did not split (RingGap={severSkin.RingGap():0.0000} m)");
 
             InvokeCmd(ui, "cmd.transport.reset");
@@ -604,6 +605,36 @@ public partial class EditorSmoke : Godot.Node
             Check(session.SeveredJointMask(freeFellaId) == 0u, "Reset did not clear SeveredJointMask");
             var resetSkin = _editor.Bodies.SkinOf(freeFellaId)!;
             Check(resetSkin.RingGap() * 1e6 < 195.0, $"Reset left stale split FellaSkin ring (RingGap={resetSkin.RingGap() * 1e6:F1} um)");
+
+            // Sever Wrist.Left via 3x Knife on Palm.Left + pull hand away -> 0 bridged vertices and no stretched bridge triangles
+            int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+            int wristL = SeatedPuppet.Plan.JointIndex("Wrist", Lodur.Side.Left);
+            var palmPos = _editor.Bodies.EntityPoseOf(freeFellaId, palmL)!.Value.Origin;
+            var palmHit = session.Raycast(new BodyPoint(palmPos.X + 0.5f, palmPos.Y, palmPos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(palmHit is { PartIndex: var palmPi } && palmPi == palmL, "raycast missed Palm.Left for wrist sever smoke");
+            if (palmHit is { } phit)
+            {
+                for (int c = 0; c < 3; c++)
+                    Check(session.Wound(freeFellaId, palmL, phit.Point, phit.Normal, WoundTool.Knife), $"wrist sever knife {c} refused");
+            }
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await PhysicsFrames(20);
+            session.BeginGrab(freeFellaId, palmL, new BodyPoint(palmPos.X, palmPos.Y, palmPos.Z));
+            session.MoveGrab(new BodyPoint(palmPos.X + 1.5f, palmPos.Y, palmPos.Z));
+            await PhysicsFrames(30);
+            session.EndGrab();
+            await Frames(2);
+            var wristSkin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check((session.SeveredJointMask(freeFellaId) & (1u << wristL)) != 0u, "wrist sever smoke did not sever Wrist.Left");
+            Check(wristSkin.BridgedVertexCount() == 0, $"severed Wrist.Left left {wristSkin.BridgedVertexCount()} bridged vertices");
+            Check(wristSkin.MaxTriangleEdgeLength() < 0.60f, $"severed Wrist.Left stretched a bridge triangle ({wristSkin.MaxTriangleEdgeLength():0.00} m)");
+            Check(wristSkin.RingGap() > 0.01f, $"severed Wrist.Left FellaSkin ring did not split (RingGap={wristSkin.RingGap():0.0000} m)");
+
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(2);
+            Check(session.SeveredJointMask(freeFellaId) == 0u, "Reset after Wrist.Left sever did not clear SeveredJointMask");
+            var resetWristSkin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check(resetWristSkin.RingGap() * 1e6 < 195.0, $"Reset after Wrist.Left sever left stale ring (RingGap={resetWristSkin.RingGap() * 1e6:F1} um)");
         }
 
         InvokeCmd(ui, "cmd.timescale.1_0");
