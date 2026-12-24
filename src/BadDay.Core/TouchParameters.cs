@@ -39,6 +39,10 @@ public sealed record TouchParameters
     public double TouchStimulusDecaySeconds { get; init; } = 0.6;
     public double MaxTouchStimulus { get; init; } = 2.0;
 
+    public double PelvisPokeArousalBump { get; init; } = 0.85;
+    public double MaxArousalStimulus { get; init; } = 1.25;
+    public double ArousalStimulusDecaySeconds { get; init; } = 1.2;
+
     public double PainThrashThreshold { get; init; } = 0.35;
     public double ChamberThrashTissuePain { get; init; } = 0.30;
     public double ThrashKeySeconds { get; init; } = 0.2;

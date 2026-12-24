@@ -93,6 +93,7 @@ public sealed class OfficeBodySession : IBodyRun
     public DeathCause DeathCause { get { Live(); return _physiology.Cause; } }
     public OfficeGoal Goal { get { Live(); return OfficeBrain.GoalAt(_session.Actor.GoalIndex); } }
     public uint SeveredJointMask { get { Live(); return _body.SeveredJointMask(); } }
+    public ReadOnlySpan<Emitter> Emitters { get { Live(); return _session.Emitters; } }
     public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _body.TryGetStains(out token, out version, out marks); }
     public bool IsExcludedWetSupport(ulong stableId) { Live(); return _body.IsExcludedWetSupport(stableId); }
     public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _body.StaticBloodPools; } }

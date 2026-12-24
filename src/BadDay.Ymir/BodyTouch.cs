@@ -19,6 +19,7 @@ internal sealed class FellaTouchState
     public readonly long[] HitCooldownUntilTick;
     public readonly double[] PendingTear;
     public double TouchStimulus;
+    public double ArousalStimulus;
     public long SpawnTick;
 
     public FellaTouchState(int partCount, int jointCount, long spawnTick, in Box3DSoaView view, Ragdoll ragdoll)
@@ -39,6 +40,7 @@ internal sealed class FellaTouchState
     {
         SpawnTick = spawnTick;
         TouchStimulus = 0.0;
+        ArousalStimulus = 0.0;
         Array.Clear(EmaAccelX);
         Array.Clear(EmaAccelY);
         Array.Clear(EmaAccelZ);
@@ -223,6 +225,30 @@ internal static class BodyTouch
         return scratch.AsSpan(0, need);
     }
 
+    public static ReadOnlySpan<Emitter> PrepareEmitters(
+        FellaTouchState touch,
+        ReadOnlySpan<Emitter> worldEmitters,
+        float headX,
+        float headY,
+        float headZ,
+        double maxArousalStimulus,
+        ref Emitter[] scratch)
+    {
+        if (touch.ArousalStimulus <= 1e-6) return worldEmitters;
+
+        int need = worldEmitters.Length + 1;
+        if (scratch.Length < need) scratch = new Emitter[Math.Max(need, 4)];
+        worldEmitters.CopyTo(scratch);
+        scratch[worldEmitters.Length] = new Emitter(
+            Channel.Interrupt,
+            headX,
+            headY,
+            headZ,
+            1.0f,
+            Math.Min(touch.ArousalStimulus, maxArousalStimulus));
+        return scratch.AsSpan(0, need);
+    }
+
     public static void IngestStep(
         FellaTouchState touch,
         Ragdoll ragdoll,
@@ -246,6 +272,7 @@ internal static class BodyTouch
         if (physiology.Dead)
         {
             touch.TouchStimulus = 0.0;
+            touch.ArousalStimulus = 0.0;
             UpdatePrevVelocities(touch, ragdoll, view, partCount);
             return;
         }
@@ -254,6 +281,12 @@ internal static class BodyTouch
         {
             touch.TouchStimulus *= Math.Exp(-dt / p.TouchStimulusDecaySeconds);
             if (touch.TouchStimulus < 1e-6) touch.TouchStimulus = 0.0;
+        }
+
+        if (p.ArousalStimulusDecaySeconds > 0.0 && touch.ArousalStimulus > 0.0)
+        {
+            touch.ArousalStimulus *= Math.Exp(-dt / p.ArousalStimulusDecaySeconds);
+            if (touch.ArousalStimulus < 1e-6) touch.ArousalStimulus = 0.0;
         }
 
         // 1. Contact hits -> Bruise (+ external Head Concussion & Brain blunt share) + acute TouchStimulus.

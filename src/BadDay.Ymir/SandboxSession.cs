@@ -17,6 +17,8 @@ public enum SandboxMode
 
 public readonly record struct SandboxEvent(long Tick, string EntityId, TickEvents Events, string? BrokenJointId = null);
 
+public readonly record struct SandboxImpactEvent(long Tick, BodyPoint Point, float ApproachSpeed, float Impulse);
+
 public readonly record struct SandboxPickHit(
     string EntityId,
     int PartIndex,
@@ -126,12 +128,14 @@ public sealed class SandboxSession : IDisposable
     {
         public required SandboxEntityDef Def;
         public required SplitMix64 Rng;
+        public double LastIntensity;
     }
 
     private sealed class EmitterState
     {
         public required SandboxEntityDef Def;
         public required SplitMix64 Rng;
+        public double LastIntensity;
     }
 
     private sealed class UserJointState
@@ -167,11 +171,17 @@ public sealed class SandboxSession : IDisposable
     private readonly List<string> _jointOrder = new();
     private readonly Dictionary<string, UserJointState> _joints = new(StringComparer.Ordinal);
     private readonly Dictionary<ulong, (string EntityId, int PartIndex)> _stableToOwner = new();
+    private const float MinAudioImpactSpeed = 1.2f;
+    private const float MinAudioImpactImpulse = 25f;
+    private const int MaxImpactQueue = 32;
+
     private readonly Queue<SandboxEvent> _events = new();
+    private readonly Queue<SandboxImpactEvent> _impacts = new(MaxImpactQueue);
 
     private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
     private BoxStimulus[] _fellaBoxScratch = Array.Empty<BoxStimulus>();
     private Emitter[] _emitterScratch = Array.Empty<Emitter>();
+    private Emitter[] _fellaEmitterScratch = Array.Empty<Emitter>();
 
     private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
     private ulong _nextStableId = FirstEntityStableId;
@@ -366,6 +376,7 @@ public sealed class SandboxSession : IDisposable
         ClearLiveWorld();
         _tickIndex = 0;
         _events.Clear();
+        _impacts.Clear();
         Mode = SandboxMode.Edit;
         BuildFromSetup();
     }
@@ -855,6 +866,7 @@ public sealed class SandboxSession : IDisposable
         if (!double.IsFinite(intensity) || intensity < 0.0 || intensity > PainBox.MaxLevel)
             throw new ArgumentOutOfRangeException(nameof(intensity), intensity, $"Intensity must be in [0, {PainBox.MaxLevel}].");
         pb.Def.Intensity = intensity;
+        pb.LastIntensity = Math.Min(pb.LastIntensity, intensity);
         if (Mode == SandboxMode.Edit)
         {
             var s = FindSetupEntity(id);
@@ -902,6 +914,7 @@ public sealed class SandboxSession : IDisposable
             throw new ArgumentException($"Unknown Emitter '{id}'.", nameof(id));
         if (!double.IsFinite(intensity) || intensity < 0.0) throw new ArgumentOutOfRangeException(nameof(intensity));
         em.Def.Intensity = intensity;
+        em.LastIntensity = Math.Min(em.LastIntensity, intensity);
         if (Mode == SandboxMode.Edit)
         {
             var s = FindSetupEntity(id);
@@ -1179,6 +1192,16 @@ public sealed class SandboxSession : IDisposable
         Live();
         int lane = ResolveDynamicBodyLane(entityId, partIndex);
         _world.ApplyImpulse(lane, (impulse.X, impulse.Y, impulse.Z), (worldPoint.X, worldPoint.Y, worldPoint.Z));
+        if (Mode == SandboxMode.Play &&
+            partIndex == _pelvisPart &&
+            _fellas.TryGetValue(entityId, out var fella) &&
+            !fella.Def.Frozen &&
+            !fella.Physiology.Dead)
+        {
+            fella.Touch.ArousalStimulus = Math.Min(
+                _touchParameters.MaxArousalStimulus,
+                fella.Touch.ArousalStimulus + _touchParameters.PelvisPokeArousalBump);
+        }
     }
 
     public bool Wound(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint worldNormal, WoundTool? tool = null)
@@ -1253,6 +1276,22 @@ public sealed class SandboxSession : IDisposable
         return n;
     }
 
+    public int DrainImpacts(Span<SandboxImpactEvent> buffer)
+    {
+        Live();
+        int n = 0;
+        while (n < buffer.Length && _impacts.Count > 0) buffer[n++] = _impacts.Dequeue();
+        return n;
+    }
+
+    public double GetLiveIntensity(string id)
+    {
+        Live();
+        if (_painBoxes.TryGetValue(id, out var pb)) return pb.LastIntensity;
+        if (_emitters.TryGetValue(id, out var em)) return em.LastIntensity;
+        return 0.0;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -1273,6 +1312,7 @@ public sealed class SandboxSession : IDisposable
             double jitter = pb.Rng.NextSigned();
             double ramp = pb.Def.RampSeconds > 0.0 ? Math.Min(1.0, tick * TickSeconds / pb.Def.RampSeconds) : 1.0;
             double intensity = Math.Max(0.0, pb.Def.Intensity * ramp * (1.0 + pb.Def.Jitter * jitter));
+            pb.LastIntensity = intensity;
             _boxScratch[bi++] = new BoxStimulus(pb.Def.X, pb.Def.Y, pb.Def.Z, pb.Def.SizeX, pb.Def.SizeY, pb.Def.SizeZ, intensity);
         }
 
@@ -1283,6 +1323,7 @@ public sealed class SandboxSession : IDisposable
         {
             if (!_emitters.TryGetValue(id, out var em)) continue;
             double intensity = EvaluateEmitterIntensity(em, tick);
+            em.LastIntensity = intensity;
             _emitterScratch[ei++] = new Emitter(em.Def.Channel, em.Def.X, em.Def.Y, em.Def.Z, em.Def.Radius, intensity);
         }
 
@@ -1314,7 +1355,16 @@ public sealed class SandboxSession : IDisposable
                 _touchParameters.MaxTouchStimulus,
                 ref _fellaBoxScratch);
 
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway);
+            var fellaEmitters = BodyTouch.PrepareEmitters(
+                fella.Touch,
+                emitterSpan,
+                _senseX[_headSense],
+                _senseY[_headSense],
+                _senseZ[_headSense],
+                _touchParameters.MaxArousalStimulus,
+                ref _fellaEmitterScratch);
+
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, fellaEmitters, airway);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
 
             int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
@@ -1359,6 +1409,31 @@ public sealed class SandboxSession : IDisposable
         var postView = _world.View;
         var facts = _world.Facts;
         var gravity = _world.Gravity;
+        var hits = facts.Hit;
+        int bestHitIndex = -1;
+        float bestHitScore = 0f;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            ref readonly var h = ref hits[i];
+            if (h.ApproachSpeed < MinAudioImpactSpeed && h.Impulse < MinAudioImpactImpulse) continue;
+            float score = MathF.Max(h.ApproachSpeed / MinAudioImpactSpeed, h.Impulse / MinAudioImpactImpulse);
+            if (score > bestHitScore)
+            {
+                bestHitScore = score;
+                bestHitIndex = i;
+            }
+        }
+        if (bestHitIndex >= 0)
+        {
+            ref readonly var best = ref hits[bestHitIndex];
+            if (_impacts.Count >= MaxImpactQueue) _impacts.Dequeue();
+            _impacts.Enqueue(new SandboxImpactEvent(
+                tick,
+                new BodyPoint(best.PointX, best.PointY, best.PointZ),
+                best.ApproachSpeed,
+                best.Impulse));
+        }
+
         foreach (string id in _entityOrder)
         {
             if (!_fellas.TryGetValue(id, out var fella)) continue;
@@ -1575,6 +1650,8 @@ public sealed class SandboxSession : IDisposable
                         OfficeBody.Poses.ThrashKeys,
                         _touchParameters.ThrashKeySeconds,
                         _touchParameters.ChamberThrashTissuePain),
+                    senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
+                    senseRegion: _headSense,
                     physiology: phys,
                     body: plan);
                 return (phys, actor);
@@ -1626,6 +1703,8 @@ public sealed class SandboxSession : IDisposable
                     sp.Reflex,
                     sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait },
                     passiveBrain,
+                    senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
+                    senseRegion: _headSense,
                     physiology: phys,
                     body: plan);
                 return (phys, actor);
