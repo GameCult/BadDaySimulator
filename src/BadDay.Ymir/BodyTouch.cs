@@ -256,8 +256,9 @@ internal static class BodyTouch
             if (touch.TouchStimulus < 1e-6) touch.TouchStimulus = 0.0;
         }
 
-        // 1. Contact hits -> Bruise (+ head Concussion & Brain blunt share) + acute TouchStimulus.
+        // 1. Contact hits -> Bruise (+ external Head Concussion & Brain blunt share) + acute TouchStimulus.
         Span<double> worstBlunt = stackalloc double[partCount];
+        double worstHeadExternalBlunt = 0.0;
         var hits = facts.Hit;
         for (int i = 0; i < hits.Length; i++)
         {
@@ -270,21 +271,25 @@ internal static class BodyTouch
             if (blunt <= 0.0) continue;
 
             int partA = ResolvePart(ragdoll, firstStableId, partCount, hit.LaneA, hit.StableIdA);
+            int partB = ResolvePart(ragdoll, firstStableId, partCount, hit.LaneB, hit.StableIdB);
+            bool selfCollision = partA >= 0 && partB >= 0;
+
             if (partA >= 0 && !physiology.IsPartSevered(partA) && tick >= touch.HitCooldownUntilTick[partA])
             {
                 if (blunt > worstBlunt[partA]) worstBlunt[partA] = blunt;
+                if (!selfCollision && partA == headPart && blunt > worstHeadExternalBlunt)
+                    worstHeadExternalBlunt = blunt;
             }
 
-            int partB = ResolvePart(ragdoll, firstStableId, partCount, hit.LaneB, hit.StableIdB);
             if (partB >= 0 && !physiology.IsPartSevered(partB) && tick >= touch.HitCooldownUntilTick[partB])
             {
                 if (blunt > worstBlunt[partB]) worstBlunt[partB] = blunt;
+                if (!selfCollision && partB == headPart && blunt > worstHeadExternalBlunt)
+                    worstHeadExternalBlunt = blunt;
             }
         }
 
         long cooldownTicks = Math.Max(1L, (long)Math.Round(p.ImpactCooldownSeconds / dt));
-        double maxBodyBlunt = 0.0;
-        bool headConcussed = false;
         for (int part = 0; part < partCount; part++)
         {
             double blunt = worstBlunt[part];
@@ -292,32 +297,19 @@ internal static class BodyTouch
 
             touch.HitCooldownUntilTick[part] = tick + cooldownTicks;
             ApplyOuterBruise(physiology, physiologyPlan, stackOf, bruiseIndex, part, blunt);
-            if (blunt > maxBodyBlunt) maxBodyBlunt = blunt;
 
-            if (part == headPart && blunt >= p.HeadConcussionThreshold)
+            if (part == headPart && worstHeadExternalBlunt >= p.HeadConcussionThreshold)
             {
-                double concussionSeverity = blunt / p.HeadConcussionThreshold;
+                double concussionSeverity = worstHeadExternalBlunt / p.HeadConcussionThreshold;
                 if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
                     concussionSeverity = p.MaxHitConcussionSeverity;
                 physiology.Afflict(concussionIndex, part, 0, concussionSeverity);
-                headConcussed = true;
                 int brainLayer = FindTissueLayer(physiologyPlan.Parts[stackOf[part]], "Brain");
                 if (brainLayer >= 0 && p.HeadBrainBluntShare > 0.0)
-                    physiology.Afflict(bruiseIndex, part, brainLayer, blunt * p.HeadBrainBluntShare);
+                    physiology.Afflict(bruiseIndex, part, brainLayer, worstHeadExternalBlunt * p.HeadBrainBluntShare);
             }
 
             touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.45);
-        }
-
-        if (!headConcussed
-            && p.BodyImpactConcussionThreshold > 0.0
-            && maxBodyBlunt >= p.BodyImpactConcussionThreshold
-            && physiology.Consciousness > p.UnconsciousConsciousnessThreshold)
-        {
-            double concussionSeverity = maxBodyBlunt / p.BodyImpactConcussionThreshold;
-            if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
-                concussionSeverity = p.MaxHitConcussionSeverity;
-            physiology.Afflict(concussionIndex, headPart, 0, concussionSeverity);
         }
 
         // 2. Smoothed proper acceleration (dv/dt - g) -> violent-motion pain (free fall reads 0; 1-tick solver spikes are attenuated).

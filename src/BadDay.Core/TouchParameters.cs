@@ -14,7 +14,6 @@ public sealed record TouchParameters
     public double BluntSeverityPerImpulse { get; init; } = 0.002;
     public double MaxHitBluntSeverity { get; init; } = 2.0;
     public double HeadConcussionThreshold { get; init; } = 0.35;
-    public double BodyImpactConcussionThreshold { get; init; } = 0.90;
     public double MaxHitConcussionSeverity { get; init; } = 1.6;
     public double HeadBrainBluntShare { get; init; } = 0.15;
     public double ImpactCooldownSeconds { get; init; } = 0.35;
@@ -32,9 +31,9 @@ public sealed record TouchParameters
     public double ThumbFingersMultiplier { get; init; } = 0.5;
     public double WristAnkleMultiplier { get; init; } = 1.0;
     public double ElbowKneeMultiplier { get; init; } = 1.4;
-    public double ShoulderNeckMultiplier { get; init; } = 1.8;
-    public double NeckMultiplier { get; init; } = 2.2;
-    public double HipMultiplier { get; init; } = 1.8;
+    public double ShoulderNeckMultiplier { get; init; } = 1.55;
+    public double NeckMultiplier { get; init; } = 1.70;
+    public double HipMultiplier { get; init; } = 1.55;
     public double SpineMultiplier { get; init; } = 2.8;
 
     public double TouchStimulusDecaySeconds { get; init; } = 0.6;
