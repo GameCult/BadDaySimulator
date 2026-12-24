@@ -41,12 +41,14 @@ public partial class EditorMain : Node3D
     private readonly Dictionary<string, double> _painBoxRestoreIntensity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _emitterRestoreIntensity = new(StringComparer.Ordinal);
     private readonly SandboxEvent[] _eventScratch = new SandboxEvent[16];
+    private readonly SandboxImpactEvent[] _impactScratch = new SandboxImpactEvent[16];
 
     private SandboxSceneStore? _store;
     private SandboxSession? _session;
     private BodyRenderer _bodies = null!;
     private BloodRenderer _blood = null!;
     private EditorMarkers _markers = null!;
+    private SandboxAudio _audio = null!;
     private OrbitCamera _camera = null!;
     private EditorUi _ui = null!;
 
@@ -73,6 +75,7 @@ public partial class EditorMain : Node3D
     public BodyRenderer Bodies => _bodies;
     public BloodRenderer Blood => _blood;
     public EditorMarkers Markers => _markers;
+    public SandboxAudio Audio => _audio;
     public OrbitCamera Camera => _camera;
     public EditorUi Ui => _ui;
 
@@ -116,6 +119,9 @@ public partial class EditorMain : Node3D
 
         _markers = new EditorMarkers { Name = "Markers" };
         AddChild(_markers);
+
+        _audio = new SandboxAudio { Name = "Audio" };
+        AddChild(_audio);
 
         _camera = new OrbitCamera
         {
@@ -267,6 +273,7 @@ public partial class EditorMain : Node3D
         if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetSnapGrid;
         Engine.PhysicsTicksPerSecond = StepsPerSecond(1.0);
         Input.SetCustomMouseCursor(null);
+        _audio?.StopAll();
         _session?.Dispose();
         _session = null;
         _store?.Dispose();
@@ -399,6 +406,7 @@ public partial class EditorMain : Node3D
         if (_session is null) return;
         if (_session.Mode == SandboxMode.Play) _session.Pause();
         else _session.Play();
+        SyncAudio();
         SetStatus(_session.Mode == SandboxMode.Play ? "Playing" : "Paused");
         _ui.Refresh();
     }
@@ -415,6 +423,7 @@ public partial class EditorMain : Node3D
     {
         if (_session is null) return;
         CancelInteractions();
+        _audio.StopAll();
         _session.ResetToSetup();
         _events.Clear();
         EnsureValidSelection();
@@ -447,6 +456,7 @@ public partial class EditorMain : Node3D
         }
 
         CancelInteractions();
+        _audio.StopAll();
         _painBoxRestoreIntensity.Clear();
         _emitterRestoreIntensity.Clear();
         _events.Clear();
@@ -486,6 +496,7 @@ public partial class EditorMain : Node3D
         try
         {
             CancelInteractions();
+            _audio.StopAll();
             if (!_session.LoadSavedScene(key))
             {
                 SetStatus($"Scene '{key}' not found in .cc store");
@@ -1208,6 +1219,8 @@ public partial class EditorMain : Node3D
                 try
                 {
                     _session.Poke(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(impulse.X, impulse.Y, impulse.Z));
+                    if (_session.Mode == SandboxMode.Play)
+                        _audio.PlayOneShot(OneShotSoundKind.PokeTap, hit.Point);
                     Present(teleport: false);
                     SetStatus(_session.Mode == SandboxMode.Play ? $"Poked {hit.EntityId}" : $"Poked {hit.EntityId} (press Space to Play)");
                 }
@@ -1229,6 +1242,8 @@ public partial class EditorMain : Node3D
                 SelectedEntityId = hit.EntityId;
                 SelectedJointId = null;
                 bool cut = _session.Wound(hit.EntityId, hit.PartIndex, new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z), new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z), WoundTool.Knife);
+                if (cut)
+                    _audio.PlayOneShot(OneShotSoundKind.KnifeSlash, hit.Point);
                 Present(teleport: false);
                 var part = SeatedPuppet.Plan.Parts[hit.PartIndex];
                 SetStatus(cut ? $"Cut {hit.EntityId} ({part.Label})" : $"Cut missed tissue on {part.Label}");
@@ -1286,6 +1301,7 @@ public partial class EditorMain : Node3D
                         _weldSourcePartIndex = -1;
                         SelectedEntityId = null;
                         SelectedJointId = jid;
+                        _audio.PlayOneShot(OneShotSoundKind.WeldClink, anchor);
                         Present(teleport: false);
                         SetStatus(entityBId is null ? $"Pinned {src} to Ground -> {jid}" : $"Welded {src} <-> {entityBId} -> {jid}");
                     }
@@ -1540,15 +1556,64 @@ public partial class EditorMain : Node3D
                 if (ev.BrokenJointId is { } broken)
                 {
                     jointChanged = true;
+                    if (ev.EntityId != broken)
+                    {
+                        var pos = _bodies.EntityPoseOf(ev.EntityId)?.Origin ?? _camera.ViewCentre;
+                        _audio.PlayOneShot(OneShotSoundKind.SeverSnap, pos);
+                    }
+                    else
+                    {
+                        var pos = _markers.JointPositionOf(broken) ?? _camera.ViewCentre;
+                        _audio.PlayOneShot(OneShotSoundKind.WeldClink, pos, gainDb: -2f, pitch: 0.78f);
+                    }
                     if (SelectedJointId == broken) SelectedJointId = null;
                     SetStatus($"Joint broken: {broken}");
                 }
             }
         }
+        int impacts;
+        while ((impacts = _session.DrainImpacts(_impactScratch)) > 0)
+        {
+            for (int i = 0; i < impacts; i++)
+            {
+                var imp = _impactScratch[i];
+                float strength = MathF.Max(imp.ApproachSpeed / 6.0f, imp.Impulse / 180.0f);
+                _audio.PlayImpact(new Vector3(imp.Point.X, imp.Point.Y, imp.Point.Z), strength);
+            }
+        }
         if (jointChanged) EnsureValidSelection();
 
         SyncMarkersOnly();
+        SyncAudio();
         _ui.Refresh();
+    }
+
+    private void SyncAudio()
+    {
+        if (_session is null) return;
+        if (_session.Mode == SandboxMode.Edit)
+        {
+            _audio.ClearAmbient();
+            _audio.SetPaused(false);
+            return;
+        }
+
+        _audio.BeginAmbientSync();
+        foreach (var e in _session.Entities)
+        {
+            if (e.Kind == SandboxEntityKind.PainBox)
+            {
+                double intensity = _session.GetLiveIntensity(e.Id);
+                _audio.SyncAmbient(e.Id, AmbientSoundKind.PainBox, new Vector3(e.X, e.Y, e.Z), intensity);
+            }
+            else if (e.Kind == SandboxEntityKind.Emitter && SandboxAudio.ClassifyEmitter(e) is { } kind)
+            {
+                double intensity = _session.GetLiveIntensity(e.Id);
+                _audio.SyncAmbient(e.Id, kind, new Vector3(e.X, e.Y, e.Z), intensity);
+            }
+        }
+        _audio.EndAmbientSync();
+        _audio.SetPaused(_session.Mode == SandboxMode.Pause);
     }
 
     private static string Slugify(string name)

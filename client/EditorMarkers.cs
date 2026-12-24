@@ -23,6 +23,7 @@ public partial class EditorMarkers : Node3D
     public int PainBoxCount => _painBoxes.Count;
     public int EmitterCount => _emitters.Count;
     public int JointMarkerCount => _joints.Count;
+    public Vector3? JointPositionOf(string jointId) => _joints.TryGetValue(jointId, out var pair) ? pair.Anchor.Position : null;
     public bool SelectionVisible => _selectionBox.Visible;
     public Vector3 SelectionPosition => _selectionBox.Position;
     public Vector3 SelectionScale => _selectionBox.Scale;

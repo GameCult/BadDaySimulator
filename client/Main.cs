@@ -27,10 +27,12 @@ public partial class Main : Node3D
     private OrbitCamera _camera = null!;
     private Hud _hud = null!;
     private BloodRenderer _blood = null!;
+    private SandboxAudio _audio = null!;
     private IBodyRun? _run;
     private double _intensity = new PainBoxParameters().BoxIntensity;
 
     public BloodRenderer Blood => _blood;
+    public SandboxAudio Audio => _audio;
 
     public Scenario Scenario { get; private set; } = Scenario.Chamber;
 
@@ -103,6 +105,8 @@ public partial class Main : Node3D
         AddChild(_blood);
         _chamber = new Chamber { Name = "Chamber" };
         AddChild(_chamber);
+        _audio = new SandboxAudio { Name = "Audio" };
+        AddChild(_audio);
         _camera = new OrbitCamera { Name = "Camera", Pivot = () => _bodies.PuppetCentre };
         AddChild(_camera);
         AddChild(Look.World());
@@ -132,6 +136,7 @@ public partial class Main : Node3D
         if (IsInstanceValid(GetWindow())) GetWindow().SizeChanged -= SetSnapGrid;
         Engine.PhysicsTicksPerSecond = StepsPerSecond(1.0);
         Input.SetCustomMouseCursor(null);
+        _audio?.StopAll();
         _run?.Dispose();
         _run = null;
     }
@@ -173,6 +178,7 @@ public partial class Main : Node3D
         var translation = _camera.ProjectRayNormal(screenPoint) * 20f;
         if (office.Pick(new BodyPoint(origin.X, origin.Y, origin.Z), new BodyPoint(translation.X, translation.Y, translation.Z)) is not { } hit) return false;
         if (!office.Wound(hit, WoundTool.Knife)) return false;
+        _audio.PlayOneShot(OneShotSoundKind.KnifeSlash, new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z));
         var part = SeatedPuppet.Plan.Parts[hit.Part];
         _cuts.Add(new Cut(part.Side switch { Lodur.Side.Left => part.Label + " L", Lodur.Side.Right => part.Label + " R", _ => part.Label }, office.TickIndex));
         return true;
@@ -181,6 +187,7 @@ public partial class Main : Node3D
     /// <summary>Starts a new run of the current scenario from <paramref name="seed"/> (the box at the current intensity), replacing the live run.</summary>
     public void Reset(ulong seed)
     {
+        _audio?.StopAll();
         _run?.Dispose();
         _run = null;
         Failure = null;
@@ -212,7 +219,11 @@ public partial class Main : Node3D
     /// <summary>The player silences a stressor of the office.</summary>
     public void Silence(string stressorId) => Office.Silence(stressorId);
 
-    public void SwitchOff() => (_run as BodyPainBoxSession)?.SwitchOff();
+    public void SwitchOff()
+    {
+        (_run as BodyPainBoxSession)?.SwitchOff();
+        if (_run is not null) SyncAudio();
+    }
 
     /// <summary>
     /// Slow motion is fewer session steps per real second: Godot runs its physics frames at a quarter of the rate and each
@@ -231,11 +242,38 @@ public partial class Main : Node3D
         _bodies.Sync(s.View, teleport);
         _blood.Sync(s.View);
         if (s is BodyPainBoxSession box) _chamber.Sync(box); else _chamber.Hide();
+        SyncAudio();
         Span<BodyEvent> events = stackalloc BodyEvent[8];
         int n;
         while ((n = s.DrainEvents(events)) > 0)
         {
             for (int i = 0; i < n; i++) _events.Add(events[i]);
         }
+    }
+
+    private void SyncAudio()
+    {
+        var s = Run;
+        _audio.BeginAmbientSync();
+        if (s is BodyPainBoxSession box)
+        {
+            var c = box.Chamber;
+            _audio.SyncAmbient("pain-box", AmbientSoundKind.PainBox, new Vector3(c.CenterX, c.CenterY, c.CenterZ), box.BoxIntensity);
+        }
+        else if (s is OfficeBodySession office)
+        {
+            var defs = OfficeParameters.Setting.Emitters;
+            var live = office.Emitters;
+            int count = Math.Min(defs.Count, live.Length);
+            for (int i = 0; i < count; i++)
+            {
+                if (SandboxAudio.ClassifyNamedEmitter(defs[i].Id, defs[i].Id, live[i].Channel) is { } kind)
+                {
+                    var e = live[i];
+                    _audio.SyncAmbient(defs[i].Id, kind, new Vector3(e.X, e.Y, e.Z), e.Intensity);
+                }
+            }
+        }
+        _audio.EndAmbientSync();
     }
 }
