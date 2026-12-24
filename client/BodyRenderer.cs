@@ -28,6 +28,9 @@ public partial class BodyRenderer : Node3D
     /// <summary>Resolves a lane's StableId to its owning entity and part index (-1 for props, &gt;= 0 for Fella parts).</summary>
     public Func<ulong, (string EntityId, int PartIndex)?>? PartResolver { get; set; }
 
+    /// <summary>Resolves a Fella entity id to its severed joint bitmask.</summary>
+    public Func<string, uint>? SeveredJointsResolver { get; set; }
+
     /// <summary>Live bodies drawn, static and dynamic.</summary>
     public int BodyCount => _carriers.Count;
 
@@ -177,6 +180,12 @@ public partial class BodyRenderer : Node3D
             var node = _carriers[id];
             node.Transform = new Transform3D(new Basis(new Quaternion(rx[i], ry[i], rz[i], rw[i])), new Vector3(px[i], py[i], pz[i]));
             if (teleport) node.ResetPhysicsInterpolation();
+        }
+
+        if (SeveredJointsResolver is { } severResolver)
+        {
+            foreach (var (entityId, skin) in _skins)
+                skin.SetSeveredJointMask(severResolver(entityId));
         }
     }
 

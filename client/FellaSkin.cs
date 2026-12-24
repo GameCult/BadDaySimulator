@@ -29,6 +29,7 @@ public partial class FellaSkin : Node3D
         public required int[] Indices;
         public required int[] PartA;
         public required int[] PartB;
+        public required int[] OwnerPart;
         public required float[] WeightA;
         public required float[] WeightB;
         public required int[][] Rings;
@@ -42,8 +43,9 @@ public partial class FellaSkin : Node3D
     private Vector3[] _rest = Array.Empty<Vector3>();
     private Vector3[] _drawn = Array.Empty<Vector3>();
     private int[] _indices = Array.Empty<int>();
-    private int[] _partA = Array.Empty<int>(), _partB = Array.Empty<int>();
+    private int[] _partA = Array.Empty<int>(), _partB = Array.Empty<int>(), _ownerPart = Array.Empty<int>();
     private float[] _weightA = Array.Empty<float>(), _weightB = Array.Empty<float>();
+    private uint _severedMask;
     private int[][] _rings = Array.Empty<int[]>();
     private int[] _owned = Array.Empty<int>();
     private Transform3D[] _inverseCreation = Array.Empty<Transform3D>();
@@ -147,7 +149,8 @@ public partial class FellaSkin : Node3D
         var surfaces = state.GetMeshes()[0].Mesh;
         if (surfaces.GetSurfaceCount() != plan.Parts.Count) throw new InvalidOperationException($"{ResourceName} has {surfaces.GetSurfaceCount()} primitives for the plan's {plan.Parts.Count} parts");
         var positions = new List<Vector3>(); var normals = new List<Vector3>(); var uvs = new List<Vector2>(); var indices = new List<int>();
-        var partA = new List<int>(); var partB = new List<int>(); var weightA = new List<float>(); var weightB = new List<float>();
+        var partA = new List<int>(); var partB = new List<int>(); var ownerPart = new List<int>();
+        var weightA = new List<float>(); var weightB = new List<float>();
         var ownedCounts = new int[plan.Parts.Count];
         for (int s = 0; s < surfaces.GetSurfaceCount(); s++) // the build emits one primitive per part, in the plan's order
         {
@@ -166,7 +169,7 @@ public partial class FellaSkin : Node3D
                 if (wb == 0f) b = a;
                 owned |= a == s || b == s;
                 positions.Add(v[i]); normals.Add(n[i]); uvs.Add(uv[i]);
-                partA.Add(a); partB.Add(b); weightA.Add(wa); weightB.Add(wb);
+                partA.Add(a); partB.Add(b); ownerPart.Add(s); weightA.Add(wa); weightB.Add(wb);
             }
             if (!owned) throw new InvalidOperationException($"{ResourceName}: primitive {s} has no vertex weighted to its part");
             foreach (var index in arrays[(int)Mesh.ArrayType.Index].AsInt32Array()) indices.Add(first + index);
@@ -199,6 +202,7 @@ public partial class FellaSkin : Node3D
             Indices = indices.ToArray(),
             PartA = partA.ToArray(),
             PartB = partB.ToArray(),
+            OwnerPart = ownerPart.ToArray(),
             WeightA = weightA.ToArray(),
             WeightB = weightB.ToArray(),
             Rings = rings.ToArray(),
@@ -216,8 +220,10 @@ public partial class FellaSkin : Node3D
         _indices = _t.Indices;
         _partA = _t.PartA;
         _partB = _t.PartB;
+        _ownerPart = _t.OwnerPart;
         _weightA = _t.WeightA;
         _weightB = _t.WeightB;
+        if (_severedMask != 0u) ApplySeveredMask();
         _rings = _t.Rings;
         _owned = _t.Owned;
         _inverseCreation = _t.InverseCreation;
@@ -254,6 +260,54 @@ public partial class FellaSkin : Node3D
     }
 
     public override void _Process(double delta) => Deform();
+
+    /// <summary>Splits skinning rings across any severed joints in <paramref name="mask"/>, or restores intact shared template weights when 0.</summary>
+    public void SetSeveredJointMask(uint mask)
+    {
+        if (_severedMask == mask) return;
+        _severedMask = mask;
+        if (_t is null) return;
+        ApplySeveredMask();
+    }
+
+    private void ApplySeveredMask()
+    {
+        if (_severedMask == 0u)
+        {
+            _partA = _t.PartA;
+            _partB = _t.PartB;
+            _weightA = _t.WeightA;
+            _weightB = _t.WeightB;
+            return;
+        }
+
+        _partA = (int[])_t.PartA.Clone();
+        _partB = (int[])_t.PartB.Clone();
+        _weightA = (float[])_t.WeightA.Clone();
+        _weightB = (float[])_t.WeightB.Clone();
+
+        var joints = SeatedPuppet.Plan.Joints;
+        int count = Math.Min(joints.Count, 32);
+        for (int j = 0; j < count; j++)
+        {
+            if ((_severedMask & (1u << j)) == 0u) continue;
+            int parent = joints[j].Parent;
+            int child = joints[j].Child;
+            for (int i = 0; i < _partA.Length; i++)
+            {
+                int a = _partA[i];
+                int b = _partB[i];
+                if (_weightB[i] > 0f && ((a == parent && b == child) || (a == child && b == parent)))
+                {
+                    int owner = _ownerPart[i];
+                    _partA[i] = owner;
+                    _partB[i] = owner;
+                    _weightA[i] = 1f;
+                    _weightB[i] = 0f;
+                }
+            }
+        }
+    }
 
     /// <summary>Redraws every vertex from the carriers' interpolated poses: p = sum of w (pose * creation frame inverse) p_rest, normals by the same rotation.</summary>
     public void Deform()

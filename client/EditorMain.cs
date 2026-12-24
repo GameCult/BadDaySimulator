@@ -93,6 +93,7 @@ public partial class EditorMain : Node3D
         {
             Name = "Bodies",
             PartResolver = id => _session?.PartOf(id),
+            SeveredJointsResolver = id => _session?.SeveredJointMask(id) ?? 0u,
         };
         AddChild(_bodies);
 

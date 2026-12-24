@@ -582,6 +582,28 @@ public partial class EditorSmoke : Godot.Node
             var freeFellaSt = session.GetFellaState(freeFellaId)!.Value;
             Check(freeFellaSt.Pelvis.Y > 0.90f && freeFellaSt.Head.Y > 1.50f,
                 $"spawned free Fella did not stay upright in Play (Pelvis.Y={freeFellaSt.Pelvis.Y:0.00}, Head.Y={freeFellaSt.Head.Y:0.00})");
+
+            // Sever Elbow.Left with 3 Knife cuts -> FellaSkin ring splits (> 1 cm), Reset restores intact ring (< 195 um)
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            var armPose = _editor.Bodies.EntityPoseOf(freeFellaId, lowerArmL)!.Value.Origin;
+            var armHit = session.Raycast(new BodyPoint(armPose.X + 0.5f, armPose.Y, armPose.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(armHit is { PartIndex: var armPi } && armPi == lowerArmL, "raycast missed LowerArm.Left for sever smoke");
+            if (armHit is { } hit)
+            {
+                for (int c = 0; c < 3; c++)
+                    Check(session.Wound(freeFellaId, lowerArmL, hit.Point, hit.Normal, WoundTool.Knife), $"sever smoke knife {c} refused");
+            }
+            await PhysicsFrames(45);
+            await Frames(2);
+            var severSkin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check(session.SeveredJointMask(freeFellaId) != 0u, "sever smoke did not sever Elbow.Left");
+            Check(severSkin.RingGap() > 0.01f, $"severed FellaSkin ring did not split (RingGap={severSkin.RingGap():0.0000} m)");
+
+            InvokeCmd(ui, "cmd.transport.reset");
+            await Frames(2);
+            Check(session.SeveredJointMask(freeFellaId) == 0u, "Reset did not clear SeveredJointMask");
+            var resetSkin = _editor.Bodies.SkinOf(freeFellaId)!;
+            Check(resetSkin.RingGap() * 1e6 < 195.0, $"Reset left stale split FellaSkin ring (RingGap={resetSkin.RingGap() * 1e6:F1} um)");
         }
 
         InvokeCmd(ui, "cmd.timescale.1_0");
