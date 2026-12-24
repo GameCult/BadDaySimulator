@@ -5,11 +5,12 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
   1. verify the pinned MakeHuman files by size and SHA-256;
   2. take the base mesh at the macro values (only MakeHuman's neutral ones: see MACROS), keep the body group, scale
      the whole body so its crown meets the plan's crown, soles on y = 0;
-  3. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose: the part's
-     joint-to-joint segment is rotated and stretched along its axis onto the plan's segment (girth kept); every vertex
-     is linearly blended over the parts by MakeHuman's own weights (the LBS pose into the creation pose);
-  4. Blender voxel remesh (0.010 m), keep largest connected component, symmetric Collapse decimate, beautify_fill (ANGLE),
-     and normal recalculation on the whole body, run headless with private user folders;
+  3. Blender voxel remesh (0.007 m), keep largest connected component, symmetric Collapse decimate, beautify_fill (ANGLE),
+     and normal recalculation on the scaled unposed MakeHuman A-pose, run headless with private user folders; each surviving
+     vertex takes the part weights and UV of the nearest unposed vertex;
+  4. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose: the part's
+     joint-to-joint segment is rotated and stretched along its axis onto the plan's segment (girth kept); every decimated
+     vertex is linearly blended over the parts by its transferred weights (the LBS pose into the creation pose);
   5. every face goes to the part with the most weight; a vertex on faces of two or more parts is a joint-ring vertex,
      emitted once per part with weight 0.5/0.5 on its two heaviest parts and one shared normal;
   6. one glTF primitive per part, JOINTS_0/WEIGHTS_0, one skin whose joints are the plan's parts, inverse binds from
@@ -26,6 +27,7 @@ import json
 import struct
 import subprocess
 import sys
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np
@@ -93,7 +95,11 @@ def load_plan(path):
         text = subprocess.run(
             ["dotnet", "run", "--project", str(ROOT / "src" / "BadDay.Cli"), "--", "plan"],
             check=True, capture_output=True, text=True, cwd=ROOT).stdout
-        text = text[text.index("{"):]
+        lines = text.splitlines()
+        start = next((i for i, line in enumerate(lines) if line.lstrip().startswith("{")), None)
+        if start is None:
+            fail("`baddaysim plan` produced no JSON object")
+        text = "\n".join(lines[start:])
     plan = json.loads(text)
     if len(plan["parts"]) != 19 or len(plan["joints"]) != 18:
         fail("the plan is not the 19-part, 18-joint humanoid")
@@ -196,7 +202,8 @@ def part_table(plan, joint):
 
 
 def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
-    """Steps 2 and 3: the body-group mesh posed into the plan's creation pose. Returns positions (n, 3), triangles, part weights (n, 19), uv index."""
+    """Step 2 and 3a: the body-group mesh in MakeHuman's scaled unposed A-pose, with per-part weights and creation-pose affine maps.
+    Returns unposed positions (n, 3), triangles, part weights (n, 19), uv index, and {part: (a, t)} maps."""
     body = sorted({c[0] for f in mh_faces for c in f})
     remap = {v: i for i, v in enumerate(body)}
     pos = mh_v[body]
@@ -237,18 +244,15 @@ def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
     w /= total[:, None]
 
     maps = {part: segment_map(*row[1:4], *row[4:7], keep_length=row[7]) for part, row in rows.items()}
-    posed = np.zeros_like(pos)
-    for part, (a, t) in maps.items():
-        posed += w[:, part, None] * (pos @ a.T + t)
-    return posed, np.array(tris), w, tri_uv
+    return pos, np.array(tris), w, tri_uv, maps
 
 
 # ---------------------------------------------------------------- decimation
 
 def decimate(pos, tris, w, uv, target):
-    """Blender voxel remesh (0.010 m), keep largest component, symmetric Collapse decimate to about `target` vertices,
-    beautify_fill (ANGLE), and normal recalculation; each surviving vertex takes the part weights and UV of the nearest vertex
-    of the full mesh. Returns the Blender version used."""
+    """Blender voxel remesh (0.007 m), keep largest component, symmetric Collapse decimate to about `target` vertices,
+    beautify_fill (ANGLE), and normal recalculation on the unposed body; each surviving vertex takes the part weights and UV
+    of the nearest vertex of the full unposed mesh. Returns the Blender version used."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.save(tmp / "pos.npy", pos)
@@ -319,6 +323,58 @@ def partition(pos, tris, w):
         ids = sorted({int(v) for t in faces for v in t})
         per_part.append((ids, faces))
     return per_part, joints, weights, normals
+
+
+def verify_topology(plan, pos, tris, per_part, joints, weights):
+    """Asserts a closed manifold genus-0 surface (V - E + F == 2) with zero cross-limb joint rings."""
+    edges = Counter()
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        ia, ib, ic = int(a), int(b), int(c)
+        for u, v in ((ia, ib), (ib, ic), (ic, ia)):
+            edges[(min(u, v), max(u, v))] += 1
+            adj[u].append(v)
+            adj[v].append(u)
+    non_manifold = sum(1 for count in edges.values() if count != 2)
+    if non_manifold:
+        fail(f"decimated mesh has {non_manifold} non-manifold edges")
+
+    visited = set()
+    components = 0
+    for start in range(len(pos)):
+        if start in visited:
+            continue
+        components += 1
+        queue = deque([start])
+        visited.add(start)
+        while queue:
+            cur = queue.popleft()
+            for nxt in adj[cur]:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+    if components != 1:
+        fail(f"decimated mesh has {components} connected components, expected 1")
+
+    euler = len(pos) - len(edges) + len(tris)
+    if euler != 2:
+        fail(f"decimated mesh is not genus-0: V({len(pos)}) - E({len(edges)}) + F({len(tris)}) = {euler} != 2")
+
+    touching = [set() for _ in range(len(pos))]
+    for p, (_, faces) in enumerate(per_part):
+        for f in faces:
+            for v in f:
+                touching[int(v)].add(p)
+    for v, parts in enumerate(touching):
+        if len(parts) > 2:
+            names = ", ".join(plan.name(p) for p in sorted(parts))
+            fail(f"vertex {v} touches {len(parts)} parts ({names}); expected at most 2")
+
+    for v in range(len(pos)):
+        if weights[v, 1] > 0.0:
+            p0, p1 = int(joints[v, 0]), int(joints[v, 1])
+            if p0 == p1 or (plan.parent.get(p0) != p1 and plan.parent.get(p1) != p0):
+                fail(f"cross-limb joint ring at vertex {v} between {plan.name(p0)} and {plan.name(p1)}")
 
 
 # ---------------------------------------------------------------- glTF
@@ -433,14 +489,19 @@ def build(args):
                  "other bodies wait for follow-up fella-body-variety, which pins the macrodetails targets")
     mh_v, mh_vt, faces, skeleton, mh_weights = load_pinned()
     plan = Plan(load_plan(args.plan))
-    pos, tris, w, tri_uv = fit(plan, mh_v, faces, skeleton, mh_weights)
+    pos, tris, w, tri_uv, maps = fit(plan, mh_v, faces, skeleton, mh_weights)
     uv = np.zeros((len(pos), 2))
     for t, tu in zip(tris, tri_uv):  # a vertex takes the UV of the first corner that names it (seams keep one island's)
         for v, c in zip(t, tu):
             if not uv[v].any():
                 uv[v] = mh_vt[c]
     pos, tris, w, uv, blender = decimate(pos, tris, w, uv, TARGET_VERTICES)
+    posed = np.zeros_like(pos)
+    for part, (a, t) in maps.items():
+        posed += w[:, part, None] * (pos @ a.T + t)
+    pos = posed
     per_part, joints, weights, normals = partition(pos, tris, w)
+    verify_topology(plan, pos, tris, per_part, joints, weights)
     provenance = {"source": "makehumancommunity/makehuman", "commit": MAKEHUMAN_COMMIT, "license": "CC0 1.0",
                   "inputs": {k: v[1] for k, v in PINS.items()}, "macros": MACROS, "blender": blender}
     return write_glb(plan, per_part, joints, weights, normals, pos, uv, provenance), len(pos), blender

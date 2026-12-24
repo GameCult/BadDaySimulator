@@ -1,4 +1,4 @@
-"""Runs inside Blender (headless): voxel-remeshes the posed body, keeps the largest connected component, reduces to about N vertices
+"""Runs inside Blender (headless): voxel-remeshes the scaled unposed body, keeps the largest connected component, reduces to about N vertices
 with the Decimate modifier (Collapse, symmetry on X, triangulate), and runs beautify_fill + normal recalculation.
 blender --background --factory-startup --python decimate_blender.py -- <dir> <target vertices>
 Reads <dir>/pos.npy and <dir>/tris.npy; writes <dir>/out_pos.npy, <dir>/out_tris.npy and prints BLENDER <version>."""
@@ -20,7 +20,7 @@ bpy.context.view_layer.objects.active = obj
 
 remesh = obj.modifiers.new("r", "REMESH")
 remesh.mode = "VOXEL"
-remesh.voxel_size = 0.010
+remesh.voxel_size = 0.007
 remesh.adaptivity = 0.0
 bpy.ops.object.modifier_apply(modifier="r")
 
@@ -63,14 +63,16 @@ mod.use_collapse_triangulate = True
 def reduced(ratio):
     mod.ratio = ratio
     evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    return evaluated.to_mesh()
+    out = evaluated.to_mesh()
+    count = len(out.vertices)
+    evaluated.to_mesh_clear()
+    return count
 
 
 low, high = 0.0, 1.0  # bisect the ratio: vertex count rises with it
 for _ in range(24):
     mid = (low + high) / 2
-    out = reduced(mid)
-    if len(out.vertices) < target:
+    if reduced(mid) < target:
         low = mid
     else:
         high = mid
