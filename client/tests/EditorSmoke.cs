@@ -1013,9 +1013,9 @@ public partial class EditorSmoke : Godot.Node
         var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         int shotsBeforeTorso = audio.OneShotPlayCount;
         PushClick(torsoScreen);
-        await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforeTorso && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
             $"Torso poke did not trigger PokeTap (screen={torsoScreen}, count {shotsBeforeTorso}->{audio.OneShotPlayCount}, last={audio.LastOneShotKind})");
+        await Frames(2);
         await PhysicsFrames(36);
         await Frames(2);
         var torsoSt = session.GetFellaState(fellaId)!.Value;
@@ -1027,9 +1027,9 @@ public partial class EditorSmoke : Godot.Node
         var bellyScreen = _editor.Camera.UnprojectPosition(bellyPose * new Vector3(0f, 0.04f, 0.09f));
         int shotsBeforeBelly = audio.OneShotPlayCount;
         PushClick(bellyScreen);
-        await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforeBelly && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
             $"Belly poke did not trigger PokeTap (last={audio.LastOneShotKind})");
+        await Frames(2);
         await PhysicsFrames(36);
         await Frames(2);
         var bellySt = session.GetFellaState(fellaId)!.Value;
@@ -1041,9 +1041,9 @@ public partial class EditorSmoke : Godot.Node
         var crotchScreen = _editor.Camera.UnprojectPosition(crotchPose * new Vector3(0f, -0.12f, 0.11f));
         int shotsBeforePelvis = audio.OneShotPlayCount;
         PushClick(crotchScreen);
-        await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforePelvis && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
             $"Crotch poke did not trigger PokeTap (last={audio.LastOneShotKind})");
+        await Frames(2);
         await PhysicsFrames(36);
         await Frames(2);
         var pelvisSt = session.GetFellaState(fellaId)!.Value;
