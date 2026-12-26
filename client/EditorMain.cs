@@ -1067,7 +1067,10 @@ public partial class EditorMain : Node3D
         return best;
     }
 
-    public PickHit PickForKnife(Vector2 screenPoint)
+    public PickHit PickForKnife(Vector2 screenPoint) =>
+        PickSkinOrPhysics(screenPoint, preferPhysicsWhenSamePart: true);
+
+    private PickHit PickSkinOrPhysics(Vector2 screenPoint, bool preferPhysicsWhenSamePart)
     {
         if (_session is null) return default;
         var physHit = PickAt(screenPoint, includeMarkers: false);
@@ -1078,7 +1081,7 @@ public partial class EditorMain : Node3D
         if (_bodies.TryPickSkin(origin, dir, maxDist, out var entityId, out int partIndex, out var point, out var normal, out float distance)
             && entityId is not null)
         {
-            if (physHit.Hit && !physHit.IsGround && physHit.EntityId == entityId && physHit.PartIndex == partIndex)
+            if (preferPhysicsWhenSamePart && physHit.Hit && !physHit.IsGround && physHit.EntityId == entityId && physHit.PartIndex == partIndex)
                 return physHit;
             return new PickHit(true, false, entityId, partIndex, SandboxEntityKind.Fella, point, normal, distance);
         }
@@ -1242,7 +1245,7 @@ public partial class EditorMain : Node3D
 
             case EditorTool.Poke:
             {
-                var hit = PickAt(screenPos, includeMarkers: false);
+                var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: false);
                 if (!hit.Hit || hit.IsGround || hit.EntityId is null) return;
                 SelectedEntityId = hit.EntityId;
                 SelectedJointId = null;
