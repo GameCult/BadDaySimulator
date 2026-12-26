@@ -20,6 +20,10 @@ global uniform float ps1_fog_far;
 global uniform vec3 ps1_glow_pos;
 global uniform vec3 ps1_glow_color;
 global uniform float ps1_glow_energy;
+global uniform vec3 ps1_spot_pos;
+global uniform vec3 ps1_spot_dir;
+global uniform vec3 ps1_spot_color;
+global uniform float ps1_spot_energy;
 
 uniform sampler2D albedo_tex : hint_default_white, filter_nearest, repeat_enable;
 uniform vec3 tint = vec3(1.0);
@@ -55,7 +59,13 @@ void vertex() {
 	float d = length(to_glow);
 	float near = clamp(1.0 - d / 0.9, 0.0, 1.0);
 	vec3 glow = ps1_glow_color * ps1_glow_energy * max(dot(n, to_glow / max(d, 1e-4)), 0.0) * near * near;
-	light = emissive ? vec3(1.0) : ps1_ambient + ps1_key_color * max(dot(n, ps1_key_dir), 0.0) + glow;
+	vec3 from_spot = p - ps1_spot_pos;
+	float spot_d = length(from_spot);
+	vec3 spot_ray = from_spot / max(spot_d, 1e-4);
+	float spot_cone = smoothstep(0.75, 0.94, dot(spot_ray, normalize(ps1_spot_dir)));
+	float spot_atten = clamp(1.0 - spot_d / 6.0, 0.0, 1.0);
+	vec3 spot = ps1_spot_color * ps1_spot_energy * spot_cone * max(dot(n, -spot_ray), 0.0) * spot_atten * spot_atten;
+	light = emissive ? vec3(1.0) : ps1_ambient + ps1_key_color * max(dot(n, ps1_key_dir), 0.0) + glow + spot;
 	fog = smoothstep(ps1_fog_near, ps1_fog_far, -mv.z);
 	v_stain = clamp(1.0 - COLOR.a, 0.0, 1.0);
 }

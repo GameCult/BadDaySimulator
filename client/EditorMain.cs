@@ -143,6 +143,7 @@ public partial class EditorMain : Node3D
             Name = "Camera",
             Pivot = GetOrbitPivot,
             RightButtonOrbit = true,
+            OnChordPanStart = CancelInteractions,
             SuppressWheelZoom = () => _grabbing,
         };
         AddChild(_camera);
@@ -427,6 +428,7 @@ public partial class EditorMain : Node3D
         if (_session is null) return;
         if (_session.Mode == SandboxMode.Play) _session.Pause();
         else _session.Play();
+        SyncMarkersOnly();
         SyncAudio();
         SetStatus(_session.Mode == SandboxMode.Play ? "Playing" : "Paused");
         _ui.Refresh();
@@ -1290,7 +1292,7 @@ public partial class EditorMain : Node3D
 
             case EditorTool.Weld:
             {
-                var hit = PickAt(screenPos, includeMarkers: false);
+                var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: true);
                 if (_weldSourceEntityId is null)
                 {
                     if (!hit.Hit || hit.IsGround || hit.EntityId is null)
@@ -1314,12 +1316,12 @@ public partial class EditorMain : Node3D
                         SetStatus("Weld cancelled");
                         return;
                     }
-                    if (!hit.IsGround && hit.EntityId == _weldSourceEntityId)
+                    if (!hit.IsGround && hit.EntityId == _weldSourceEntityId && hit.PartIndex == _weldSourcePartIndex)
                     {
                         _weldSourceEntityId = null;
                         _weldSourcePartIndex = -1;
                         SyncMarkersOnly();
-                        SetStatus("Weld cancelled (cannot weld entity to itself)");
+                        SetStatus("Weld cancelled (same part)");
                         return;
                     }
                     string src = _weldSourceEntityId;
@@ -1633,7 +1635,7 @@ public partial class EditorMain : Node3D
             return true;
         }
 
-        SetStatus($"Cannot cut {hit.EntityId} ({part.Label}): physiology wound slots full");
+        SetStatus($"Cannot cut {hit.EntityId} ({part.Label})");
         return false;
     }
 
@@ -1672,7 +1674,7 @@ public partial class EditorMain : Node3D
     private void SyncMarkersOnly()
     {
         if (_session is null) return;
-        _markers.Sync(_session, _bodies, SelectedEntityId, SelectedJointId, _weldSourceEntityId, _fellaDragDelta);
+        _markers.Sync(_session, _bodies, SelectedEntityId, SelectedJointId, _weldSourceEntityId, _fellaDragDelta, _weldSourcePartIndex);
     }
 
     private void Present(bool teleport)

@@ -1300,7 +1300,7 @@ public partial class EditorUi : ThingV2Canvas
                 legend.Box(legendBox =>
                 {
                     legendBox.Text(
-                        "RMB/MMB Orbit \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-5 Tools",
+                        "RMB/MMB Orbit \u00b7 LMB+RMB Pan \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-5 Tools",
                         DimFont,
                         wrap: false,
                         id: "controls-legend-text");

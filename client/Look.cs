@@ -74,6 +74,10 @@ public static class Look
         Set("ps1_fog_color", Rgb(Background));
         Set("ps1_fog_near", FogNear);
         Set("ps1_fog_far", FogFar);
+        Set("ps1_spot_pos", Vector3.Zero);
+        Set("ps1_spot_dir", Vector3.Down);
+        Set("ps1_spot_color", new Vector3(0.4f, 0.9f, 1f));
+        Set("ps1_spot_energy", 0f);
     }
 
     internal static Vector2 ComputeSnapRes(Vector2I size) =>

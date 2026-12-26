@@ -74,3 +74,19 @@ ps1_glow_energy={
 "type": "float",
 "value": 0.0
 }
+ps1_spot_pos={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+ps1_spot_dir={
+"type": "vec3",
+"value": Vector3(0, -1, 0)
+}
+ps1_spot_color={
+"type": "vec3",
+"value": Vector3(0.4, 0.9, 1)
+}
+ps1_spot_energy={
+"type": "float",
+"value": 0.0
+}

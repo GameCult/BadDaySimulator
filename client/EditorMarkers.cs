@@ -12,8 +12,22 @@ namespace BadDay.Client;
 /// </summary>
 public partial class EditorMarkers : Node3D
 {
+    private sealed class EmitterMarker
+    {
+        public required Node3D Root;
+        public required Lodur.Channel Channel;
+        public MeshInstance3D? Sphere;
+        public ShaderMaterial? SphereMat;
+        public MeshInstance3D? Housing;
+        public MeshInstance3D? Lens;
+        public ShaderMaterial? LensMat;
+        public MultiMeshInstance3D? Particles;
+    }
+
+    private const int VisualParticleSparkCount = 16;
+
     private readonly Dictionary<string, MeshInstance3D> _painBoxes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, MeshInstance3D> _emitters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EmitterMarker> _emitters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (MeshInstance3D Anchor, MeshInstance3D Beam)> _joints = new(StringComparer.Ordinal);
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
@@ -27,6 +41,16 @@ public partial class EditorMarkers : Node3D
     public bool SelectionVisible => _selectionBox.Visible;
     public Vector3 SelectionPosition => _selectionBox.Position;
     public Vector3 SelectionScale => _selectionBox.Scale;
+    public bool WeldSourceVisible => _weldSourceBox.Visible;
+    public Vector3 WeldSourcePosition => _weldSourceBox.Position;
+    public Vector3 WeldSourceScale => _weldSourceBox.Scale;
+    public float SpotEnergy { get; private set; }
+    public Vector3 SpotPosition { get; private set; }
+    public Vector3 SpotDirection { get; private set; } = Vector3.Down;
+    public int VisualParticleCount(string emitterId) =>
+        _emitters.TryGetValue(emitterId, out var m) && m.Particles is { } mm ? mm.Multimesh.VisibleInstanceCount : 0;
+    public bool HasVisualFixture(string emitterId) =>
+        _emitters.TryGetValue(emitterId, out var m) && m.Channel == Lodur.Channel.Visual && m.Housing is not null && m.Lens is not null && m.Particles is not null;
 
     public override void _Ready()
     {
@@ -55,7 +79,8 @@ public partial class EditorMarkers : Node3D
         string? selectedEntityId,
         string? selectedJointId,
         string? weldSourceEntityId,
-        Vector3 dragPreviewDelta)
+        Vector3 dragPreviewDelta,
+        int weldSourcePartIndex = -1)
     {
         var entities = session.Entities;
         var joints = session.Joints;
@@ -106,33 +131,107 @@ public partial class EditorMarkers : Node3D
 
         // 2. Emitters
         _seen.Clear();
+        double timeSec = session.TickIndex * SandboxSession.TickSeconds;
+        double brightestSpotScore = 0.0;
+        Vector3 spotPos = Vector3.Zero;
+        Vector3 spotDir = Vector3.Down;
+        float spotEnergy = 0f;
+
         foreach (var e in entities)
         {
             if (e.Kind != SandboxEntityKind.Emitter) continue;
             _seen.Add(e.Id);
-            if (!_emitters.TryGetValue(e.Id, out var mesh))
+            if (!_emitters.TryGetValue(e.Id, out var marker) || marker.Channel != e.Channel)
             {
-                mesh = new MeshInstance3D
+                if (marker is not null)
                 {
-                    Name = $"Emitter_{e.Id}",
-                    Mesh = new SphereMesh { Radius = 0.14f, Height = 0.28f, RadialSegments = 6, Rings = 4 },
-                    MaterialOverride = Look.Ps1(null, Colors.White, alpha: 0.85f, emissive: true),
-                };
-                AddChild(mesh);
-                _emitters[e.Id] = mesh;
+                    marker.Root.QueueFree();
+                    _emitters.Remove(e.Id);
+                }
+                marker = CreateEmitterMarker(e);
+                AddChild(marker.Root);
+                _emitters[e.Id] = marker;
             }
-            bool active = e.Intensity > 0.0;
-            Color baseColor = e.Channel == Lodur.Channel.Audio
-                ? Color.Color8(0xf0, 0xa8, 0x30)
-                : Color.Color8(0x38, 0xc8, 0xe8);
-            Color tint = active ? baseColor : baseColor * 0.35f;
-            var mat = (ShaderMaterial)mesh.MaterialOverride;
-            mat.SetShaderParameter("tint", Look.Rgb(tint));
-            mat.SetShaderParameter("alpha", active ? 0.88f : 0.45f);
-            mat.SetShaderParameter("emissive", active);
-            mesh.Position = new Vector3(e.X, e.Y, e.Z);
+
+            if (e.Channel == Lodur.Channel.Visual)
+            {
+                var emitterPos = new Vector3(e.X, e.Y, e.Z);
+                Vector3? nearestHead = FindNearestFellaHead(session, entities, emitterPos);
+                Vector3 aimDir = nearestHead is { } nh && emitterPos.DistanceSquaredTo(nh) > 1e-6f
+                    ? (nh - emitterPos).Normalized()
+                    : Vector3.Down;
+                var up = Math.Abs(aimDir.Y) < 0.95f ? Vector3.Up : Vector3.Right;
+                marker.Root.Transform = new Transform3D(Basis.LookingAt(aimDir, up), emitterPos);
+
+                double live = session.Mode == SandboxMode.Play ? session.GetLiveIntensity(e.Id) : 0.0;
+                bool active = session.Mode == SandboxMode.Play && live > 0.0 && e.Intensity > 0.0;
+                double pulse = active
+                    ? 0.25 + 0.75 * Math.Pow(0.5 + 0.5 * Math.Sin(timeSec * Math.PI * 10.0), 2.0)
+                    : 0.0;
+
+                Color baseColor = Color.Color8(0x38, 0xc8, 0xe8);
+                Color lensTint = active ? baseColor * (float)(0.55 + 0.9 * pulse) : baseColor * 0.25f;
+                marker.LensMat!.SetShaderParameter("tint", Look.Rgb(lensTint));
+                marker.LensMat.SetShaderParameter("alpha", active ? 0.95f : 0.55f);
+                marker.LensMat.SetShaderParameter("emissive", active);
+
+                var mm = marker.Particles!.Multimesh;
+                if (active)
+                {
+                    float travel = nearestHead is { } target ? Math.Clamp(emitterPos.DistanceTo(target), 0.4f, 4.5f) : 1.6f;
+                    for (int i = 0; i < VisualParticleSparkCount; i++)
+                    {
+                        float u = (float)((timeSec * 1.8 + i / (double)VisualParticleSparkCount) % 1.0);
+                        float angle = i * 2.39996323f;
+                        float spread = (0.04f + 0.20f * u) * (0.5f + 0.5f * ((i % 3) / 2f));
+                        var localPos = new Vector3(MathF.Cos(angle) * spread, MathF.Sin(angle) * spread, -0.13f - u * travel);
+                        float scale = 1.0f - 0.5f * u;
+                        var pBasis = new Basis(Vector3.Forward, angle) * Basis.FromScale(Vector3.One * scale);
+                        mm.SetInstanceTransform(i, new Transform3D(pBasis, localPos));
+                    }
+                    mm.VisibleInstanceCount = VisualParticleSparkCount;
+
+                    double score = live * pulse;
+                    if (score > brightestSpotScore)
+                    {
+                        brightestSpotScore = score;
+                        spotPos = emitterPos;
+                        spotDir = aimDir;
+                        spotEnergy = (float)(Math.Clamp(live * 2.5, 0.4, 2.5) * pulse);
+                    }
+                }
+                else
+                {
+                    mm.VisibleInstanceCount = 0;
+                }
+            }
+            else
+            {
+                bool active = e.Intensity > 0.0;
+                Color baseColor = e.Channel == Lodur.Channel.Audio
+                    ? Color.Color8(0xf0, 0xa8, 0x30)
+                    : Color.Color8(0x38, 0xc8, 0xe8);
+                Color tint = active ? baseColor : baseColor * 0.35f;
+                marker.SphereMat!.SetShaderParameter("tint", Look.Rgb(tint));
+                marker.SphereMat.SetShaderParameter("alpha", active ? 0.88f : 0.45f);
+                marker.SphereMat.SetShaderParameter("emissive", active);
+                marker.Root.Transform = new Transform3D(Basis.Identity, new Vector3(e.X, e.Y, e.Z));
+            }
         }
-        RemoveMissing(_emitters, _seen);
+        foreach (var key in new List<string>(_emitters.Keys))
+        {
+            if (_seen.Contains(key)) continue;
+            _emitters[key].Root.QueueFree();
+            _emitters.Remove(key);
+        }
+
+        SpotEnergy = spotEnergy;
+        SpotPosition = spotPos;
+        SpotDirection = spotDir;
+        Look.Set("ps1_spot_pos", spotPos);
+        Look.Set("ps1_spot_dir", spotDir);
+        Look.Set("ps1_spot_color", new Vector3(0.4f, 0.9f, 1f));
+        Look.Set("ps1_spot_energy", spotEnergy);
 
         // 3. User Joints
         _seen.Clear();
@@ -205,7 +304,7 @@ public partial class EditorMarkers : Node3D
         UpdateHighlightBox(_selectionBox, entities, joints, bodies, selectedEntityId, selectedJointId, dragPreviewDelta);
 
         // 5. Weld source highlight box
-        UpdateHighlightBox(_weldSourceBox, entities, joints, bodies, weldSourceEntityId, null, Vector3.Zero);
+        UpdateHighlightBox(_weldSourceBox, entities, joints, bodies, weldSourceEntityId, null, Vector3.Zero, weldSourcePartIndex);
     }
 
     private static void UpdateHighlightBox(
@@ -215,7 +314,8 @@ public partial class EditorMarkers : Node3D
         BodyRenderer bodies,
         string? entityId,
         string? jointId,
-        Vector3 dragPreviewDelta)
+        Vector3 dragPreviewDelta,
+        int partIndex = -1)
     {
         if (entityId is not null)
         {
@@ -225,7 +325,12 @@ public partial class EditorMarkers : Node3D
                 switch (e.Kind)
                 {
                     case SandboxEntityKind.Fella:
-                        if (bodies.SkinOf(e.Id)?.Bounds is { } b)
+                        if (partIndex >= 0 && bodies.EntityPoseOf(e.Id, partIndex) is { } partPose)
+                        {
+                            box.Transform = partPose;
+                            box.Scale = new Vector3(0.24f, 0.24f, 0.24f);
+                        }
+                        else if (bodies.SkinOf(e.Id)?.Bounds is { } b)
                         {
                             box.Transform = new Transform3D(Basis.Identity, b.Position + b.Size * 0.5f + dragPreviewDelta);
                             box.Scale = b.Size + Vector3.One * 0.04f;
@@ -293,6 +398,92 @@ public partial class EditorMarkers : Node3D
     {
         var q = new Quaternion(e.RotX, e.RotY, e.RotZ, e.RotW);
         return q.LengthSquared() > 1e-8f ? q.Normalized() : Quaternion.Identity;
+    }
+
+    private static EmitterMarker CreateEmitterMarker(SandboxEntityDef e)
+    {
+        if (e.Channel == Lodur.Channel.Visual)
+        {
+            var root = new Node3D { Name = $"Emitter_{e.Id}" };
+            var housing = new MeshInstance3D
+            {
+                Name = "Housing",
+                Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.22f, 0.28f) },
+                MaterialOverride = Look.Ps1(null, Color.Color8(0x1a, 0x20, 0x28), alpha: 1.0f, emissive: false),
+                Position = new Vector3(0f, 0f, 0.04f),
+            };
+            root.AddChild(housing);
+
+            var lensMat = Look.Ps1(null, Color.Color8(0x38, 0xc8, 0xe8), alpha: 0.95f, emissive: false);
+            var lens = new MeshInstance3D
+            {
+                Name = "Lens",
+                Mesh = new CylinderMesh { TopRadius = 0.085f, BottomRadius = 0.085f, Height = 0.03f, RadialSegments = 8, Rings = 0 },
+                MaterialOverride = lensMat,
+                Position = new Vector3(0f, 0f, -0.105f),
+                Rotation = new Vector3(MathF.PI * 0.5f, 0f, 0f),
+            };
+            root.AddChild(lens);
+
+            var particles = new MultiMeshInstance3D
+            {
+                Name = "Particles",
+                MaterialOverride = Look.Ps1(null, Color.Color8(0x60, 0xe8, 0xff), alpha: 0.85f, emissive: true),
+                Multimesh = new MultiMesh
+                {
+                    TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                    InstanceCount = VisualParticleSparkCount,
+                    VisibleInstanceCount = 0,
+                    Mesh = new QuadMesh { Size = new Vector2(0.032f, 0.032f) },
+                    CustomAabb = new Aabb(new Vector3(-4f, -4f, -8f), new Vector3(8f, 8f, 9f)),
+                },
+            };
+            root.AddChild(particles);
+
+            return new EmitterMarker
+            {
+                Root = root,
+                Channel = e.Channel,
+                Housing = housing,
+                Lens = lens,
+                LensMat = lensMat,
+                Particles = particles,
+            };
+        }
+
+        var sphereMat = Look.Ps1(null, Colors.White, alpha: 0.85f, emissive: true);
+        var sphere = new MeshInstance3D
+        {
+            Name = $"Emitter_{e.Id}",
+            Mesh = new SphereMesh { Radius = 0.14f, Height = 0.28f, RadialSegments = 6, Rings = 4 },
+            MaterialOverride = sphereMat,
+        };
+        return new EmitterMarker
+        {
+            Root = sphere,
+            Channel = e.Channel,
+            Sphere = sphere,
+            SphereMat = sphereMat,
+        };
+    }
+
+    private static Vector3? FindNearestFellaHead(SandboxSession session, IReadOnlyList<SandboxEntityDef> entities, Vector3 from)
+    {
+        Vector3? best = null;
+        float bestD2 = float.MaxValue;
+        foreach (var fe in entities)
+        {
+            if (fe.Kind != SandboxEntityKind.Fella) continue;
+            if (session.GetFellaState(fe.Id) is not { } st) continue;
+            var hp = new Vector3(st.Head.X, st.Head.Y, st.Head.Z);
+            float d2 = from.DistanceSquaredTo(hp);
+            if (d2 < bestD2)
+            {
+                bestD2 = d2;
+                best = hp;
+            }
+        }
+        return best;
     }
 
     private static void RemoveMissing(Dictionary<string, MeshInstance3D> map, HashSet<string> seen)

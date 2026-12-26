@@ -17,7 +17,7 @@ public partial class OrbitCamera : Camera3D
     private readonly record struct Binding(MouseButton Button, bool Alt, bool Shift, bool Ctrl, Gesture Gesture, bool Emulated);
 
     /// <summary>The gesture the drag in progress runs, fixed at the press: the button that holds it, where an orbit turns and which way up the view started.</summary>
-    private readonly record struct Drag(Gesture Gesture, MouseButton Button, Vector3 Pivot, float Reverse);
+    private readonly record struct Drag(Gesture Gesture, MouseButton Button, Vector3 Pivot, float Reverse, bool ChordPan = false);
 
     private static readonly Binding[] Bindings =
     {
@@ -39,12 +39,16 @@ public partial class OrbitCamera : Camera3D
 
     private float _distance = 2.4f;
     private Drag? _drag;
+    private MouseButton? _swallowButton;
 
     /// <summary>Alt+left-drag stands for the middle button (Blender's Emulate 3 Button Mouse).</summary>
     public bool Emulate3ButtonMouse { get; set; } = true;
 
-    /// <summary>When true, plain right-drag orbits and Shift+right-drag pans (kept false by default so Main.tscn preserves plain RMB passthrough).</summary>
+    /// <summary>When true, plain right-drag orbits and Shift+right-drag or LMB+RMB chord pans (kept false by default so Main.tscn preserves plain RMB passthrough).</summary>
     public bool RightButtonOrbit { get; set; } = false;
+
+    /// <summary>Invoked when LMB+RMB chord pan begins while <see cref="RightButtonOrbit"/> is enabled so the editor can cancel active tool drags.</summary>
+    public Action? OnChordPanStart { get; set; }
 
     /// <summary>Optional predicate evaluated on wheel events; when true, wheel zoom is skipped so the caller can handle it (e.g. grab depth).</summary>
     public Func<bool>? SuppressWheelZoom { get; set; }
@@ -90,6 +94,26 @@ public partial class OrbitCamera : Camera3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        if (RightButtonOrbit && _swallowButton is { } sb)
+        {
+            if (e is InputEventMouseButton { Pressed: false } swallowedRel && swallowedRel.ButtonIndex == sb)
+            {
+                _swallowButton = null;
+                Handle();
+                return;
+            }
+            if (e is InputEventMouseMotion swallowedMot && (swallowedMot.ButtonMask & Held(sb)) == 0)
+            {
+                _swallowButton = null;
+                Handle();
+                return;
+            }
+            if (e is InputEventMouseButton { Pressed: true } freshPress && freshPress.ButtonIndex == sb)
+            {
+                _swallowButton = null;
+            }
+        }
+
         switch (e)
         {
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel:
@@ -98,12 +122,21 @@ public partial class OrbitCamera : Camera3D
                 Distance = wheel.ButtonIndex == MouseButton.WheelUp ? _distance / MathF.Pow(ZoomStep, wheel.Factor) : _distance * MathF.Pow(ZoomStep, wheel.Factor);
                 Handle();
                 break;
+            case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } chordLeft
+                when RightButtonOrbit && !chordLeft.AltPressed && !chordLeft.CtrlPressed
+                     && _drag is { Gesture: Gesture.Orbit, Button: MouseButton.Right, ChordPan: false }:
+                OnChordPanStart?.Invoke();
+                _drag = new Drag(Gesture.Pan, MouseButton.Left, ViewCentre, _drag.Value.Reverse, ChordPan: true);
+                Handle();
+                break;
             case InputEventMouseButton { Pressed: true } press when _drag is null || StaleDrag(press.ButtonMask):
                 if (RightButtonOrbit && press.ButtonIndex == MouseButton.Right && !press.AltPressed && !press.CtrlPressed)
                 {
-                    var gesture = press.ShiftPressed ? Gesture.Pan : Gesture.Orbit;
+                    bool chord = (press.ButtonMask & MouseButtonMask.Left) != 0;
+                    if (chord) OnChordPanStart?.Invoke();
+                    var gesture = chord || press.ShiftPressed ? Gesture.Pan : Gesture.Orbit;
                     var pivot = gesture == Gesture.Orbit ? Pivot?.Invoke() ?? ViewCentre : ViewCentre;
-                    _drag = new Drag(gesture, MouseButton.Right, pivot, Basis.Y.Dot(Vector3.Up) < 0 ? -1f : 1f);
+                    _drag = new Drag(gesture, MouseButton.Right, pivot, Basis.Y.Dot(Vector3.Up) < 0 ? -1f : 1f, ChordPan: chord);
                     Handle();
                     break;
                 }
@@ -117,12 +150,36 @@ public partial class OrbitCamera : Camera3D
                     break;
                 }
                 break;
+            case InputEventMouseButton { Pressed: false } release when _drag is { ChordPan: true }:
+                if (release.ButtonIndex is MouseButton.Left or MouseButton.Right)
+                {
+                    MouseButton other = release.ButtonIndex == MouseButton.Left ? MouseButton.Right : MouseButton.Left;
+                    _swallowButton = (release.ButtonMask & Held(other)) != 0 ? other : null;
+                    _drag = null;
+                    Handle();
+                }
+                break;
             case InputEventMouseButton { Pressed: false } release when _drag is { } drag && drag.Button == release.ButtonIndex:
                 _drag = null;
                 Handle();
                 break;
             case InputEventMouseMotion motion when _drag is { } drag:
-                if ((motion.ButtonMask & Held(drag.Button)) == 0) { _drag = null; return; } // the release was lost, to a focus change say
+                if (drag.ChordPan)
+                {
+                    const MouseButtonMask both = MouseButtonMask.Left | MouseButtonMask.Right;
+                    if ((motion.ButtonMask & both) != both)
+                    {
+                        if ((motion.ButtonMask & MouseButtonMask.Left) != 0) _swallowButton = MouseButton.Left;
+                        else if ((motion.ButtonMask & MouseButtonMask.Right) != 0) _swallowButton = MouseButton.Right;
+                        _drag = null;
+                        return;
+                    }
+                }
+                else if ((motion.ButtonMask & Held(drag.Button)) == 0)
+                {
+                    _drag = null;
+                    return; // the release was lost, to a focus change say
+                }
                 Apply(drag, motion.Relative);
                 Handle();
                 break;
@@ -139,6 +196,12 @@ public partial class OrbitCamera : Camera3D
     /// <summary>A drag is under way, so a second press is ignored as Blender's modal operator ignores it, unless the drag's own button is no longer held (its release was lost): then the drag ends and the press is new.</summary>
     private bool StaleDrag(MouseButtonMask held)
     {
+        if (_drag is { ChordPan: true })
+        {
+            if ((held & (MouseButtonMask.Left | MouseButtonMask.Right)) != (MouseButtonMask.Left | MouseButtonMask.Right))
+                _drag = null;
+            return _drag is null;
+        }
         if (_drag is { } drag && (held & Held(drag.Button)) == 0) _drag = null;
         return _drag is null;
     }

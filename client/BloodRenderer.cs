@@ -77,7 +77,7 @@ public partial class BloodRenderer : Node3D
         {
             if (wet[i] == 0) continue;
             int body = view.WetBody[i];
-            if (body >= 0 && (uint)body < (uint)stableIds.Length && ExcludeWetBody is { } ex && ex(stableIds[body]))
+            if (body < 0 || (uint)body >= (uint)stableIds.Length || (ExcludeWetBody is { } ex && ex(stableIds[body])))
             {
                 excluded++;
                 continue;
@@ -101,30 +101,17 @@ public partial class BloodRenderer : Node3D
         for (int i = 0; i < wet.Length && p < wetPatches; i++)
         {
             if (wet[i] == 0) continue;
-            int body = view.WetBody[i], particle = view.WetParticle[i];
-            if (body >= 0 && (uint)body < (uint)stableIds.Length && ExcludeWetBody is { } ex && ex(stableIds[body]))
+            int body = view.WetBody[i];
+            if (body < 0 || (uint)body >= (uint)stableIds.Length || (ExcludeWetBody is { } ex && ex(stableIds[body])))
                 continue;
 
             var local = new Vector3(view.WetX[i], view.WetY[i], view.WetZ[i]);
             float r = view.WetRadius[i];
-            Vector3 at;
-            Vector3 worldNormal = Vector3.Up;
-            if (body >= 0)
-            {
-                var q = new Quaternion(view.RotationX[body], view.RotationY[body], view.RotationZ[body], view.RotationW[body]);
-                at = new Vector3(view.PositionX[body], view.PositionY[body], view.PositionZ[body]) + q * local;
-                var (localNormal, maxR) = SurfaceNormalAndFootprint((Box3DSoaKind)kinds[body], view.Size0[body], view.Size1[body], view.Size2[body], local);
-                worldNormal = (q * localNormal).Normalized();
-                r = MathF.Min(r, maxR);
-            }
-            else if (particle >= 0)
-            {
-                at = new Vector3(view.ParticleX[particle], view.ParticleY[particle], view.ParticleZ[particle]);
-            }
-            else
-            {
-                at = local;
-            }
+            var q = new Quaternion(view.RotationX[body], view.RotationY[body], view.RotationZ[body], view.RotationW[body]);
+            Vector3 at = new Vector3(view.PositionX[body], view.PositionY[body], view.PositionZ[body]) + q * local;
+            var (localNormal, maxR) = SurfaceNormalAndFootprint((Box3DSoaKind)kinds[body], view.Size0[body], view.Size1[body], view.Size2[body], local);
+            Vector3 worldNormal = (q * localNormal).Normalized();
+            r = MathF.Min(r, maxR);
 
             var basis = AlignUp(worldNormal) * Basis.FromScale(new Vector3(r, PatchThickness, r));
             var pose = new Transform3D(basis, at + worldNormal * PatchLift);
