@@ -33,6 +33,7 @@ public enum SandboxJointKind
     Weld = 0,
     Revolute = 1,
     Pin = 2,
+    Rope = 3,
 }
 
 [MessagePackObject]
@@ -136,6 +137,11 @@ public sealed class SandboxJointDef
     [Key(14), CultElementId(nameof(Id))]
     public string ElementId { get; set; } = string.Empty;
 
+    [Key(15)] public float AnchorBX { get; set; }
+    [Key(16)] public float AnchorBY { get; set; }
+    [Key(17)] public float AnchorBZ { get; set; }
+    [Key(18)] public float RestLength { get; set; }
+
     public SandboxJointDef Clone() => new()
     {
         Id = Id,
@@ -153,6 +159,10 @@ public sealed class SandboxJointDef
         BreakForce = BreakForce,
         BreakTorque = BreakTorque,
         ElementId = string.Empty,
+        AnchorBX = AnchorBX,
+        AnchorBY = AnchorBY,
+        AnchorBZ = AnchorBZ,
+        RestLength = RestLength,
     };
 }
 
@@ -264,7 +274,7 @@ public sealed class SandboxSceneDef
             if (j is null) throw new ArgumentException("Scene contains a null joint.");
             if (string.IsNullOrWhiteSpace(j.Id)) throw new ArgumentException("Joint Id must be non-empty.");
             if (!jointIds.Add(j.Id)) throw new ArgumentException($"Duplicate joint Id '{j.Id}'.");
-            if (j.Kind is not (SandboxJointKind.Weld or SandboxJointKind.Revolute or SandboxJointKind.Pin))
+            if (j.Kind is not (SandboxJointKind.Weld or SandboxJointKind.Revolute or SandboxJointKind.Pin or SandboxJointKind.Rope))
                 throw new ArgumentOutOfRangeException(nameof(j.Kind), j.Kind, $"Joint '{j.Id}' has unknown kind {j.Kind}.");
             if (string.IsNullOrWhiteSpace(j.EntityAId) || !entitiesById.TryGetValue(j.EntityAId, out var entityA))
                 throw new ArgumentException($"Joint '{j.Id}' references unknown EntityAId '{j.EntityAId}'.");
@@ -277,16 +287,26 @@ public sealed class SandboxSceneDef
             {
                 if (string.IsNullOrWhiteSpace(j.EntityBId) || !entitiesById.TryGetValue(j.EntityBId, out var entityB))
                     throw new ArgumentException($"Joint '{j.Id}' references unknown EntityBId '{j.EntityBId}'.");
-                if (j.EntityAId == j.EntityBId)
-                    throw new ArgumentException($"Joint '{j.Id}' cannot attach entity '{j.EntityAId}' to itself.");
                 if (entityB.Kind is not (SandboxEntityKind.Fella or SandboxEntityKind.Prop))
                     throw new ArgumentException($"Joint '{j.Id}' EntityBId '{j.EntityBId}' has kind {entityB.Kind}, which cannot be jointed.");
                 if (entityB.Kind == SandboxEntityKind.Fella && (j.PartBIndex is not int partB || partB < 0 || partB >= FellaPartCount))
                     throw new ArgumentOutOfRangeException(nameof(j.PartBIndex), j.PartBIndex, $"Joint '{j.Id}' Fella PartBIndex must be in [0, {FellaPartCount - 1}].");
+                if (j.EntityAId == j.EntityBId)
+                {
+                    if (j.Kind != SandboxJointKind.Rope || entityA.Kind != SandboxEntityKind.Fella || j.PartAIndex == j.PartBIndex)
+                        throw new ArgumentException($"Joint '{j.Id}' cannot attach entity '{j.EntityAId}' to itself.");
+                }
             }
 
             if (!float.IsFinite(j.AnchorX) || !float.IsFinite(j.AnchorY) || !float.IsFinite(j.AnchorZ))
                 throw new ArgumentException($"Joint '{j.Id}' has non-finite anchor.");
+            if (j.Kind == SandboxJointKind.Rope)
+            {
+                if (!float.IsFinite(j.AnchorBX) || !float.IsFinite(j.AnchorBY) || !float.IsFinite(j.AnchorBZ))
+                    throw new ArgumentException($"Joint '{j.Id}' has non-finite AnchorB.");
+                if (!float.IsFinite(j.RestLength) || j.RestLength < 0f)
+                    throw new ArgumentException($"Joint '{j.Id}' RestLength must be finite and non-negative.");
+            }
             float axisLen2 = j.AxisX * j.AxisX + j.AxisY * j.AxisY + j.AxisZ * j.AxisZ;
             if (!float.IsFinite(axisLen2) || axisLen2 <= 0f)
                 throw new ArgumentException($"Joint '{j.Id}' has zero or non-finite axis.");

@@ -56,7 +56,9 @@ public readonly record struct SandboxFellaState(
     BodyPoint Head,
     BodyPoint HandL,
     BodyPoint HandR,
-    int Wounds = 0);
+    int Wounds = 0,
+    double Horny = 0.0,
+    double Analgesia = 0.0);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -67,7 +69,15 @@ public sealed class SandboxSession : IDisposable
     public const int DefaultMaxBodies = 512;
     public const int DefaultMaxJoints = 512;
     public const int DefaultMaxSensors = 64;
+    public const int MaxRopes = 32;
+    public const int RopeParticles = 12;
+    public const int RopeMaterial = 2;
     public const double TickSeconds = BodyPainBox.TickSeconds;
+
+    private const uint RopePhaseGroup = 2u;
+    private const float RopeParticleRadius = 0.018f;
+    private const float RopeParticleMass = 0.12f;
+    private const float RopeCompliance = 1e-5f;
 
     public const float DefaultGrabStiffness = 24f;
     public const float DefaultGrabDamping = 0.95f;
@@ -125,10 +135,18 @@ public sealed class SandboxSession : IDisposable
         public double LastIntensity;
     }
 
+    private sealed class RopeRuntime
+    {
+        public required Box3DSoaParticleHandle[] Particles;
+        public required Box3DSoaConstraintHandle[] Distances;
+        public required Box3DSoaConstraintHandle[] Attachments;
+    }
+
     private sealed class UserJointState
     {
         public required SandboxJointDef Def;
-        public required Box3DSoaJointHandle Handle;
+        public Box3DSoaJointHandle? Handle;
+        public RopeRuntime? Rope;
     }
 
     private readonly Box3DSoaWorld _world;
@@ -139,7 +157,7 @@ public sealed class SandboxSession : IDisposable
     private readonly Box3DSoaBodyHandle _grabAnchor;
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
-    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex;
+    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex;
     private readonly int _pelvisPart, _headPart, _headSense, _handLSense, _handRSense;
     private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
@@ -168,9 +186,9 @@ public sealed class SandboxSession : IDisposable
     private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
     private BoxStimulus[] _fellaBoxScratch = Array.Empty<BoxStimulus>();
     private Emitter[] _emitterScratch = Array.Empty<Emitter>();
-    private Emitter[] _fellaEmitterScratch = Array.Empty<Emitter>();
     private string[] _grabQueueScratch = Array.Empty<string>();
     private bool[] _grabJointVisited = Array.Empty<bool>();
+    private bool _ropeSlotsDirty;
 
     private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
     private ulong _nextStableId = FirstEntityStableId;
@@ -205,12 +223,12 @@ public sealed class SandboxSession : IDisposable
             jointCapacity: maxJoints,
             factCapacity: factCapacity,
             particles: new Box3DSoaParticleCapacities(
-                Particles: _bloodParameters.LiveCap,
-                Distances: 0,
+                Particles: _bloodParameters.LiveCap + MaxRopes * RopeParticles,
+                Distances: MaxRopes * (RopeParticles - 1),
                 Bends: 0,
-                Attachments: 0,
-                Tethers: 0,
-                Materials: _bloodParameters.Material + 1,
+                Attachments: MaxRopes * 2,
+                Tethers: 1024,
+                Materials: Math.Max(_bloodParameters.Material + 1, RopeMaterial + 1),
                 Fluid: _bloodParameters.LiveCap,
                 Wets: _bloodParameters.WetLanes,
                 Sensors: maxSensors));
@@ -218,6 +236,7 @@ public sealed class SandboxSession : IDisposable
         try
         {
             _bloodParameters.ApplyTo(_world);
+            _world.SetMaterial(RopeMaterial, friction: 0.6f, viscosity: 0f, wetFriction: 0.3f);
             _groundHandle = _world.AddStaticBox(GroundStableId, (0f, -0.5f, 0f), (20f, 0.5f, 20f), friction: 0.8f);
             _grabAnchor = _world.AddAnchor(CursorAnchorStableId, (0f, 0f, 0f));
             _blood = new Blood(_world, _bloodParameters);
@@ -229,6 +248,7 @@ public sealed class SandboxSession : IDisposable
             _bruiseIndex = _physiologyPlan.AfflictionIndex("Bruise");
             _concussionIndex = _physiologyPlan.AfflictionIndex("Concussion");
             _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
+            _analgesiaIndex = _physiologyPlan.AfflictionIndex("Analgesia");
             _pelvisPart = plan.PartIndex("Pelvis");
             _headPart = plan.PartIndex("Head");
             _balanceRig = new BalanceRig(plan);
@@ -1046,10 +1066,17 @@ public sealed class SandboxSession : IDisposable
         (float X, float Y, float Z) axis = default,
         float breakForce = float.PositiveInfinity,
         float breakTorque = float.PositiveInfinity,
-        string? id = null)
+        string? id = null,
+        (float X, float Y, float Z)? anchorB = null,
+        float restLength = 0f)
     {
         Live();
         if (axis == default) axis = (0f, 1f, 0f);
+        var bPt = anchorB ?? anchor;
+        if (!float.IsFinite(bPt.X) || !float.IsFinite(bPt.Y) || !float.IsFinite(bPt.Z))
+            throw new ArgumentException("Joint anchorB must be finite.", nameof(anchorB));
+        if (!float.IsFinite(restLength) || restLength < 0f)
+            throw new ArgumentOutOfRangeException(nameof(restLength));
         string jointId = AllocJointId(id);
         var def = new SandboxJointDef
         {
@@ -1067,6 +1094,10 @@ public sealed class SandboxSession : IDisposable
             AxisZ = axis.Z,
             BreakForce = breakForce,
             BreakTorque = breakTorque,
+            AnchorBX = bPt.X,
+            AnchorBY = bPt.Y,
+            AnchorBZ = bPt.Z,
+            RestLength = restLength,
         };
         if (!float.IsFinite(def.AnchorX) || !float.IsFinite(def.AnchorY) || !float.IsFinite(def.AnchorZ))
             throw new ArgumentException("Joint anchor must be finite.", nameof(anchor));
@@ -1105,12 +1136,50 @@ public sealed class SandboxSession : IDisposable
         Live();
         if (string.IsNullOrWhiteSpace(jointId) || !_joints.TryGetValue(jointId, out var j)) return null;
         var v = _world.View;
-        int lane = j.Handle.Lane;
+        if (j.Rope is { } rope)
+        {
+            var pA = rope.Particles[RopeParticles / 2 - 1];
+            var pB = rope.Particles[RopeParticles / 2];
+            if ((uint)pA.Lane >= (uint)v.ParticleCount || v.ParticleLive[pA.Lane] == 0 || v.ParticleGeneration[pA.Lane] != pA.Generation)
+                return null;
+            if ((uint)pB.Lane >= (uint)v.ParticleCount || v.ParticleLive[pB.Lane] == 0 || v.ParticleGeneration[pB.Lane] != pB.Generation)
+                return null;
+            return (
+                (v.ParticleX[pA.Lane] + v.ParticleX[pB.Lane]) * 0.5f,
+                (v.ParticleY[pA.Lane] + v.ParticleY[pB.Lane]) * 0.5f,
+                (v.ParticleZ[pA.Lane] + v.ParticleZ[pB.Lane]) * 0.5f);
+        }
+        if (j.Handle is not { } handle) return null;
+        int lane = handle.Lane;
         if ((uint)lane >= (uint)v.JointCount ||
-            v.JointGeneration[lane] != j.Handle.Generation ||
+            v.JointGeneration[lane] != handle.Generation ||
             (Box3DSoaJointKind)v.JointKind[lane] == Box3DSoaJointKind.Removed)
             return null;
         return (v.JointOriginX[lane], v.JointOriginY[lane], v.JointOriginZ[lane]);
+    }
+
+    public bool TryGetRopePoints(string jointId, Span<BodyPoint> points, out int count)
+    {
+        Live();
+        count = 0;
+        if (string.IsNullOrWhiteSpace(jointId) || !_joints.TryGetValue(jointId, out var j) || j.Rope is not { } rope)
+            return false;
+        var v = _world.View;
+        int n = Math.Min(points.Length, rope.Particles.Length);
+        for (int i = 0; i < n; i++)
+        {
+            var ph = rope.Particles[i];
+            if ((uint)ph.Lane >= (uint)v.ParticleCount ||
+                v.ParticleLive[ph.Lane] == 0 ||
+                v.ParticleGeneration[ph.Lane] != ph.Generation)
+            {
+                count = 0;
+                return false;
+            }
+            points[i] = new BodyPoint(v.ParticleX[ph.Lane], v.ParticleY[ph.Lane], v.ParticleZ[ph.Lane]);
+        }
+        count = n;
+        return true;
     }
 
     public SandboxPickHit? Raycast(BodyPoint origin, BodyPoint translation)
@@ -1198,11 +1267,28 @@ public sealed class SandboxSession : IDisposable
                 lz >= (float)_touchParameters.CrotchMinZ &&
                 lz <= (float)_touchParameters.CrotchMaxZ)
             {
-                fella.Touch.ArousalStimulus = Math.Min(
-                    _touchParameters.MaxArousalStimulus,
-                    fella.Touch.ArousalStimulus + _touchParameters.PelvisPokeArousalBump);
+                fella.Touch.Horny = Math.Min(1.0, fella.Touch.Horny + _touchParameters.PelvisPokeHornyBump);
             }
         }
+    }
+
+    public bool InjectPainkiller(string entityId)
+    {
+        Live();
+        if (Mode != SandboxMode.Play) return false;
+        if (!_fellas.TryGetValue(entityId, out var fella)) return false;
+        if (fella.Physiology.Dead) return false;
+        return fella.Physiology.AfflictRecycling(_analgesiaIndex, _pelvisPart, 0, 1.0);
+    }
+
+    public bool InjectHorny(string entityId)
+    {
+        Live();
+        if (Mode != SandboxMode.Play) return false;
+        if (!_fellas.TryGetValue(entityId, out var fella)) return false;
+        if (fella.Physiology.Dead) return false;
+        fella.Touch.Horny = Math.Min(1.0, fella.Touch.Horny + _touchParameters.HornySyringeBump);
+        return true;
     }
 
     public bool Wound(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint worldNormal, WoundTool? tool = null)
@@ -1267,7 +1353,9 @@ public sealed class SandboxSession : IDisposable
             Head: new BodyPoint(_senseX[_headSense], _senseY[_headSense], _senseZ[_headSense]),
             HandL: new BodyPoint(_senseX[_handLSense], _senseY[_handLSense], _senseZ[_handLSense]),
             HandR: new BodyPoint(_senseX[_handRSense], _senseY[_handRSense], _senseZ[_handRSense]),
-            Wounds: fella.WoundCount);
+            Wounds: fella.WoundCount,
+            Horny: p.Dead ? 0.0 : fella.Touch.Horny,
+            Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0));
     }
 
     internal int FellaPhysiologyRefused(string id)
@@ -1365,16 +1453,7 @@ public sealed class SandboxSession : IDisposable
                 _touchParameters.MaxTouchStimulus,
                 ref _fellaBoxScratch);
 
-            var fellaEmitters = BodyTouch.PrepareEmitters(
-                fella.Touch,
-                emitterSpan,
-                _senseX[_headSense],
-                _senseY[_headSense],
-                _senseZ[_headSense],
-                _touchParameters.MaxArousalStimulus,
-                ref _fellaEmitterScratch);
-
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, fellaEmitters, airway);
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
 
             int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
@@ -1421,12 +1500,36 @@ public sealed class SandboxSession : IDisposable
         {
             var ov = overloads[i];
             string? brokenId = FindUserJointId(ov.JointLane, ov.JointGeneration);
-            if (brokenId is not null && _joints.TryGetValue(brokenId, out var j))
+            if (brokenId is not null && _joints.TryGetValue(brokenId, out var j) && j.Handle is { } h)
             {
-                _world.DestroyJoint(j.Handle);
+                _world.DestroyJoint(h);
                 _joints.Remove(brokenId);
                 _jointOrder.Remove(brokenId);
                 _events.Enqueue(new SandboxEvent(tick, brokenId, TickEvents.None, brokenId));
+            }
+        }
+
+        for (int i = _jointOrder.Count - 1; i >= 0; i--)
+        {
+            string jid = _jointOrder[i];
+            if (!_joints.TryGetValue(jid, out var uj) || uj.Rope is not { } rope) continue;
+            if (!float.IsFinite(uj.Def.BreakForce)) continue;
+            float maxTension = 0f;
+            var dv = _world.View;
+            foreach (var d in rope.Distances)
+            {
+                if ((uint)d.Lane < (uint)dv.DistanceCount &&
+                    dv.DistanceLive[d.Lane] != 0 &&
+                    dv.DistanceGeneration[d.Lane] == d.Generation)
+                {
+                    float ten = dv.DistanceTension[d.Lane];
+                    if (ten > maxTension) maxTension = ten;
+                }
+            }
+            if (maxTension >= uj.Def.BreakForce)
+            {
+                RemoveUserJointInternal(jid, updateSetup: false);
+                _events.Enqueue(new SandboxEvent(tick, jid, TickEvents.None, jid));
             }
         }
 
@@ -1565,6 +1668,11 @@ public sealed class SandboxSession : IDisposable
         _joints.Clear();
         _stableToOwner.Clear();
         _blood.Reset();
+        if (_ropeSlotsDirty)
+        {
+            _world.Step((float)TickSeconds, 1);
+            _ropeSlotsDirty = false;
+        }
     }
 
     private void SpawnFellaInternal(SandboxEntityDef def)
@@ -1907,6 +2015,12 @@ public sealed class SandboxSession : IDisposable
 
     private void CreateUserJointInternal(SandboxJointDef def, bool updateSetup)
     {
+        if (def.Kind == SandboxJointKind.Rope)
+        {
+            CreateRopeInternal(def, updateSetup);
+            return;
+        }
+
         if (def.EntityBId is { } bId && bId == def.EntityAId)
         {
             if (!_fellas.TryGetValue(def.EntityAId, out var selfFella))
@@ -1953,10 +2067,139 @@ public sealed class SandboxSession : IDisposable
         if (updateSetup) _setup.Joints.Add(def.Clone());
     }
 
+    private void CreateRopeInternal(SandboxJointDef def, bool updateSetup)
+    {
+        if (def.EntityBId is { } bId && bId == def.EntityAId)
+        {
+            if (!_fellas.ContainsKey(def.EntityAId) || def.PartAIndex == (def.PartBIndex ?? -1))
+                throw new ArgumentException($"Rope '{def.Id}' cannot attach '{def.EntityAId}' to the same body.");
+        }
+
+        int laneA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
+        int? laneB = def.EntityBId is not null ? ResolveJointBodyLane(def.EntityBId, def.PartBIndex ?? -1) : null;
+        if (laneB is { } lb && lb == laneA)
+            throw new ArgumentException("Rope cannot attach a body to itself.");
+
+        if (_world.FreeParticleSlots < RopeParticles ||
+            _world.FreeDistanceSlots < RopeParticles - 1 ||
+            _world.FreeAttachmentSlots < 2)
+        {
+            throw new InvalidOperationException(
+                $"Rope capacity full (MaxRopes={MaxRopes}, free particles={_world.FreeParticleSlots}, distances={_world.FreeDistanceSlots}, attachments={_world.FreeAttachmentSlots}).");
+        }
+
+        var v = _world.View;
+        var worldA = (X: def.AnchorX, Y: def.AnchorY, Z: def.AnchorZ);
+        var worldB = (X: def.AnchorBX, Y: def.AnchorBY, Z: def.AnchorBZ);
+
+        var qA = new Quat(v.RotationX[laneA], v.RotationY[laneA], v.RotationZ[laneA], v.RotationW[laneA]);
+        qA.Conjugate().Rotate(
+            worldA.X - v.PositionX[laneA],
+            worldA.Y - v.PositionY[laneA],
+            worldA.Z - v.PositionZ[laneA],
+            out float localAX, out float localAY, out float localAZ);
+
+        float localBX = worldB.X, localBY = worldB.Y, localBZ = worldB.Z;
+        if (laneB is { } bodyBLane)
+        {
+            var qB = new Quat(v.RotationX[bodyBLane], v.RotationY[bodyBLane], v.RotationZ[bodyBLane], v.RotationW[bodyBLane]);
+            qB.Conjugate().Rotate(
+                worldB.X - v.PositionX[bodyBLane],
+                worldB.Y - v.PositionY[bodyBLane],
+                worldB.Z - v.PositionZ[bodyBLane],
+                out localBX, out localBY, out localBZ);
+        }
+
+        float dx = worldB.X - worldA.X;
+        float dy = worldB.Y - worldA.Y;
+        float dz = worldB.Z - worldA.Z;
+        float chord = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+        float restLength = def.RestLength > 0f ? def.RestLength : MathF.Max(chord, 0.01f);
+        float segLen = restLength / (RopeParticles - 1);
+        float sag = restLength > chord
+            ? (chord > 1e-4f
+                ? MathF.Sqrt(0.375f * chord * (restLength - chord))
+                : (restLength - chord) * 0.5f)
+            : 0f;
+
+        uint phase = Box3DSoaPhase.Of(RopePhaseGroup, noParticleContact: true);
+        Span<Box3DSoaParticleDesc> pDescs = stackalloc Box3DSoaParticleDesc[RopeParticles];
+        for (int i = 0; i < RopeParticles; i++)
+        {
+            float t = (float)i / (RopeParticles - 1);
+            float px = worldA.X + dx * t;
+            float py = worldA.Y + dy * t - 4f * sag * t * (1f - t);
+            float pz = worldA.Z + dz * t;
+            pDescs[i] = new Box3DSoaParticleDesc((px, py, pz), RopeParticleMass, RopeParticleRadius, phase, RopeMaterial);
+        }
+
+        var particles = new Box3DSoaParticleHandle[RopeParticles];
+        var distances = new Box3DSoaConstraintHandle[RopeParticles - 1];
+        var attachments = new Box3DSoaConstraintHandle[2];
+
+        _world.CreateParticles(pDescs, particles);
+        try
+        {
+            Span<Box3DSoaDistanceDesc> dDescs = stackalloc Box3DSoaDistanceDesc[RopeParticles - 1];
+            for (int i = 0; i < RopeParticles - 1; i++)
+                dDescs[i] = new Box3DSoaDistanceDesc(particles[i], particles[i + 1], RopeCompliance, segLen);
+            _world.CreateDistances(dDescs, distances);
+
+            Span<Box3DSoaAttachmentDesc> aDescs = stackalloc Box3DSoaAttachmentDesc[2];
+            aDescs[0] = new Box3DSoaAttachmentDesc(
+                Box3DSoaAttachKind.Body,
+                particles[0],
+                laneA,
+                (localAX, localAY, localAZ),
+                compliance: 0f,
+                tether: true);
+            aDescs[1] = laneB is { } bl
+                ? new Box3DSoaAttachmentDesc(
+                    Box3DSoaAttachKind.Body,
+                    particles[RopeParticles - 1],
+                    bl,
+                    (localBX, localBY, localBZ),
+                    compliance: 0f,
+                    tether: true)
+                : new Box3DSoaAttachmentDesc(
+                    Box3DSoaAttachKind.Static,
+                    particles[RopeParticles - 1],
+                    -1,
+                    (worldB.X, worldB.Y, worldB.Z),
+                    compliance: 0f,
+                    tether: true);
+            _world.Attach(aDescs, attachments);
+        }
+        catch
+        {
+            _world.DestroyParticles(particles);
+            _ropeSlotsDirty = true;
+            throw;
+        }
+
+        var runtime = new RopeRuntime
+        {
+            Particles = particles,
+            Distances = distances,
+            Attachments = attachments,
+        };
+        _joints.Add(def.Id, new UserJointState { Def = def, Rope = runtime });
+        _jointOrder.Add(def.Id);
+        if (updateSetup) _setup.Joints.Add(def.Clone());
+    }
+
     private bool RemoveUserJointInternal(string jointId, bool updateSetup)
     {
         if (!_joints.TryGetValue(jointId, out var j)) return false;
-        _world.DestroyJoint(j.Handle);
+        if (j.Rope is { } rope)
+        {
+            _world.DestroyParticles(rope.Particles);
+            _ropeSlotsDirty = true;
+        }
+        else if (j.Handle is { } handle)
+        {
+            _world.DestroyJoint(handle);
+        }
         _joints.Remove(jointId);
         _jointOrder.Remove(jointId);
         if (updateSetup) _setup.Joints.RemoveAll(x => x.Id == jointId);
@@ -1967,7 +2210,7 @@ public sealed class SandboxSession : IDisposable
     {
         foreach (string id in _jointOrder)
         {
-            if (_joints.TryGetValue(id, out var j) && j.Handle.Lane == lane && j.Handle.Generation == generation)
+            if (_joints.TryGetValue(id, out var j) && j.Handle is { } h && h.Lane == lane && h.Generation == generation)
                 return id;
         }
         return null;

@@ -39,9 +39,10 @@ public sealed record TouchParameters
     public double TouchStimulusDecaySeconds { get; init; } = 0.6;
     public double MaxTouchStimulus { get; init; } = 2.0;
 
-    public double PelvisPokeArousalBump { get; init; } = 0.85;
-    public double MaxArousalStimulus { get; init; } = 1.25;
-    public double ArousalStimulusDecaySeconds { get; init; } = 1.2;
+    public double PelvisPokeHornyBump { get; init; } = 0.35;
+    public double HornySyringeBump { get; init; } = 0.65;
+    public double HornyDecayRate { get; init; } = 0.04;
+    public double ZeroSnapEpsilon { get; init; } = 1e-4;
 
     // Pelvis-local crotch bounds (metres; facing +Z, left +X, up +Y).
     public double CrotchHalfWidth { get; init; } = 0.07;
