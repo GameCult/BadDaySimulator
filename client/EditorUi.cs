@@ -86,7 +86,10 @@ public partial class EditorUi : ThingV2Canvas
     private string? _lastSelectionToken;
     private ulong _lastAdmittedFingerprint;
     private bool _hasAdmitted;
+    private float _inspectorScrollY;
     private EditorSavedRow[] _savedRows = Array.Empty<EditorSavedRow>();
+
+    public Vector2 LastPointerPos { get; private set; } = new(-1f, -1f);
 
     internal ProviderSurface<EditorUi> Surface { get; private set; } = null!;
     internal StateHandle<EditorUiState> StateHandle { get; private set; } = null!;
@@ -117,6 +120,126 @@ public partial class EditorUi : ThingV2Canvas
         _main = main ?? throw new ArgumentNullException(nameof(main));
         Layer = 1;
         IsExternalDragActive = () => _main.HasActiveViewportDrag;
+    }
+
+    internal override bool HandleInputEvent(InputEvent e)
+    {
+        if (e is InputEventMouseMotion mm)
+        {
+            LastPointerPos = ToUiLogicalPos(mm.Position);
+            bool claimed = base.HandleInputEvent(e);
+            _main.Overlays?.UpdateFrame();
+            return claimed;
+        }
+        if (e is InputEventMouseButton mb)
+        {
+            Vector2 pos = ToUiLogicalPos(mb.Position);
+            LastPointerPos = pos;
+            if (mb.Pressed && mb.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown)
+            {
+                Vector2 vpSize = GetUiLogicalViewportSize();
+                if (pos.X >= vpSize.X - EditorLayoutMetrics.InspectorWidth &&
+                    pos.Y >= EditorLayoutMetrics.TopToolbarHeight &&
+                    pos.Y <= vpSize.Y - EditorLayoutMetrics.AssetBrowserHeight)
+                {
+                    float step = (mb.Factor > 0f ? mb.Factor : 1f) * 24f;
+                    float delta = mb.ButtonIndex == MouseButton.WheelDown ? step : -step;
+                    _inspectorScrollY = Math.Clamp(_inspectorScrollY + delta, 0f, MaxInspectorScroll(vpSize.Y));
+                }
+            }
+            bool claimed = base.HandleInputEvent(e);
+            _main.Overlays?.UpdateFrame();
+            return claimed;
+        }
+        return base.HandleInputEvent(e);
+    }
+
+    private Vector2 ToUiLogicalPos(Vector2 pos)
+    {
+        Viewport? vp = GetViewport();
+        if (vp is null) return pos;
+        Vector2 visibleSize = vp.GetVisibleRect().Size;
+        if (visibleSize.X <= 0f || visibleSize.Y <= 0f) return pos;
+        return vp.GetCanvasTransform().AffineInverse() * pos;
+    }
+
+    private Vector2 GetUiLogicalViewportSize()
+    {
+        Vector2 size = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1280f, 720f);
+        if (size.X < 1f || size.Y < 1f) size = new Vector2(1280f, 720f);
+        return size;
+    }
+
+    private float MaxInspectorScroll(float vpHeight)
+    {
+        if (!_state.ShowEntity || !_state.ShowFella) return 0f;
+        float middleHeight = MathF.Max(0f, vpHeight - EditorLayoutMetrics.TopToolbarHeight - EditorLayoutMetrics.AssetBrowserHeight);
+        float middleInnerHeight = MathF.Max(0f, middleHeight - EditorLayoutMetrics.DockInset * 2f);
+        float contentHeight = EditorLayoutMetrics.InspectorMetersTopOffset(_state.TransformEditable)
+                            - EditorLayoutMetrics.DockInset
+                            + StatBarDocs.StatIds.Length * EditorLayoutMetrics.InspectorBarHeight
+                            + (StatBarDocs.StatIds.Length - 1) * EditorLayoutMetrics.InspectorBarGap;
+        return MathF.Max(0f, contentHeight - middleInnerHeight);
+    }
+
+    public bool TryHitStatBar(Vector2 logicalPos, out string statId, out Rect2 barRect)
+    {
+        statId = string.Empty;
+        barRect = default;
+        if (logicalPos.X < 0f || logicalPos.Y < 0f) return false;
+
+        Vector2 vpSize = GetUiLogicalViewportSize();
+        float middleTop = EditorLayoutMetrics.TopToolbarHeight;
+        float middleBottom = vpSize.Y - EditorLayoutMetrics.AssetBrowserHeight;
+
+        if (_state.ShowEntity && _state.ShowFella && !_state.SavedMenuOpen)
+        {
+            float inspLeft = vpSize.X - EditorLayoutMetrics.InspectorWidth + EditorLayoutMetrics.DockInset;
+            float inspWidth = EditorLayoutMetrics.InspectorWidth - EditorLayoutMetrics.DockInset * 2f;
+            if (logicalPos.X >= inspLeft && logicalPos.X <= inspLeft + inspWidth &&
+                logicalPos.Y >= middleTop && logicalPos.Y <= middleBottom)
+            {
+                float maxScroll = MaxInspectorScroll(vpSize.Y);
+                float scrollY = Math.Clamp(_inspectorScrollY, 0f, maxScroll);
+                float metersTop = middleTop + EditorLayoutMetrics.InspectorMetersTopOffset(_state.TransformEditable) - scrollY;
+                float stride = EditorLayoutMetrics.InspectorBarHeight + EditorLayoutMetrics.InspectorBarGap;
+                for (int i = 0; i < StatBarDocs.StatIds.Length; i++)
+                {
+                    float y = metersTop + i * stride;
+                    if (logicalPos.Y >= y && logicalPos.Y <= y + EditorLayoutMetrics.InspectorBarHeight)
+                    {
+                        statId = StatBarDocs.StatIds[i];
+                        barRect = new Rect2(inspLeft, y, inspWidth, EditorLayoutMetrics.InspectorBarHeight);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (_state.HasPinnedFella)
+        {
+            float cardLeft = EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset;
+            float cardWidth = EditorLayoutMetrics.HierarchyWidth - cardLeft * 2f;
+            float cardTop = middleBottom - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight;
+            float barsTop = cardTop + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset;
+            float stride = EditorLayoutMetrics.PinnedBarHeight + EditorLayoutMetrics.PinnedBarGap;
+            if (logicalPos.X >= cardLeft && logicalPos.X <= cardLeft + cardWidth &&
+                logicalPos.Y >= barsTop && logicalPos.Y <= barsTop + StatBarDocs.StatIds.Length * stride)
+            {
+                for (int i = 0; i < StatBarDocs.StatIds.Length; i++)
+                {
+                    float y = barsTop + i * stride;
+                    if (logicalPos.Y >= y && logicalPos.Y <= y + EditorLayoutMetrics.PinnedBarHeight)
+                    {
+                        statId = StatBarDocs.StatIds[i];
+                        barRect = new Rect2(cardLeft, y, cardWidth, EditorLayoutMetrics.PinnedBarHeight);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     public override void _Ready()
@@ -280,6 +403,7 @@ public partial class EditorUi : ThingV2Canvas
         if (!string.Equals(selToken, _lastSelectionToken, StringComparison.Ordinal))
         {
             _lastSelectionToken = selToken;
+            _inspectorScrollY = 0f;
             Session.ResetDrafts();
         }
 
@@ -390,6 +514,45 @@ public partial class EditorUi : ThingV2Canvas
         var session = _main.Session;
         var blood = session.BloodView;
         _state.ModeAndStatusBadge = $"{session.Mode.ToString().ToUpperInvariant()} | t={session.TickIndex} | Blood: {blood.LiveDrops} drops, {blood.WetCount} wet";
+
+        bool selectedPinned = _main.SelectedEntityId is not null &&
+                              string.Equals(_main.SelectedEntityId, _main.PinnedFellaId, StringComparison.Ordinal);
+        _state.IsSelectedFellaPinned = selectedPinned;
+        _state.PinButtonLabel = selectedPinned ? "Pinned (Unpin)" : "Pin to HUD";
+
+        if (_main.PinnedFellaId is { } pinnedId &&
+            _main.GetEntityLiveDef(pinnedId) is { Kind: SandboxEntityKind.Fella } pinnedDef &&
+            session.GetFellaState(pinnedId) is { } pst)
+        {
+            _state.HasPinnedFella = true;
+            _state.PinnedFellaName = string.IsNullOrWhiteSpace(pinnedDef.Name) ? pinnedId : pinnedDef.Name;
+            string pStatus = pst.Dead ? $"DEAD ({pst.DeathCause})" : (pst.WillBroken ? "BROKEN" : "Intact");
+            _state.PinnedFellaStatus = $"{pst.GoalId} | {pStatus} | W:{pst.Wounds}";
+            _state.PinnedPainPips = EditorUiState.PipsFor(pst.Pain);
+            _state.PinnedPainValue = Fmt2(pst.Pain);
+            _state.PinnedStrainPips = EditorUiState.PipsFor(pst.Strain);
+            _state.PinnedStrainValue = Fmt2(pst.Strain);
+            _state.PinnedArousalPips = EditorUiState.PipsFor(pst.Arousal);
+            _state.PinnedArousalValue = Fmt2(pst.Arousal);
+            _state.PinnedHornyPips = EditorUiState.PipsFor(pst.Horny);
+            _state.PinnedHornyValue = Fmt2(pst.Horny);
+            _state.PinnedWillPips = EditorUiState.PipsFor(pst.Will);
+            _state.PinnedWillValue = Fmt2(pst.Will);
+            _state.PinnedResolvePips = EditorUiState.PipsFor(pst.Resolve);
+            _state.PinnedResolveValue = Fmt2(pst.Resolve);
+            _state.PinnedAirHungerPips = EditorUiState.PipsFor(pst.AirHunger);
+            _state.PinnedAirHungerValue = Fmt2(pst.AirHunger);
+            _state.PinnedConsciousnessPips = EditorUiState.PipsFor(pst.Consciousness);
+            _state.PinnedConsciousnessValue = Fmt2(pst.Consciousness);
+            _state.PinnedBloodLossPips = EditorUiState.PipsFor(pst.BloodLoss);
+            _state.PinnedBloodLossValue = Fmt2(pst.BloodLoss);
+        }
+        else
+        {
+            _state.HasPinnedFella = false;
+            _state.PinnedFellaName = string.Empty;
+            _state.PinnedFellaStatus = string.Empty;
+        }
 
         if (_main.SelectedEntityId is { } id && _main.GetEntityLiveDef(id) is { } live)
         {
@@ -771,6 +934,7 @@ public partial class EditorUi : ThingV2Canvas
         }, new LayoutStyle
         {
             Width = Dim.Percent(100),
+            Height = Dim.Px(EditorLayoutMetrics.TopToolbarHeight),
             Background = new SolidFill(PanelBg),
             Border = new Border(new SolidFill(PanelBorder), 1.0),
             Padding = Pad.Symmetric(8, 5),
@@ -898,6 +1062,7 @@ public partial class EditorUi : ThingV2Canvas
             {
                 Grow = 1.0,
                 Shrink = 1.0,
+                MinHeight = Dim.Px(120),
                 Width = Dim.Percent(100),
                 Background = new SolidFill(InsetBg),
                 Border = new Border(new SolidFill(PanelBorder), 1.0),
@@ -905,9 +1070,83 @@ public partial class EditorUi : ThingV2Canvas
                 Gap = 3,
                 Overflow = new OverflowScroll(),
             }, id: "hierarchy-list");
+
+            dock.Column(card =>
+            {
+                card.Row(hdr =>
+                {
+                    hdr.Path(EditorIcons.Size, EditorIcons.Size, EditorIcons.Pin, EditorIcons.KeyPin, new SolidFill(AccentColor), stroke: null);
+                    hdr.Box(nameBox =>
+                    {
+                        nameBox.Text(st.Bind(s => s.PinnedFellaName), HeadingFont, wrap: false, id: "pinned-fella-name");
+                    }, new LayoutStyle { Grow = 1.0, Shrink = 1.0, Overflow = new OverflowClip() });
+
+                    hdr.Command("cmd.pinned.unpin", (self, _) =>
+                    {
+                        self._main.ClearPinnedFella();
+                        return Reply.Complete();
+                    });
+                    hdr.Button(content =>
+                    {
+                        content.Row(r => r.Text("x", ValueFont, wrap: false), new LayoutStyle
+                        {
+                            Width = Dim.Px(18),
+                            Height = Dim.Px(18),
+                            AlignItems = new ItemAlignCenter(),
+                            JustifyContent = new ContentAlignCenter(),
+                        });
+                    }, (self, _) =>
+                    {
+                        self._main.ClearPinnedFella();
+                        return Reply.Complete();
+                    }, id: "btn-unpin-fella");
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.PinnedCardHeaderHeight),
+                    Gap = 4,
+                    AlignItems = new ItemAlignCenter(),
+                });
+
+                card.Box(statusBox =>
+                {
+                    statusBox.Text(st.Bind(s => s.PinnedFellaStatus), DimFont, wrap: false, id: "pinned-fella-status");
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.PinnedCardStatusHeight),
+                    Overflow = new OverflowClip(),
+                    AlignItems = new ItemAlignCenter(),
+                });
+
+                card.Column(bars =>
+                {
+                    PinnedPhysMeterRow(bars, "Pain", st.Collection(s => s.PinnedPainPips), st.Bind(s => s.PinnedPainValue), ColorToken.FromRgba(0xd8, 0x44, 0x3c));
+                    PinnedPhysMeterRow(bars, "Strain", st.Collection(s => s.PinnedStrainPips), st.Bind(s => s.PinnedStrainValue), ColorToken.FromRgba(0xd8, 0x74, 0x2c));
+                    PinnedPhysMeterRow(bars, "Sensory Overload", st.Collection(s => s.PinnedArousalPips), st.Bind(s => s.PinnedArousalValue), ColorToken.FromRgba(0xd8, 0x9c, 0x2c));
+                    PinnedPhysMeterRow(bars, "Horny", st.Collection(s => s.PinnedHornyPips), st.Bind(s => s.PinnedHornyValue), ColorToken.FromRgba(0xe0, 0x58, 0xa8));
+                    PinnedPhysMeterRow(bars, "Will", st.Collection(s => s.PinnedWillPips), st.Bind(s => s.PinnedWillValue), ColorToken.FromRgba(0x4c, 0x9a, 0xd8));
+                    PinnedPhysMeterRow(bars, "Resolve", st.Collection(s => s.PinnedResolvePips), st.Bind(s => s.PinnedResolveValue), ColorToken.FromRgba(0x5c, 0x80, 0xd0));
+                    PinnedPhysMeterRow(bars, "AirHunger", st.Collection(s => s.PinnedAirHungerPips), st.Bind(s => s.PinnedAirHungerValue), ColorToken.FromRgba(0x8c, 0x64, 0xc8));
+                    PinnedPhysMeterRow(bars, "Conscious", st.Collection(s => s.PinnedConsciousnessPips), st.Bind(s => s.PinnedConsciousnessValue), ColorToken.FromRgba(0x52, 0xb8, 0x78));
+                    PinnedPhysMeterRow(bars, "BloodLoss", st.Collection(s => s.PinnedBloodLossPips), st.Bind(s => s.PinnedBloodLossValue), ColorToken.FromRgba(0xb4, 0x24, 0x28));
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Gap = EditorLayoutMetrics.PinnedBarGap,
+                }, id: "pinned-fella-bars");
+            }, new LayoutStyle
+            {
+                Width = Dim.Percent(100),
+                Height = Dim.Px(EditorLayoutMetrics.PinnedCardHeight),
+                Background = new SolidFill(InsetBg),
+                Border = new Border(new SolidFill(BrightBorder), EditorLayoutMetrics.PinnedCardBorder),
+                Padding = Pad.All(EditorLayoutMetrics.PinnedCardPadding),
+                Gap = EditorLayoutMetrics.PinnedCardGap,
+            }, id: "pinned-fella-card").Visible(st.Bind(s => s.HasPinnedFella));
         }, new LayoutStyle
         {
-            Width = Dim.Px(220),
+            Width = Dim.Px(EditorLayoutMetrics.HierarchyWidth),
             Height = Dim.Percent(100),
             Background = new SolidFill(PanelBg),
             Border = new Border(new SolidFill(PanelBorder), 1.0),
@@ -920,14 +1159,24 @@ public partial class EditorUi : ThingV2Canvas
     {
         middle.Column(dock =>
         {
-            dock.Text("Inspector", HeadingFont, wrap: false);
+            dock.Box(hdr => hdr.Text("Inspector", HeadingFont, wrap: false), new LayoutStyle
+            {
+                Width = Dim.Percent(100),
+                Height = Dim.Px(EditorLayoutMetrics.InspectorHeadingHeight),
+                AlignItems = new ItemAlignCenter(),
+            });
             dock.Text("Click an entity or joint to inspect.", DimFont, wrap: true, id: "inspector-empty")
                 .Visible(st.Bind(s => s.InspectorEmpty));
 
             // Common Entity Section
             dock.Column(ent =>
             {
-                ent.Text(st.Bind(s => s.EntityIdKind), MonoFont, wrap: false, id: "inspector-id-kind");
+                ent.Box(idBox => idBox.Text(st.Bind(s => s.EntityIdKind), MonoFont, wrap: false, id: "inspector-id-kind"), new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorIdKindHeight),
+                    AlignItems = new ItemAlignCenter(),
+                });
 
                 ent.Row(nameRow =>
                 {
@@ -953,7 +1202,13 @@ public partial class EditorUi : ThingV2Canvas
                             self._main.RenameEntity(id, txt);
                         return Reply.Complete();
                     }, captures: nameInput);
-                }, new LayoutStyle { Width = Dim.Percent(100), Gap = 6, AlignItems = new ItemAlignCenter() });
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorNameRowHeight),
+                    Gap = 6,
+                    AlignItems = new ItemAlignCenter(),
+                });
 
                 ent.Row(frozenRow =>
                 {
@@ -974,20 +1229,41 @@ public partial class EditorUi : ThingV2Canvas
                         return Reply.Complete();
                     }, captures: frozenToggle);
                     frozenRow.Text("Frozen", ValueFont, wrap: false);
-                }, new LayoutStyle { Width = Dim.Percent(100), Gap = 6, AlignItems = new ItemAlignCenter() })
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorFrozenRowHeight),
+                    Gap = 6,
+                    AlignItems = new ItemAlignCenter(),
+                })
                     .Visible(st.Bind(s => s.CanFreeze));
 
-                ent.Text(st.Bind(s => s.TransformHeader), LabelFont, wrap: false, id: "transform-header");
+                ent.Box(txHdr => txHdr.Text(st.Bind(s => s.TransformHeader), LabelFont, wrap: false, id: "transform-header"), new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorTransformHeaderHeight),
+                    AlignItems = new ItemAlignCenter(),
+                });
 
                 ent.Column(txEd =>
                 {
                     PosXInputHandle = StepperRow(txEd, "X", st.Bind(s => s.PosXText), "pos_x", 0.05f, (self, d) => self.StepPos(0, d), (self, v) => self.SetPosAxis(0, v));
                     PosYInputHandle = StepperRow(txEd, "Y", st.Bind(s => s.PosYText), "pos_y", 0.05f, (self, d) => self.StepPos(1, d), (self, v) => self.SetPosAxis(1, v));
                     PosZInputHandle = StepperRow(txEd, "Z", st.Bind(s => s.PosZText), "pos_z", 0.05f, (self, d) => self.StepPos(2, d), (self, v) => self.SetPosAxis(2, v));
-                }, new LayoutStyle { Width = Dim.Percent(100), Gap = 3 })
+                }, new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorTransformEditHeight),
+                    Gap = 3,
+                })
                     .Visible(st.Bind(s => s.TransformEditable));
 
-                ent.Text(st.Bind(s => s.PosReadOnlyText), MonoFont, wrap: false, id: "pos-readonly")
+                ent.Box(posRo => posRo.Text(st.Bind(s => s.PosReadOnlyText), MonoFont, wrap: false, id: "pos-readonly"), new LayoutStyle
+                {
+                    Width = Dim.Percent(100),
+                    Height = Dim.Px(EditorLayoutMetrics.InspectorTransformReadOnlyHeight),
+                    AlignItems = new ItemAlignCenter(),
+                })
                     .Visible(st.Bind(s => s.TransformReadOnly));
 
                 // Prop Section
@@ -1028,6 +1304,55 @@ public partial class EditorUi : ThingV2Canvas
                 {
                     InspectorDivider(fella);
 
+                    fella.Command("cmd.inspector.toggle_pin", (self, _) =>
+                    {
+                        if (self._main.SelectedEntityId is { } id)
+                            self._main.TogglePinFella(id);
+                        return Reply.Complete();
+                    });
+                    fella.Column(pinCol =>
+                    {
+                        pinCol.Button(content =>
+                        {
+                            content.Row(r =>
+                            {
+                                r.Box(pinIc =>
+                                {
+                                    pinIc.Path(EditorIcons.Size, EditorIcons.Size, EditorIcons.Pin, EditorIcons.KeyPin, new SolidFill(InkColor), stroke: null, id: "icon-pin-idle");
+                                    pinIc.Box(act => act.Path(EditorIcons.Size, EditorIcons.Size, EditorIcons.Pin, EditorIcons.KeyPin, new SolidFill(AccentColor), stroke: null, id: "icon-pin-active"),
+                                        new LayoutStyle { Position = new PositionAbsolute(), Inset = Pad.Only(top: Dim.Px(0), left: Dim.Px(0)) })
+                                        .Visible(st.Bind(s => s.IsSelectedFellaPinned));
+                                }, new LayoutStyle { Width = Dim.Px(EditorIcons.Size), Height = Dim.Px(EditorIcons.Size) });
+                                r.Text(st.Bind(s => s.PinButtonLabel), ValueFont, wrap: false);
+                            }, new LayoutStyle
+                            {
+                                Padding = Pad.Symmetric(6, 2),
+                                Gap = 5,
+                                AlignItems = new ItemAlignCenter(),
+                                JustifyContent = new ContentAlignCenter(),
+                            });
+                        }, (self, _) =>
+                        {
+                            if (self._main.SelectedEntityId is { } id)
+                                self._main.TogglePinFella(id);
+                            return Reply.Complete();
+                        }, id: "btn-pin-fella");
+                        pinCol.Box(strip =>
+                        {
+                            strip.Box(_ => { }, new LayoutStyle
+                            {
+                                Width = Dim.Percent(100),
+                                Height = Dim.Px(2),
+                                Background = new SolidFill(AccentColor),
+                            }).Visible(st.Bind(s => s.IsSelectedFellaPinned));
+                        }, new LayoutStyle { Width = Dim.Percent(100), Height = Dim.Px(2) });
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        Height = Dim.Px(EditorLayoutMetrics.InspectorPinRowHeight),
+                        Gap = 0,
+                    });
+
                     fella.Row(brainRow =>
                     {
                         brainRow.Box(lbl => lbl.Text("Brain", LabelFont, wrap: false), new LayoutStyle { Width = Dim.Px(40) });
@@ -1051,7 +1376,13 @@ public partial class EditorUi : ThingV2Canvas
                                 self._main.SetFellaBrain(id, brain);
                             return Reply.Complete();
                         }, captures: brainSelect);
-                    }, new LayoutStyle { Width = Dim.Percent(100), Gap = 6, AlignItems = new ItemAlignCenter() });
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        Height = Dim.Px(EditorLayoutMetrics.InspectorBrainRowHeight),
+                        Gap = 6,
+                        AlignItems = new ItemAlignCenter(),
+                    });
 
                     fella.Command("cmd.inspector.release_restraints", (self, _) =>
                     {
@@ -1059,24 +1390,47 @@ public partial class EditorUi : ThingV2Canvas
                             self._main.ReleaseFellaRestraints(id);
                         return Reply.Complete();
                     });
-                    PaddedTextButton(fella, "Release Restraints", (self, _) =>
+                    fella.Box(relBox =>
                     {
-                        if (self._main.SelectedEntityId is { } id)
-                            self._main.ReleaseFellaRestraints(id);
-                        return Reply.Complete();
-                    }, enabled: st.Bind(s => s.CanReleaseRestraints), id: "btn-release-restraints");
+                        PaddedTextButton(relBox, "Release Restraints", (self, _) =>
+                        {
+                            if (self._main.SelectedEntityId is { } id)
+                                self._main.ReleaseFellaRestraints(id);
+                            return Reply.Complete();
+                        }, enabled: st.Bind(s => s.CanReleaseRestraints), id: "btn-release-restraints");
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        Height = Dim.Px(EditorLayoutMetrics.InspectorReleaseBtnHeight),
+                        AlignItems = new ItemAlignCenter(),
+                    });
 
-                    fella.Text(st.Bind(s => s.FellaStats), MonoFont, wrap: true, id: "fella-stats");
+                    fella.Box(statsBox =>
+                    {
+                        statsBox.Text(st.Bind(s => s.FellaStats), MonoFont, wrap: true, id: "fella-stats");
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        Height = Dim.Px(EditorLayoutMetrics.InspectorFellaStatsHeight),
+                        Overflow = new OverflowClip(),
+                    });
 
-                    PhysMeterRow(fella, "Pain", st.Collection(s => s.PainPips), st.Bind(s => s.PainValue), ColorToken.FromRgba(0xd8, 0x44, 0x3c));
-                    PhysMeterRow(fella, "Strain", st.Collection(s => s.StrainPips), st.Bind(s => s.StrainValue), ColorToken.FromRgba(0xd8, 0x74, 0x2c));
-                    PhysMeterRow(fella, "Sensory Overload", st.Collection(s => s.ArousalPips), st.Bind(s => s.ArousalValue), ColorToken.FromRgba(0xd8, 0x9c, 0x2c));
-                    PhysMeterRow(fella, "Horny", st.Collection(s => s.HornyPips), st.Bind(s => s.HornyValue), ColorToken.FromRgba(0xe0, 0x58, 0xa8));
-                    PhysMeterRow(fella, "Will", st.Collection(s => s.WillPips), st.Bind(s => s.WillValue), ColorToken.FromRgba(0x4c, 0x9a, 0xd8));
-                    PhysMeterRow(fella, "Resolve", st.Collection(s => s.ResolvePips), st.Bind(s => s.ResolveValue), ColorToken.FromRgba(0x5c, 0x80, 0xd0));
-                    PhysMeterRow(fella, "AirHunger", st.Collection(s => s.AirHungerPips), st.Bind(s => s.AirHungerValue), ColorToken.FromRgba(0x8c, 0x64, 0xc8));
-                    PhysMeterRow(fella, "Conscious", st.Collection(s => s.ConsciousnessPips), st.Bind(s => s.ConsciousnessValue), ColorToken.FromRgba(0x52, 0xb8, 0x78));
-                    PhysMeterRow(fella, "BloodLoss", st.Collection(s => s.BloodLossPips), st.Bind(s => s.BloodLossValue), ColorToken.FromRgba(0xb4, 0x24, 0x28));
+                    fella.Column(meters =>
+                    {
+                        PhysMeterRow(meters, "Pain", st.Collection(s => s.PainPips), st.Bind(s => s.PainValue), ColorToken.FromRgba(0xd8, 0x44, 0x3c));
+                        PhysMeterRow(meters, "Strain", st.Collection(s => s.StrainPips), st.Bind(s => s.StrainValue), ColorToken.FromRgba(0xd8, 0x74, 0x2c));
+                        PhysMeterRow(meters, "Sensory Overload", st.Collection(s => s.ArousalPips), st.Bind(s => s.ArousalValue), ColorToken.FromRgba(0xd8, 0x9c, 0x2c));
+                        PhysMeterRow(meters, "Horny", st.Collection(s => s.HornyPips), st.Bind(s => s.HornyValue), ColorToken.FromRgba(0xe0, 0x58, 0xa8));
+                        PhysMeterRow(meters, "Will", st.Collection(s => s.WillPips), st.Bind(s => s.WillValue), ColorToken.FromRgba(0x4c, 0x9a, 0xd8));
+                        PhysMeterRow(meters, "Resolve", st.Collection(s => s.ResolvePips), st.Bind(s => s.ResolveValue), ColorToken.FromRgba(0x5c, 0x80, 0xd0));
+                        PhysMeterRow(meters, "AirHunger", st.Collection(s => s.AirHungerPips), st.Bind(s => s.AirHungerValue), ColorToken.FromRgba(0x8c, 0x64, 0xc8));
+                        PhysMeterRow(meters, "Conscious", st.Collection(s => s.ConsciousnessPips), st.Bind(s => s.ConsciousnessValue), ColorToken.FromRgba(0x52, 0xb8, 0x78));
+                        PhysMeterRow(meters, "BloodLoss", st.Collection(s => s.BloodLossPips), st.Bind(s => s.BloodLossValue), ColorToken.FromRgba(0xb4, 0x24, 0x28));
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        Gap = EditorLayoutMetrics.InspectorBarGap,
+                    }, id: "fella-meters");
                 }, new LayoutStyle { Width = Dim.Percent(100), Gap = 4 })
                     .Visible(st.Bind(s => s.ShowFella));
 
@@ -1242,7 +1596,7 @@ public partial class EditorUi : ThingV2Canvas
                 .Visible(st.Bind(s => s.ShowJoint));
         }, new LayoutStyle
         {
-            Width = Dim.Px(284),
+            Width = Dim.Px(EditorLayoutMetrics.InspectorWidth),
             Height = Dim.Percent(100),
             Background = new SolidFill(PanelBg),
             Border = new Border(new SolidFill(PanelBorder), 1.0),
@@ -1330,7 +1684,7 @@ public partial class EditorUi : ThingV2Canvas
         }, new LayoutStyle
         {
             Width = Dim.Percent(100),
-            MinHeight = Dim.Px(96),
+            Height = Dim.Px(EditorLayoutMetrics.AssetBrowserHeight),
             Background = new SolidFill(PanelBg),
             Border = new Border(new SolidFill(PanelBorder), 1.0),
             Padding = Pad.Symmetric(8, 5),
@@ -1664,7 +2018,55 @@ public partial class EditorUi : ThingV2Canvas
         }, new LayoutStyle
         {
             Width = Dim.Percent(100),
+            Height = Dim.Px(EditorLayoutMetrics.InspectorBarHeight),
             Gap = 5,
+            AlignItems = new ItemAlignCenter(),
+        });
+    }
+
+    private static void PinnedPhysMeterRow(
+        UiBuilder<EditorUi> parent,
+        string label,
+        CollectionRef<PipItem> pips,
+        BoundValue<string> readout,
+        ColorToken pipColor)
+    {
+        parent.Row(row =>
+        {
+            row.Box(lbl => lbl.Text(label, DimFont, wrap: false), new LayoutStyle
+            {
+                Width = Dim.Px(95),
+                Overflow = new OverflowClip(),
+            });
+
+            row.Row(track =>
+            {
+                track.Repeat(pips, p => p.K, (pipUi, _) =>
+                {
+                    pipUi.Box(_ => { }, new LayoutStyle
+                    {
+                        Width = Dim.Px(2),
+                        Height = Dim.Px(8),
+                        Background = new SolidFill(pipColor),
+                    });
+                });
+            }, new LayoutStyle
+            {
+                Width = Dim.Px(64),
+                Height = Dim.Px(12),
+                Background = new SolidFill(MeterTrackBg),
+                Border = new Border(new SolidFill(PanelBorder), 1.0),
+                Padding = Pad.All(1),
+                Gap = 1,
+                AlignItems = new ItemAlignCenter(),
+            });
+
+            row.Text(readout, MonoFont, wrap: false);
+        }, new LayoutStyle
+        {
+            Width = Dim.Percent(100),
+            Height = Dim.Px(EditorLayoutMetrics.PinnedBarHeight),
+            Gap = 2,
             AlignItems = new ItemAlignCenter(),
         });
     }

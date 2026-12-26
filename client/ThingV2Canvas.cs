@@ -206,7 +206,7 @@ public partial class ThingV2Canvas : CanvasLayer
     /// claimed it. Transparent holes (<c>WantsPointer == false</c>) return <c>false</c> and blur
     /// any focused <c>TextInput</c> via Thing Core's pointer-down hit-test.
     /// </summary>
-    internal bool HandleInputEvent(InputEvent e)
+    internal virtual bool HandleInputEvent(InputEvent e)
     {
         if (Volatile.Read(ref _exited) != 0 || _session is null || e is null) return false;
 

@@ -187,6 +187,31 @@ public sealed class EditorUiState
     [Key(95)] public bool ToolPainkillerActive { get; set; }
     [Key(96)] public bool ToolHornyActive { get; set; }
 
+    // --- Pinned Fella Card ---
+    [Key(97)] public bool IsSelectedFellaPinned { get; set; }
+    [Key(98)] public string PinButtonLabel { get; set; } = "Pin to HUD";
+    [Key(99)] public bool HasPinnedFella { get; set; }
+    [Key(100)] public string PinnedFellaName { get; set; } = string.Empty;
+    [Key(101)] public string PinnedFellaStatus { get; set; } = string.Empty;
+    [Key(102)] public PipItem[] PinnedPainPips { get; set; } = Array.Empty<PipItem>();
+    [Key(103)] public string PinnedPainValue { get; set; } = "0.00";
+    [Key(104)] public PipItem[] PinnedStrainPips { get; set; } = Array.Empty<PipItem>();
+    [Key(105)] public string PinnedStrainValue { get; set; } = "0.00";
+    [Key(106)] public PipItem[] PinnedArousalPips { get; set; } = Array.Empty<PipItem>();
+    [Key(107)] public string PinnedArousalValue { get; set; } = "0.00";
+    [Key(108)] public PipItem[] PinnedHornyPips { get; set; } = Array.Empty<PipItem>();
+    [Key(109)] public string PinnedHornyValue { get; set; } = "0.00";
+    [Key(110)] public PipItem[] PinnedWillPips { get; set; } = Array.Empty<PipItem>();
+    [Key(111)] public string PinnedWillValue { get; set; } = "0.00";
+    [Key(112)] public PipItem[] PinnedResolvePips { get; set; } = Array.Empty<PipItem>();
+    [Key(113)] public string PinnedResolveValue { get; set; } = "0.00";
+    [Key(114)] public PipItem[] PinnedAirHungerPips { get; set; } = Array.Empty<PipItem>();
+    [Key(115)] public string PinnedAirHungerValue { get; set; } = "0.00";
+    [Key(116)] public PipItem[] PinnedConsciousnessPips { get; set; } = Array.Empty<PipItem>();
+    [Key(117)] public string PinnedConsciousnessValue { get; set; } = "0.00";
+    [Key(118)] public PipItem[] PinnedBloodLossPips { get; set; } = Array.Empty<PipItem>();
+    [Key(119)] public string PinnedBloodLossValue { get; set; } = "0.00";
+
     public ulong ComputeFingerprint()
     {
         var fp = new Fingerprint();
@@ -319,6 +344,30 @@ public sealed class EditorUiState
         fp.Add(ShowDevices);
         fp.Add(StatusText);
         fp.Add(NoSavedScenes);
+
+        fp.Add(IsSelectedFellaPinned);
+        fp.Add(PinButtonLabel);
+        fp.Add(HasPinnedFella);
+        fp.Add(PinnedFellaName);
+        fp.Add(PinnedFellaStatus);
+        fp.Add(PinnedPainPips.Length);
+        fp.Add(PinnedPainValue);
+        fp.Add(PinnedStrainPips.Length);
+        fp.Add(PinnedStrainValue);
+        fp.Add(PinnedArousalPips.Length);
+        fp.Add(PinnedArousalValue);
+        fp.Add(PinnedHornyPips.Length);
+        fp.Add(PinnedHornyValue);
+        fp.Add(PinnedWillPips.Length);
+        fp.Add(PinnedWillValue);
+        fp.Add(PinnedResolvePips.Length);
+        fp.Add(PinnedResolveValue);
+        fp.Add(PinnedAirHungerPips.Length);
+        fp.Add(PinnedAirHungerValue);
+        fp.Add(PinnedConsciousnessPips.Length);
+        fp.Add(PinnedConsciousnessValue);
+        fp.Add(PinnedBloodLossPips.Length);
+        fp.Add(PinnedBloodLossValue);
         return fp.Value;
     }
 

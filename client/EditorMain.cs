@@ -60,6 +60,7 @@ public partial class EditorMain : Node3D
     private SandboxAudio _audio = null!;
     private OrbitCamera _camera = null!;
     private EditorUi _ui = null!;
+    private EditorOverlays _overlays = null!;
 
     private string? _dragEntityId;
     private SandboxEntityKind _dragKind;
@@ -96,10 +97,12 @@ public partial class EditorMain : Node3D
     public SandboxAudio Audio => _audio;
     public OrbitCamera Camera => _camera;
     public EditorUi Ui => _ui;
+    public EditorOverlays Overlays => _overlays;
 
     public EditorTool Tool { get; private set; } = EditorTool.SelectMove;
     public string? SelectedEntityId { get; private set; }
     public string? SelectedJointId { get; private set; }
+    public string? PinnedFellaId { get; private set; }
     public string? WeldSourceEntityId => _linkSourceEntityId;
     public double TimeScale { get; private set; } = 1.0;
     public Vector2 SnapRes { get; private set; }
@@ -178,6 +181,8 @@ public partial class EditorMain : Node3D
 
         _ui = new EditorUi(this) { Name = "EditorUi" };
         AddChild(_ui);
+        _overlays = new EditorOverlays(this) { Name = "EditorOverlays" };
+        AddChild(_overlays);
         AddChild(Look.CreatePost());
         SetSnapGrid();
         GetWindow().SizeChanged += SetSnapGrid;
@@ -320,6 +325,7 @@ public partial class EditorMain : Node3D
         if (_session is null) return;
         UpdateCameraPan((float)delta);
         _ui.UpdateLiveReadouts();
+        _overlays.UpdateFrame();
     }
 
     private void UpdateCameraPan(float delta)
@@ -489,6 +495,7 @@ public partial class EditorMain : Node3D
         var def = found.Build();
         _session.LoadScene(def);
         _spawnRingIndex = 0;
+        PinnedFellaId = null;
         SelectedJointId = null;
         SelectedEntityId = _session.Entities.Count > 0 ? _session.Entities[0].Id : null;
         _ui.SetSceneName(def.Name);
@@ -532,6 +539,7 @@ public partial class EditorMain : Node3D
             _emitterRestoreIntensity.Clear();
             _events.Clear();
             var exported = _session.ExportScene();
+            PinnedFellaId = null;
             SelectedJointId = null;
             SelectedEntityId = _session.Entities.Count > 0 ? _session.Entities[0].Id : null;
             _ui.SetSceneName(exported.Name);
@@ -606,6 +614,33 @@ public partial class EditorMain : Node3D
         _ui.Refresh();
     }
 
+    public void TogglePinFella(string fellaId)
+    {
+        if (_session is null || string.IsNullOrEmpty(fellaId)) return;
+        if (GetEntityLiveDef(fellaId) is not { Kind: SandboxEntityKind.Fella }) return;
+        if (PinnedFellaId == fellaId)
+        {
+            PinnedFellaId = null;
+            SetStatus($"Unpinned {fellaId}");
+        }
+        else
+        {
+            PinnedFellaId = fellaId;
+            SetStatus($"Pinned {fellaId} to HUD");
+        }
+        _ui.Refresh();
+        _overlays.UpdateFrame();
+    }
+
+    public void ClearPinnedFella()
+    {
+        if (PinnedFellaId is null) return;
+        PinnedFellaId = null;
+        SetStatus("Unpinned Fella");
+        _ui.Refresh();
+        _overlays.UpdateFrame();
+    }
+
     public void FocusSelected()
     {
         if (GetOrbitPivot() is { } target)
@@ -649,6 +684,7 @@ public partial class EditorMain : Node3D
                 bool ok = _session.RemoveEntity(eid);
                 if (ok)
                 {
+                    if (PinnedFellaId == eid) PinnedFellaId = null;
                     SelectedEntityId = null;
                     Present(teleport: true);
                     SetStatus($"Removed entity {eid}");
@@ -1682,12 +1718,17 @@ public partial class EditorMain : Node3D
             return false;
         }
 
+        int targetPart = _session.ResolveWoundPart(
+            hit.EntityId,
+            hit.PartIndex,
+            new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z));
+
         bool reenteredFromAir = _knifeAirDistancePx >= KnifeReenterAirPx;
         _knifeAirDistancePx = 0f;
 
         if (!isStab && !reenteredFromAir &&
             _knifeLastCutEntityId == hit.EntityId &&
-            _knifeLastCutPartIndex == hit.PartIndex &&
+            _knifeLastCutPartIndex == targetPart &&
             hit.Point.DistanceTo(_knifeLastCutWorldPoint) < KnifeSamePartSpacingM)
         {
             return false;
@@ -1701,16 +1742,16 @@ public partial class EditorMain : Node3D
 
         bool cut = _session.Wound(
             hit.EntityId,
-            hit.PartIndex,
+            targetPart,
             new BodyPoint(hit.Point.X, hit.Point.Y, hit.Point.Z),
             new BodyPoint(hit.Normal.X, hit.Normal.Y, hit.Normal.Z),
             WoundTool.Knife);
 
         _knifeLastCutEntityId = hit.EntityId;
-        _knifeLastCutPartIndex = hit.PartIndex;
+        _knifeLastCutPartIndex = targetPart;
         _knifeLastCutWorldPoint = hit.Point;
 
-        var part = SeatedPuppet.Plan.Parts[hit.PartIndex];
+        var part = SeatedPuppet.Plan.Parts[targetPart];
         if (cut)
         {
             ulong now = Time.GetTicksMsec();
@@ -1759,6 +1800,8 @@ public partial class EditorMain : Node3D
             SelectedEntityId = null;
         if (SelectedJointId is not null && GetJointDef(SelectedJointId) is null)
             SelectedJointId = null;
+        if (PinnedFellaId is not null && GetEntityLiveDef(PinnedFellaId) is not { Kind: SandboxEntityKind.Fella })
+            PinnedFellaId = null;
     }
 
     private void SyncMarkersOnly()

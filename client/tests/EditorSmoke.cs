@@ -118,8 +118,14 @@ public partial class EditorSmoke : Godot.Node
 
         _editor.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Crate");
         _editor.SpawnPropAsset(SandboxPropShape.Box, 0.35f, (0.25f, 0.25f, 0.25f), 7800f, false, "Steel Block");
-        _editor.SelectEntity("fella-1");
-        await Frames(5);
+        _editor.TogglePinFella("fella-1");
+        _editor.SelectEntity("prop-1");
+        await Frames(3);
+        Vector2 pinnedArousalBar = new Vector2(
+            EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset + 50f,
+            Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 2f * (EditorLayoutMetrics.PinnedBarHeight + EditorLayoutMetrics.PinnedBarGap) + 8f);
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = pinnedArousalBar, GlobalPosition = pinnedArousalBar });
+        await Frames(3);
 
         CheckThingHealthy("capture after spawn/select");
         CheckReadbackDocksAndHole(ui);
@@ -1330,6 +1336,7 @@ public partial class EditorSmoke : Godot.Node
         Check(Count(_editor, n => n is Light3D) == 0, "P8 checks left a Light3D in Editor scene");
 
         await CheckP9FeaturesAsync(ui);
+        await CheckP10HudAndNeckCutAsync(ui);
     }
 
     private async Task CheckP9FeaturesAsync(EditorUi ui)
@@ -1443,6 +1450,217 @@ public partial class EditorSmoke : Godot.Node
         CheckThingHealthy("p9 final reset");
         CheckZeroGodotControls(ui);
         Check(Count(_editor, n => n is Light3D) == 0, "P9 checks left a Light3D in Editor scene");
+    }
+
+    private async Task CheckP10HudAndNeckCutAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+
+        // 1. Pin / Unpin Fella while selecting a Prop keeps HasPinnedFella & live stats updating
+        _editor.LoadPreset("preset:pain-box-chamber");
+        await Frames(3);
+        _editor.SelectEntity("fella-1");
+        await Frames(2);
+        Check(!ui.CurrentState.IsSelectedFellaPinned && !ui.CurrentState.HasPinnedFella,
+            "Expected fella-1 initially unpinned");
+
+        InvokeCmd(ui, "cmd.inspector.toggle_pin");
+        await Frames(2);
+        Check(_editor.PinnedFellaId == "fella-1" && ui.CurrentState.IsSelectedFellaPinned && ui.CurrentState.HasPinnedFella,
+            "cmd.inspector.toggle_pin did not pin fella-1");
+        CheckThingHealthy("p10 pinned fella");
+
+        // Spawn & select a Crate; pinned card must remain visible and update live Pain in Play
+        string crateId = _editor.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Pinned Prop")!;
+        await Frames(2);
+        Check(_editor.SelectedEntityId == crateId && ui.CurrentState.ShowProp && ui.CurrentState.HasPinnedFella,
+            "Pinned Fella card disappeared when selecting a Prop");
+        Check(!ui.CurrentState.IsSelectedFellaPinned, "Prop selection should report IsSelectedFellaPinned=false");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(160);
+        await Frames(2);
+        double pinnedPain = double.Parse(ui.CurrentState.PinnedPainValue, System.Globalization.CultureInfo.InvariantCulture);
+        Check(pinnedPain > 0.15, $"Pinned Fella card Pain did not update while Prop selected (PinnedPainValue={ui.CurrentState.PinnedPainValue})");
+
+        // 2. Stat hover tooltips on Pinned card bar & Inspector bar (clamped inside 1280x720, non-blocking)
+        Vector2 pinnedBarPos = new Vector2(
+            EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset + 50f,
+            Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 8f);
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = pinnedBarPos, GlobalPosition = pinnedBarPos });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "Pain" &&
+              !string.IsNullOrEmpty(_editor.Overlays.TooltipText) &&
+              StatBarDocs.TryGetTooltip("Pain", out var expPainTip) && _editor.Overlays.TooltipText == expPainTip,
+            $"Pinned card Pain hover failed (stat={_editor.Overlays.ActiveTooltipStat}, text='{_editor.Overlays.TooltipText}')");
+        Check(_editor.Overlays.TooltipRect.Position.X >= 0f && _editor.Overlays.TooltipRect.Position.Y >= 0f &&
+              _editor.Overlays.TooltipRect.End.X <= Width && _editor.Overlays.TooltipRect.End.Y <= Height,
+            $"Pinned card TooltipRect escaped 1280x720: {_editor.Overlays.TooltipRect}");
+
+        // Select fella-1 and hover Inspector Sensory Overload bar (index 2)
+        _editor.SelectEntity("fella-1");
+        await Frames(2);
+        float inspBarX = Width - EditorLayoutMetrics.InspectorWidth + EditorLayoutMetrics.DockInset + 40f;
+        float inspBar2Y = EditorLayoutMetrics.TopToolbarHeight + EditorLayoutMetrics.InspectorMetersTopOffset(ui.CurrentState.TransformEditable) + 2f * (EditorLayoutMetrics.InspectorBarHeight + EditorLayoutMetrics.InspectorBarGap) + 8f;
+        Vector2 inspBarPos = new Vector2(inspBarX, inspBar2Y);
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = inspBarPos, GlobalPosition = inspBarPos });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "Sensory Overload" &&
+              StatBarDocs.TryGetTooltip("Sensory Overload", out var expArousalTip) && _editor.Overlays.TooltipText == expArousalTip,
+            $"Inspector Sensory Overload hover failed (stat={_editor.Overlays.ActiveTooltipStat}, text='{_editor.Overlays.TooltipText}')");
+        Check(_editor.Overlays.TooltipRect.Position.X >= 0f && _editor.Overlays.TooltipRect.Position.Y >= 0f &&
+              _editor.Overlays.TooltipRect.End.X <= Width && _editor.Overlays.TooltipRect.End.Y <= Height,
+            $"Inspector TooltipRect escaped 1280x720: {_editor.Overlays.TooltipRect}");
+
+        // Move mouse into center viewport hole -> tooltip clears and WantsPointer stays false
+        var holeCenter = new Vector2(640f, 360f);
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = holeCenter, GlobalPosition = holeCenter });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat is null && !ui.WantsPointer,
+            $"Tooltip did not clear or WantsPointer became true in hole (stat={_editor.Overlays.ActiveTooltipStat}, wants={ui.WantsPointer})");
+
+        // Unpin via button command, re-pin, verify preset load and delete clear pin
+        InvokeCmd(ui, "cmd.pinned.unpin");
+        await Frames(1);
+        Check(_editor.PinnedFellaId is null && !ui.CurrentState.HasPinnedFella, "cmd.pinned.unpin did not clear pin");
+        InvokeCmd(ui, "cmd.inspector.toggle_pin");
+        await Frames(1);
+        _editor.LoadPreset("preset:empty-floor");
+        await Frames(2);
+        Check(_editor.PinnedFellaId is null && !ui.CurrentState.HasPinnedFella, "LoadPreset did not clear PinnedFellaId");
+
+        string delFellaId = _editor.SpawnFellaAsset(FellaBrainKind.Passive, false, "Delete Pin Test")!;
+        await Frames(1);
+        InvokeCmd(ui, "cmd.inspector.toggle_pin");
+        await Frames(1);
+        Check(_editor.PinnedFellaId == delFellaId, "Pin failed before delete test");
+        InvokeCmd(ui, "cmd.hierarchy.del");
+        await Frames(1);
+        Check(_editor.PinnedFellaId is null && !ui.CurrentState.HasPinnedFella, "Deleting pinned Fella did not clear pin");
+
+        // 3. Thought balloon states & clamping inside center safe rect
+        void CheckThoughtClamped(string label)
+        {
+            Check(_editor.Overlays.ThoughtVisible && !string.IsNullOrEmpty(_editor.Overlays.ActiveThoughtText),
+                $"{label}: expected ThoughtVisible=true, got {_editor.Overlays.ThoughtVisible} ('{_editor.Overlays.ActiveThoughtText}')");
+            var tr = _editor.Overlays.ThoughtRect;
+            Check(tr.Position.X >= EditorLayoutMetrics.HierarchyWidth &&
+                  tr.End.X <= Width - EditorLayoutMetrics.InspectorWidth &&
+                  tr.Position.Y >= EditorLayoutMetrics.TopToolbarHeight &&
+                  tr.End.Y <= Height - EditorLayoutMetrics.AssetBrowserHeight,
+                $"{label}: ThoughtRect {tr} escaped center safe rect");
+        }
+
+        // Intact Office
+        _editor.LoadPreset("preset:office");
+        _editor.SelectEntity("fella-1");
+        await Frames(2);
+        CheckThoughtClamped("Intact Office");
+        string officeThought = _editor.Overlays.ActiveThoughtText;
+
+        // Intact Chamber + High Pain
+        _editor.LoadPreset("preset:pain-box-chamber");
+        _editor.SelectEntity("fella-1");
+        await Frames(2);
+        CheckThoughtClamped("Intact Chamber");
+        string chamberThought = _editor.Overlays.ActiveThoughtText;
+        Check(chamberThought != officeThought, $"Chamber thought should differ from Office thought ('{chamberThought}' vs '{officeThought}')");
+
+        // Edge-clamping check: pan camera far left so Fella Head projects near right dock
+        _editor.Camera.Focus(new Vector3(-1.8f, 1.5f, 0f), 2.0f);
+        await Frames(2);
+        CheckThoughtClamped("Edge-clamped Chamber");
+        _editor.Camera.Focus(new Vector3(0f, 1.2f, 0f), 2.5f);
+        await Frames(2);
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(180);
+        await Frames(2);
+        CheckThoughtClamped("High Pain");
+        string highPainThought = _editor.Overlays.ActiveThoughtText;
+        Check(highPainThought != chamberThought, $"High Pain thought did not update ('{highPainThought}')");
+
+        // Analgesia + Wounds
+        int torsoPart = SeatedPuppet.Plan.PartIndex("Torso");
+        var torsoOrigin = _editor.Bodies.EntityPoseOf("fella-1", torsoPart)!.Value.Origin;
+        var torsoCutHit = session.Raycast(new BodyPoint(torsoOrigin.X, torsoOrigin.Y, torsoOrigin.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+        Check(torsoCutHit.HasValue, "Raycast missed Torso for analgesia thought test");
+        if (torsoCutHit.HasValue)
+            session.Wound("fella-1", torsoPart, torsoCutHit.Value.Point, torsoCutHit.Value.Normal, WoundTool.Knife);
+        session.InjectPainkiller("fella-1");
+        await PhysicsFrames(4);
+        await Frames(2);
+        CheckThoughtClamped("Analgesia + Wounds");
+        string analgThought = _editor.Overlays.ActiveThoughtText;
+        Check(analgThought != highPainThought, $"Analgesia+Wounds thought did not update ('{analgThought}')");
+
+        // Intact Passive + Cower/Overload
+        _editor.LoadPreset("preset:empty-floor");
+        string passiveId = _editor.SpawnFellaAsset(FellaBrainKind.Passive, false, "Cower Fella")!;
+        await Frames(2);
+        CheckThoughtClamped("Intact Passive");
+        string passiveThought = _editor.Overlays.ActiveThoughtText;
+        Check(passiveThought != chamberThought && passiveThought != officeThought, "Passive thought should differ from Chamber/Office");
+
+        var emA = session.SpawnEmitter(Channel.Audio, (0f, 1.6f, 0.5f), radius: 10f, intensity: 5.5);
+        var emV = session.SpawnEmitter(Channel.Visual, (0f, 1.6f, 0.5f), radius: 10f, intensity: 5.5);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(560);
+        await Frames(2);
+        Check(session.GetFellaState(passiveId)!.Value.GoalId == ChamberBrain.CowerId,
+            $"Passive Fella did not enter cower (goal={session.GetFellaState(passiveId)!.Value.GoalId}, arousal={session.GetFellaState(passiveId)!.Value.Arousal:F3})");
+        CheckThoughtClamped("Cower/Overload");
+        string cowerThought = _editor.Overlays.ActiveThoughtText;
+        Check(cowerThought != passiveThought, $"Cower thought did not update ('{cowerThought}')");
+
+        // Unconscious (concussion via fast prop)
+        session.SetEmitterIntensity(emA, 0.0);
+        session.SetEmitterIntensity(emV, 0.0);
+        int headPart = SeatedPuppet.Plan.PartIndex("Head");
+        var headPosNow = _editor.Bodies.EntityPoseOf(passiveId, headPart)!.Value.Origin;
+        var koBox = session.SpawnProp(SandboxPropShape.Box, (headPosNow.X, headPosNow.Y, headPosNow.Z + 0.35f), (0.15f, 0.15f, 0.15f), density: 800f);
+        session.Poke(koBox, -1, new BodyPoint(headPosNow.X, headPosNow.Y, headPosNow.Z + 0.35f), new BodyPoint(0f, 0f, -15f * session.BodyMass(koBox, -1)));
+        await PhysicsFrames(15);
+        await Frames(2);
+        Check(session.GetFellaState(passiveId)!.Value.Consciousness <= 0.25 && !session.GetFellaState(passiveId)!.Value.Dead,
+            "Prop impact did not KO passive Fella");
+        CheckThoughtClamped("Unconscious");
+        Check(_editor.Overlays.ActiveThoughtText == "...", $"Unconscious thought expected '...', got '{_editor.Overlays.ActiveThoughtText}'");
+
+        // 4. Knife horizontal neck slice severs Neck (not Spine) and hides thought balloon on death
+        _editor.LoadPreset("preset:empty-floor");
+        string neckFella = _editor.SpawnFellaAsset(FellaBrainKind.Passive, true, "Neck Cut Fella")!;
+        await Frames(2);
+        var initTorso = _editor.Bodies.EntityPoseOf(neckFella, torsoPart)!.Value;
+        _editor.Camera.Focus(initTorso * new Vector3(0f, 0.16f, 0f), 1.6f);
+        await Frames(2);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(4);
+        await Frames(1);
+
+        int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+        int spineJoint = SeatedPuppet.Plan.JointIndex("Spine");
+        InvokeCmd(ui, "cmd.tool.knife");
+        for (int pass = 0; pass < 8 && (session.SeveredJointMask(neckFella) & (1u << neckJoint)) == 0u; pass++)
+        {
+            var tPose = _editor.Bodies.EntityPoseOf(neckFella, torsoPart)!.Value;
+            Vector3 neckWorld = tPose * new Vector3(0f, 0.17f, 0.085f);
+            Vector2 neckCenterPx = _editor.Camera.UnprojectPosition(neckWorld);
+            PushClickDragRelease(neckCenterPx + new Vector2(-18f, 0f), neckCenterPx + new Vector2(18f, 0f));
+            await PhysicsFrames(3);
+        }
+        await Frames(2);
+        uint neckMask = session.SeveredJointMask(neckFella);
+        Check((neckMask & (1u << neckJoint)) != 0u, $"Knife neck slice did not sever Neck (mask=0x{neckMask:X})");
+        Check((neckMask & (1u << spineJoint)) == 0u, $"Knife neck slice erroneously severed Spine (mask=0x{neckMask:X})");
+        Check(session.GetFellaState(neckFella)!.Value.Dead && !_editor.Overlays.ThoughtVisible,
+            $"Thought balloon must hide on death (dead={session.GetFellaState(neckFella)!.Value.Dead}, thoughtVisible={_editor.Overlays.ThoughtVisible})");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        CheckThingHealthy("p10 final reset");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P10 checks left a Light3D in Editor scene");
     }
 
     private static int PeakPcm16(byte[] data)

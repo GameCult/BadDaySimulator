@@ -4,7 +4,7 @@ namespace BadDay.Client;
 
 /// <summary>
 /// Pre-expanded filled <see cref="PathOp"/> vector icons for Thing 2.1 <c>hb-gpu</c> (<c>stroke: null</c> only).
-/// Every distinct <see cref="PathOp"/> shape owns a unique <c>CacheKey</c> in <c>1001..1025</c> per <c>gpu_frame.rs</c>.
+/// Every distinct <see cref="PathOp"/> shape owns a unique <c>CacheKey</c> in <c>1001..1026</c> per <c>gpu_frame.rs</c>.
 /// </summary>
 internal static class EditorIcons
 {
@@ -35,6 +35,7 @@ internal static class EditorIcons
     public const long KeyRope = 1023;
     public const long KeyPainkiller = 1024;
     public const long KeyHorny = 1025;
+    public const long KeyPin = 1026;
 
     public static readonly PathOp[] Play =
     {
@@ -243,6 +244,22 @@ internal static class EditorIcons
         new PathMoveTo(2.4, 5.9),
         new PathLineTo(7.0, 12.2),
         new PathLineTo(11.6, 5.9),
+        new PathOpClose(),
+    };
+
+    public static readonly PathOp[] Pin =
+    {
+        new PathRoundedRect(4.0, 1.8, 6.0, 2.0, CornerRadii.Uniform(0.7), null),
+        new PathMoveTo(5.2, 3.6),
+        new PathLineTo(8.8, 3.6),
+        new PathLineTo(8.2, 6.6),
+        new PathLineTo(10.2, 8.2),
+        new PathLineTo(3.8, 8.2),
+        new PathLineTo(5.8, 6.6),
+        new PathOpClose(),
+        new PathMoveTo(6.3, 8.2),
+        new PathLineTo(7.7, 8.2),
+        new PathLineTo(7.0, 12.6),
         new PathOpClose(),
     };
 }
