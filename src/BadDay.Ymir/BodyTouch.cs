@@ -386,10 +386,10 @@ internal static class BodyTouch
                 double concussionSeverity = worstHeadExternalBlunt / p.HeadConcussionThreshold;
                 if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
                     concussionSeverity = p.MaxHitConcussionSeverity;
-                physiology.Afflict(concussionIndex, part, 0, concussionSeverity);
+                physiology.AfflictRecycling(concussionIndex, part, 0, concussionSeverity);
                 int brainLayer = FindTissueLayer(physiologyPlan.Parts[stackOf[part]], "Brain");
                 if (brainLayer >= 0 && p.HeadBrainBluntShare > 0.0)
-                    physiology.Afflict(bruiseIndex, part, brainLayer, worstHeadExternalBlunt * p.HeadBrainBluntShare);
+                    physiology.AfflictRecycling(bruiseIndex, part, brainLayer, worstHeadExternalBlunt * p.HeadBrainBluntShare);
             }
 
             touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.45);
@@ -463,7 +463,7 @@ internal static class BodyTouch
                 {
                     int muscleLayer = FindTissueLayer(physiologyPlan.Parts[stackOf[childPart]], "Muscle");
                     int targetLayer = muscleLayer >= 0 ? muscleLayer : 0;
-                    physiology.Afflict(tearIndex, childPart, targetLayer, pending);
+                    physiology.AfflictRecycling(tearIndex, childPart, targetLayer, pending);
                 }
                 touch.PendingTear[j] = 0.0;
             }
@@ -494,7 +494,7 @@ internal static class BodyTouch
             if (label == "Skin" || label == "Fat" || label == "Muscle")
                 layers[n++] = l;
         }
-        if (n > 0) physiology.Afflict(bruiseIndex, part, layers[..n], severity / n);
+        if (n > 0) physiology.AfflictRecycling(bruiseIndex, part, layers[..n], severity / n);
     }
 
     private static int FindTissueLayer(PartTissuesDef partDef, string label)

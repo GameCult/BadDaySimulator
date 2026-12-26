@@ -694,8 +694,6 @@ public sealed class Blood
             int supportLane = support[lane];
             if ((uint)supportLane < (uint)stableIds.Length && IsExcludedWetSupport(stableIds[supportLane]))
                 RecordStaticPool(in v, px[lane], py[lane], pz[lane], radii[lane]);
-            else if (supportLane < 0 && onParticle[lane] >= 0)
-                RecordStaticPool(in v, px[lane], py[lane], pz[lane], 3f * radii[lane]);
             _settling[s++] = _live[i];
         }
         _world.Settle(_settling.AsSpan(0, s));

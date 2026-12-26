@@ -277,7 +277,7 @@ public sealed class SandboxSceneDef
             {
                 if (string.IsNullOrWhiteSpace(j.EntityBId) || !entitiesById.TryGetValue(j.EntityBId, out var entityB))
                     throw new ArgumentException($"Joint '{j.Id}' references unknown EntityBId '{j.EntityBId}'.");
-                if (j.EntityAId == j.EntityBId && (entityA.Kind != SandboxEntityKind.Fella || j.PartAIndex == j.PartBIndex))
+                if (j.EntityAId == j.EntityBId)
                     throw new ArgumentException($"Joint '{j.Id}' cannot attach entity '{j.EntityAId}' to itself.");
                 if (entityB.Kind is not (SandboxEntityKind.Fella or SandboxEntityKind.Prop))
                     throw new ArgumentException($"Joint '{j.Id}' EntityBId '{j.EntityBId}' has kind {entityB.Kind}, which cannot be jointed.");

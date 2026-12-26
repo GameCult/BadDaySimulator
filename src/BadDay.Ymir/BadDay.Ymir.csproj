@@ -10,4 +10,7 @@
     <ProjectReference Include="..\BadDay.Core\BadDay.Core.csproj" />
     <ProjectReference Include="$(LodurRoot)\src\Lodur.Body.Ymir\Lodur.Body.Ymir.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BadDay.Tests" />
+  </ItemGroup>
 </Project>

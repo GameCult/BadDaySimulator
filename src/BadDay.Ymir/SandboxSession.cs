@@ -1270,6 +1270,14 @@ public sealed class SandboxSession : IDisposable
             Wounds: fella.WoundCount);
     }
 
+    internal int FellaPhysiologyRefused(string id)
+    {
+        Live();
+        if (!_fellas.TryGetValue(id, out var fella))
+            throw new ArgumentException($"Unknown Fella '{id}'.", nameof(id));
+        return fella.Physiology.Refused;
+    }
+
     public int DrainEvents(Span<SandboxEvent> buffer)
     {
         Live();
