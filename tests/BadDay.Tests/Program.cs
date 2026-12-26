@@ -3492,7 +3492,7 @@ public static class Program
             Check(allocated == 0, $"steady-state bleeding allocated {allocated} bytes over 1000 ticks");
         }),
 
-        ("p4 arousal: pelvis poke raises Arousal across Passive, Office, and Chamber with Pain == 0", () =>
+        ("p4 horny: pelvis poke raises Horny across Passive, Office, and Chamber with Arousal == 0 and Pain == 0", () =>
         {
             int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
             foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office, FellaBrainKind.Chamber })
@@ -3502,19 +3502,20 @@ public static class Program
                 s.Play();
                 for (int t = 0; t < 10; t++) s.Step();
                 var st0 = s.GetFellaState(fella)!.Value;
-                Check(st0.Arousal == 0.0 && st0.Pain == 0.0, $"{brain} baseline not quiet (A={st0.Arousal}, P={st0.Pain})");
+                Check(st0.Horny == 0.0 && st0.Arousal == 0.0 && st0.Pain == 0.0,
+                    $"{brain} baseline not quiet (H={st0.Horny}, A={st0.Arousal}, P={st0.Pain})");
 
                 var crotchPt = PelvisWorldPoint(s, fella, pelvis, 0f, -0.06f, 0.09f);
                 s.Poke(fella, pelvis, crotchPt, new BodyPoint(0f, 0f, 2f));
                 for (int t = 0; t < 36; t++) s.Step();
                 var st1 = s.GetFellaState(fella)!.Value;
-                Console.WriteLine($"  p4 pelvis poke {brain}: Arousal={st1.Arousal:F4}, Pain={st1.Pain:F4}");
-                Check(st1.Arousal > 0.01 && st1.Pain == 0.0,
-                    $"{brain} crotch poke failed (Arousal={st1.Arousal}, Pain={st1.Pain})");
+                Console.WriteLine($"  p4 pelvis poke {brain}: Horny={st1.Horny:F4}, Arousal={st1.Arousal:F4}, Pain={st1.Pain:F4}");
+                Check(st1.Horny > 0.01 && st1.Arousal == 0.0 && st1.Pain == 0.0,
+                    $"{brain} crotch poke failed (Horny={st1.Horny}, Arousal={st1.Arousal}, Pain={st1.Pain})");
             }
         }),
 
-        ("p4 arousal: non-pelvis, prop, Edit, Pause, Frozen, Dead, and Office Calm pokes leave Arousal == 0", () =>
+        ("p4 horny: non-pelvis, prop, Edit, Pause, Frozen, Dead pokes leave Horny == 0 and Arousal == 0; Office Calm leaves Arousal == 0", () =>
         {
             int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
             int torso = SeatedPuppet.Plan.PartIndex("Torso");
@@ -3528,7 +3529,8 @@ public static class Program
                 var st0 = s.GetFellaState(fella)!.Value;
                 s.Poke(fella, torso, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Torso poke raised Arousal");
+                var st1 = s.GetFellaState(fella)!.Value;
+                Check(st1.Horny == 0.0 && st1.Arousal == 0.0, "Torso poke raised Horny or Arousal");
             }
 
             // Prop poke in Play
@@ -3540,7 +3542,8 @@ public static class Program
                 for (int t = 0; t < 10; t++) s.Step();
                 s.Poke(prop, -1, new BodyPoint(1.2f, 0.25f, 0f), new BodyPoint(0f, 0f, 5f));
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Prop poke raised Arousal");
+                var st1 = s.GetFellaState(fella)!.Value;
+                Check(st1.Horny == 0.0 && st1.Arousal == 0.0, "Prop poke raised Horny or Arousal");
             }
 
             // Edit and Pause pokes
@@ -3551,13 +3554,15 @@ public static class Program
                 s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
                 s.Play();
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Edit-mode poke raised Arousal");
+                var st1 = s.GetFellaState(fella)!.Value;
+                Check(st1.Horny == 0.0 && st1.Arousal == 0.0, "Edit-mode poke raised Horny or Arousal");
 
                 s.Pause();
                 s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
                 s.Play();
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Pause-mode poke raised Arousal");
+                var st2 = s.GetFellaState(fella)!.Value;
+                Check(st2.Horny == 0.0 && st2.Arousal == 0.0, "Pause-mode poke raised Horny or Arousal");
             }
 
             // Frozen Fella
@@ -3570,7 +3575,8 @@ public static class Program
                 var st0 = s.GetFellaState(fella)!.Value;
                 s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Frozen Fella poke raised Arousal");
+                var st1 = s.GetFellaState(fella)!.Value;
+                Check(st1.Horny == 0.0 && st1.Arousal == 0.0, "Frozen Fella poke raised Horny or Arousal");
             }
 
             // Dead Fella
@@ -3608,7 +3614,8 @@ public static class Program
                 var deadSt0 = s.GetFellaState(fella)!.Value;
                 s.Poke(fella, pelvis, deadSt0.Pelvis, new BodyPoint(0f, 0f, 2f));
                 for (int t = 0; t < 36; t++) s.Step();
-                Check(s.GetFellaState(fella)!.Value.Arousal == 0.0, "Dead Fella poke raised Arousal");
+                var deadSt1 = s.GetFellaState(fella)!.Value;
+                Check(deadSt1.Horny == 0.0 && deadSt1.Arousal == 0.0, "Dead Fella poke raised Horny or Arousal");
             }
 
             // Office Calm (SensoryGain = 0 silences Channel.Interrupt)
@@ -3633,7 +3640,7 @@ public static class Program
             }
         }),
 
-        ("p4 arousal: Office printer+pelvis stacks above printer-only control, and ResetToSetup/SetFellaBrain clear ArousalStimulus", () =>
+        ("p4 horny: Office printer+pelvis leaves Arousal equal to control while raising Horny, and ResetToSetup/SetFellaBrain clear Horny", () =>
         {
             int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
 
@@ -3656,28 +3663,33 @@ public static class Program
                 ctrl.Step();
                 poked.Step();
             }
-            double ctrlArousal = ctrl.GetFellaState("fella-1")!.Value.Arousal;
-            double pokedArousal = poked.GetFellaState("fella-1")!.Value.Arousal;
-            Console.WriteLine($"  p4 office stack: ctrl={ctrlArousal:F4}, poked={pokedArousal:F4}");
-            Check(ctrlArousal > 0.0 && pokedArousal > ctrlArousal + 0.01,
-                $"Office printer+pelvis did not stack above control (ctrl={ctrlArousal}, poked={pokedArousal})");
+            var ctrlSt = ctrl.GetFellaState("fella-1")!.Value;
+            var pokedSt = poked.GetFellaState("fella-1")!.Value;
+            Console.WriteLine($"  p4 office separation: ctrlA={ctrlSt.Arousal:F4}, pokedA={pokedSt.Arousal:F4}, pokedH={pokedSt.Horny:F4}");
+            Check(ctrlSt.Arousal > 0.0 && Math.Abs(pokedSt.Arousal - ctrlSt.Arousal) < 1e-6,
+                $"Office crotch poke altered Arousal (ctrl={ctrlSt.Arousal}, poked={pokedSt.Arousal})");
+            Check(ctrlSt.Horny == 0.0 && pokedSt.Horny > 0.01,
+                $"Office crotch poke did not isolate Horny (ctrlH={ctrlSt.Horny}, pokedH={pokedSt.Horny})");
 
-            // SetFellaBrain and ResetToSetup clear ArousalStimulus (isolated from Office printer burst)
+            // SetFellaBrain and ResetToSetup clear Horny
             using var clr = new SandboxSession();
             var cf = clr.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
             clr.Play();
             var clrCrotch = PelvisWorldPoint(clr, cf, pelvis, 0f, -0.06f, 0.09f);
             clr.Poke(cf, pelvis, clrCrotch, new BodyPoint(0f, 0f, 2f));
+            Check(clr.GetFellaState(cf)!.Value.Horny > 0.01, "Crotch poke did not raise Horny before SetFellaBrain");
             clr.SetFellaBrain(cf, FellaBrainKind.Chamber);
             for (int t = 0; t < 20; t++) clr.Step();
-            Check(clr.GetFellaState(cf)!.Value.Arousal == 0.0, "SetFellaBrain did not clear ArousalStimulus");
+            Check(clr.GetFellaState(cf)!.Value.Horny == 0.0 && clr.GetFellaState(cf)!.Value.Arousal == 0.0,
+                "SetFellaBrain did not clear Horny");
 
             clrCrotch = PelvisWorldPoint(clr, cf, pelvis, 0f, -0.06f, 0.09f);
             clr.Poke(cf, pelvis, clrCrotch, new BodyPoint(0f, 0f, 2f));
             clr.ResetToSetup();
             clr.Play();
             for (int t = 0; t < 20; t++) clr.Step();
-            Check(clr.GetFellaState(cf)!.Value.Arousal == 0.0, "ResetToSetup did not clear ArousalStimulus");
+            Check(clr.GetFellaState(cf)!.Value.Horny == 0.0 && clr.GetFellaState(cf)!.Value.Arousal == 0.0,
+                "ResetToSetup did not clear Horny");
         }),
 
         ("p4 audio telemetry: GetLiveIntensity tracks printer, phone, PainBox, silence, and reset", () =>
@@ -3778,7 +3790,7 @@ public static class Program
             Check(allocated == 0, $"p4 steady-state loop allocated {allocated} bytes over 1000 ticks");
         }),
 
-        ("p7 arousal: crotch poke gates strictly on Pelvis-local lower-front region at 0 and 180 deg Y rotation", () =>
+        ("p7 horny: crotch poke gates strictly on Pelvis-local lower-front region at 0 and 180 deg Y rotation", () =>
         {
             int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
             foreach (float yawDeg in new[] { 0f, 180f })
@@ -3802,8 +3814,8 @@ public static class Program
                     s.Poke(fella, pelvis, pt, new BodyPoint(0f, 0f, 1f));
                     for (int t = 0; t < 36; t++) s.Step();
                     var st = s.GetFellaState(fella)!.Value;
-                    Check(st.Arousal > 0.01 && st.Pain == 0.0,
-                        $"yaw={yawDeg} {label} failed (Arousal={st.Arousal:F4}, Pain={st.Pain:F4})");
+                    Check(st.Horny > 0.01 && st.Arousal == 0.0 && st.Pain == 0.0,
+                        $"yaw={yawDeg} {label} failed (Horny={st.Horny:F4}, Arousal={st.Arousal:F4}, Pain={st.Pain:F4})");
                 }
 
                 // Negative cases: belly, center, outer hips, back
@@ -3825,8 +3837,8 @@ public static class Program
                     s.Poke(fella, pelvis, pt, new BodyPoint(0f, 0f, 1f));
                     for (int t = 0; t < 36; t++) s.Step();
                     var st = s.GetFellaState(fella)!.Value;
-                    Check(st.Arousal == 0.0,
-                        $"yaw={yawDeg} {label} raised Arousal ({st.Arousal:F4})");
+                    Check(st.Horny == 0.0 && st.Arousal == 0.0,
+                        $"yaw={yawDeg} {label} raised Horny or Arousal (Horny={st.Horny:F4}, Arousal={st.Arousal:F4})");
                 }
             }
         }),
@@ -4134,28 +4146,35 @@ public static class Program
             Check(!endSt.Dead && minConsc <= 0.25, $"head concussion did not trigger after 320 cuts (minConsc={minConsc:F3}, dead={endSt.Dead})");
         }),
 
-        ("sandbox p8: Pain and Strain decay to exact 0.0 after PainBox turns off", () =>
+        ("sandbox p8: Pain, Strain, Horny, and Analgesia decay to exact 0.0 after PainBox turns off", () =>
         {
             using var s = new SandboxSession();
             var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Chamber, restrained: true);
             var pb = s.SpawnPainBox((0f, 1.15f, 0f), (0.6f, 0.8f, 0.6f), intensity: 1.0);
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
             s.Play();
             for (int t = 0; t < 360; t++) s.Step();
             var hot = s.GetFellaState(fella)!.Value;
             Check(hot.Pain > 0.1 && hot.Strain > 0.05,
                 $"expected Pain>0.1 & Strain>0.05 under PainBox, got Pain={hot.Pain:F4}, Strain={hot.Strain:F4}");
 
+            s.Poke(fella, pelvis, PelvisWorldPoint(s, fella, pelvis, 0f, -0.06f, 0.09f), new BodyPoint(0f, 0f, 1f));
+            Check(s.InjectPainkiller(fella), "InjectPainkiller failed");
+            s.Step();
+            Check(s.GetFellaState(fella)!.Value.Horny > 0.1 && s.GetFellaState(fella)!.Value.Analgesia > 0.5,
+                "Horny / Analgesia did not activate before quiet decay");
+
             s.SetPainBoxIntensity(pb, 0.0);
             for (int t = 0; t < 120 * 210; t++)
             {
                 s.Step();
                 var cur = s.GetFellaState(fella)!.Value;
-                if (cur.Pain == 0.0 && cur.Strain == 0.0 && cur.Arousal == 0.0) break;
+                if (cur.Pain == 0.0 && cur.Strain == 0.0 && cur.Arousal == 0.0 && cur.Horny == 0.0 && cur.Analgesia == 0.0) break;
             }
             var quiet = s.GetFellaState(fella)!.Value;
-            Console.WriteLine($"  p8 quiet decay: Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}");
-            Check(quiet.Pain == 0.0 && quiet.Strain == 0.0 && quiet.Arousal == 0.0,
-                $"expected exact 0.0 after quiet decay, got Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}");
+            Console.WriteLine($"  p8 quiet decay: Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}, Horny={quiet.Horny}, Analgesia={quiet.Analgesia}");
+            Check(quiet.Pain == 0.0 && quiet.Strain == 0.0 && quiet.Arousal == 0.0 && quiet.Horny == 0.0 && quiet.Analgesia == 0.0,
+                $"expected exact 0.0 after quiet decay, got Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}, Horny={quiet.Horny}, Analgesia={quiet.Analgesia}");
         }),
 
         ("sandbox p8: BloodLoss death zeroes all non-BloodLoss bars while BloodLoss >= 1.0", () =>
@@ -4168,6 +4187,8 @@ public static class Program
             int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
             s.Play();
             for (int t = 0; t < 10; t++) s.Step();
+            Check(s.InjectHorny(fella), "InjectHorny failed before BloodLoss death");
+            Check(s.InjectPainkiller(fella), "InjectPainkiller failed before BloodLoss death");
 
             foreach (int part in new[] { head, torso, thighL })
             {
@@ -4193,13 +4214,13 @@ public static class Program
                 }
             }
             var st = s.GetFellaState(fella)!.Value;
-            Console.WriteLine($"  p8 death state: Dead={st.Dead}, Cause={st.DeathCause}, BloodLoss={st.BloodLoss:F3}, Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
+            Console.WriteLine($"  p8 death state: Dead={st.Dead}, Cause={st.DeathCause}, BloodLoss={st.BloodLoss:F3}, Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Horny={st.Horny}, Analgesia={st.Analgesia}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
             Check(died && st.Dead && st.DeathCause == Lodur.DeathCause.BloodLoss,
                 $"expected BloodLoss death, got Dead={st.Dead}, Cause={st.DeathCause}");
             Check(st.BloodLoss >= 1.0, $"expected BloodLoss >= 1.0, got {st.BloodLoss}");
-            Check(st.Pain == 0.0 && st.Strain == 0.0 && st.Arousal == 0.0 && st.Will == 0.0 &&
-                  st.Resolve == 0.0 && st.AirHunger == 0.0 && st.Consciousness == 0.0,
-                $"death left non-zero bar: Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
+            Check(st.Pain == 0.0 && st.Strain == 0.0 && st.Arousal == 0.0 && st.Horny == 0.0 && st.Analgesia == 0.0 &&
+                  st.Will == 0.0 && st.Resolve == 0.0 && st.AirHunger == 0.0 && st.Consciousness == 0.0,
+                $"death left non-zero bar: Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Horny={st.Horny}, Analgesia={st.Analgesia}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
         }),
 
         ("sandbox p8: severed Head and LowerArm stop rolling (|w| < 0.05 rad/s) within 3 s on ground", () =>
@@ -4314,6 +4335,250 @@ public static class Program
             string jCrate = s.CreateJoint(SandboxJointKind.Weld, fella, head, crate, null, (headPos.X, headPos.Y, headPos.Z));
             Check(!string.IsNullOrEmpty(jSelf) && !string.IsNullOrEmpty(jCrate),
                 "severed Palm.Left <-> Torso or Head <-> Crate weld returned empty joint id");
+        }),
+
+        ("sandbox p9: Painkiller syringe suppresses PainBox and wound Pain, stops Chamber thrash, allows Frozen, refuses Dead/Edit, and decays back", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Chamber, restrained: true);
+            s.SpawnPainBox((0f, 1.15f, 0f), (0.6f, 0.8f, 0.6f), intensity: 1.0);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+
+            // Refused in Edit mode
+            Check(!s.InjectPainkiller(fella), "InjectPainkiller should be refused in Edit mode");
+
+            s.Play();
+            // First verify PainBox drives Pain up, then wound LowerArm.Left so TissuePain triggers ChamberBrain.PainThrashId
+            for (int t = 0; t < 180; t++) s.Step();
+            var pbPain = s.GetFellaState(fella)!.Value;
+            Check(pbPain.Pain > 0.35, $"expected Pain > 0.35 under PainBox, got Pain={pbPain.Pain:F4}");
+
+            var armPt = PartPose(s, fella, lowerArmL).Pos;
+            var hit = s.Raycast(new BodyPoint(armPt.X + 0.5f, armPt.Y, armPt.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(hit is { PartIndex: var pi } && pi == lowerArmL, "raycast missed LowerArm.Left");
+            Check(s.Wound(fella, lowerArmL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife), "knife cut failed");
+            for (int t = 0; t < 30; t++) s.Step();
+            var before = s.GetFellaState(fella)!.Value;
+            Check(before.Pain > 0.35 && before.GoalId == ChamberBrain.PainThrashId,
+                $"expected high Pain & PainThrashId after wound before Painkiller, got Pain={before.Pain:F4}, Goal={before.GoalId}");
+
+            Check(s.InjectPainkiller(fella), "InjectPainkiller failed in Play");
+            for (int t = 0; t < 30; t++) s.Step();
+            var medicated = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p9 painkiller active: Pain={medicated.Pain:F4}, Analgesia={medicated.Analgesia:F4}, Goal={medicated.GoalId}");
+            Check(medicated.Analgesia > 0.9 && medicated.Pain < 0.02,
+                $"Painkiller did not suppress Pain (Pain={medicated.Pain:F4}, Analgesia={medicated.Analgesia:F4})");
+            Check(medicated.GoalId != ChamberBrain.PainThrashId,
+                $"Painkiller did not stop Chamber thrash (Goal={medicated.GoalId})");
+
+            // Frozen living Fella still accepts Painkiller
+            s.SetEntityFrozen(fella, true);
+            Check(s.InjectPainkiller(fella), "InjectPainkiller refused Frozen living Fella");
+            s.SetEntityFrozen(fella, false);
+
+            // Analgesia decays back and Pain returns under active PainBox
+            for (int t = 0; t < 120 * 30; t++) s.Step();
+            var wornOff = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p9 painkiller worn off: Pain={wornOff.Pain:F4}, Analgesia={wornOff.Analgesia:F4}, Goal={wornOff.GoalId}");
+            Check(wornOff.Analgesia == 0.0 && wornOff.Pain > 0.35,
+                $"Painkiller did not wear off cleanly (Analgesia={wornOff.Analgesia:F4}, Pain={wornOff.Pain:F4})");
+
+            // Dead Fella refuses Painkiller
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            for (int c = 0; c < 4; c++)
+            {
+                var hp = PartPose(s, fella, head).Pos;
+                var hh = s.Raycast(new BodyPoint(hp.X, hp.Y, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hh is { PartIndex: var hpi } && hpi == head)
+                    s.Wound(fella, head, hh.Value.Point, hh.Value.Normal, WoundTool.Knife);
+            }
+            for (int t = 0; t < 120 * 180 && !s.GetFellaState(fella)!.Value.Dead; t++) s.Step();
+            Check(s.GetFellaState(fella)!.Value.Dead, "Fella did not die");
+            Check(!s.InjectPainkiller(fella), "InjectPainkiller should be refused when Dead");
+        }),
+
+        ("sandbox p9: Horny syringe bumps +0.65 capped 1.0 even when Frozen, refuses Edit/Pause/Dead, decays linearly, and leaves Arousal == 0", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            Check(!s.InjectHorny(fella), "InjectHorny should be refused in Edit mode");
+
+            s.Play();
+            s.SetEntityFrozen(fella, true);
+            Check(s.InjectHorny(fella), "InjectHorny refused Frozen living Fella");
+            s.Step();
+            var st1 = s.GetFellaState(fella)!.Value;
+            Check(Math.Abs(st1.Horny - 0.65) < 0.01 && st1.Arousal == 0.0,
+                $"expected Horny ~0.65 and Arousal == 0, got Horny={st1.Horny:F4}, Arousal={st1.Arousal:F4}");
+
+            Check(s.InjectHorny(fella), "second InjectHorny failed");
+            s.Step();
+            var st2 = s.GetFellaState(fella)!.Value;
+            Check(Math.Abs(st2.Horny - 1.0) < 0.01 && st2.Arousal == 0.0,
+                $"expected Horny capped at 1.0 and Arousal == 0, got Horny={st2.Horny:F4}, Arousal={st2.Arousal:F4}");
+
+            s.Pause();
+            Check(!s.InjectHorny(fella), "InjectHorny should be refused in Pause mode");
+            s.Play();
+
+            // Linear decay at 0.04/s -> reaches exact 0.0 within 26s
+            for (int t = 0; t < 120 * 27; t++) s.Step();
+            var stDecay = s.GetFellaState(fella)!.Value;
+            Check(stDecay.Horny == 0.0 && stDecay.Arousal == 0.0,
+                $"expected Horny == 0.0 after 27s linear decay, got Horny={stDecay.Horny}");
+        }),
+
+        ("sandbox p9: particle-chain Rope holds 70 kg Fella with both tethers, drapes when slack, roundtrips .cc, allows self-rope, breaks on BreakForce, and reclaims slots on Reset", () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"bds-p9-rope-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string storePath = Path.Combine(tempDir, "ropes.cc");
+            try
+            {
+                // 1. Two-end tether holds 70 kg Fella without >0.05 m sag beyond rest length
+                using (var s = new SandboxSession())
+                {
+                    var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                    int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+                    var p0 = PartPose(s, fella, pelvis).Pos;
+                    var anchorWorld = (p0.X, p0.Y + 1.0f, p0.Z);
+                    string ropeId = s.CreateJoint(
+                        SandboxJointKind.Rope,
+                        fella,
+                        pelvis,
+                        null,
+                        null,
+                        (p0.X, p0.Y, p0.Z),
+                        anchorB: anchorWorld);
+
+                    Span<BodyPoint> pts = stackalloc BodyPoint[SandboxSession.RopeParticles];
+                    Check(s.TryGetRopePoints(ropeId, pts, out int ptCount) && ptCount == SandboxSession.RopeParticles,
+                        "TryGetRopePoints failed immediately after CreateJoint");
+
+                    s.Play();
+                    for (int t = 0; t < 240; t++) s.Step();
+                    var pEnd = PartPose(s, fella, pelvis).Pos;
+                    float stretch = MathF.Sqrt(
+                        (pEnd.X - anchorWorld.Item1) * (pEnd.X - anchorWorld.Item1) +
+                        (pEnd.Y - anchorWorld.Item2) * (pEnd.Y - anchorWorld.Item2) +
+                        (pEnd.Z - anchorWorld.Item3) * (pEnd.Z - anchorWorld.Item3));
+                    Console.WriteLine($"  p9 suspended 70kg Fella: pelvisY={pEnd.Y:F3}, dist={stretch:F3} (rest=1.000)");
+                    Check(pEnd.Y > 1.0f && stretch <= 1.05f,
+                        $"70 kg Fella sagged past 1.05 m (pelvisY={pEnd.Y:F3}, dist={stretch:F3})");
+                }
+
+                // 2. Slack rope drapes below straight chord between two frozen bodies
+                using (var s = new SandboxSession())
+                {
+                    var postA = s.SpawnProp(SandboxPropShape.Box, (-0.5f, 1.5f, 0f), (0.1f, 0.1f, 0.1f), frozen: true);
+                    var postB = s.SpawnProp(SandboxPropShape.Box, (0.5f, 1.5f, 0f), (0.1f, 0.1f, 0.1f), frozen: true);
+                    string ropeId = s.CreateJoint(
+                        SandboxJointKind.Rope,
+                        postA,
+                        -1,
+                        postB,
+                        -1,
+                        (-0.5f, 1.5f, 0f),
+                        anchorB: (0.5f, 1.5f, 0f),
+                        restLength: 1.5f);
+                    s.Play();
+                    for (int t = 0; t < 180; t++) s.Step();
+                    var mid = s.JointOrigin(ropeId);
+                    Check(mid is { Y: < 1.35f }, $"slack rope did not drape below chord Y=1.5 (mid={mid})");
+                }
+
+                // 3. .cc save/load roundtrip preserves AnchorBX/Y/Z and RestLength + self-rope rules
+                var store = new SandboxSceneStore(storePath);
+                using (var s = new SandboxSession(store))
+                {
+                    var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                    int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+                    int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+                    var aPos = PartPose(s, fella, palmL).Pos;
+                    var bPos = PartPose(s, fella, pelvis).Pos;
+                    string selfRope = s.CreateJoint(
+                        SandboxJointKind.Rope,
+                        fella,
+                        palmL,
+                        fella,
+                        pelvis,
+                        (aPos.X, aPos.Y, aPos.Z),
+                        anchorB: (bPos.X, bPos.Y, bPos.Z),
+                        restLength: 0.9f);
+                    Check(!string.IsNullOrEmpty(selfRope), "self-rope between distinct Fella parts failed");
+
+                    bool samePartThrew = false;
+                    try { s.CreateJoint(SandboxJointKind.Rope, fella, pelvis, fella, pelvis, (bPos.X, bPos.Y, bPos.Z)); }
+                    catch (ArgumentException) { samePartThrew = true; }
+                    Check(samePartThrew, "same-part self-rope did not throw");
+
+                    var prop = s.SpawnProp(SandboxPropShape.Box, (1.2f, 0.5f, 0f), (0.2f, 0.2f, 0.2f));
+                    bool samePropThrew = false;
+                    try { s.CreateJoint(SandboxJointKind.Rope, prop, -1, prop, -1, (1.2f, 0.5f, 0f)); }
+                    catch (ArgumentException) { samePropThrew = true; }
+                    Check(samePropThrew, "same-prop self-rope did not throw");
+
+                    s.SaveScene("rope-rt", "Rope Roundtrip");
+                }
+                using (var s2 = new SandboxSession(new SandboxSceneStore(storePath)))
+                {
+                    Check(s2.LoadSavedScene("rope-rt"), "LoadSavedScene('rope-rt') failed");
+                    Check(s2.Joints.Count == 1 && s2.Joints[0].Kind == SandboxJointKind.Rope, "Rope missing after .cc load");
+                    var j = s2.Joints[0];
+                    Check(MathF.Abs(j.RestLength - 0.9f) < 1e-4f && j.AnchorBY != 0f,
+                        $"Rope fields lost in .cc roundtrip: RestLength={j.RestLength}, AnchorB=({j.AnchorBX},{j.AnchorBY},{j.AnchorBZ})");
+                }
+
+                // 4. RemoveEntity & ResetToSetup reclaim slots cleanly across repeated MaxRopes saturation
+                using (var s = new SandboxSession())
+                {
+                    var prop = s.SpawnProp(SandboxPropShape.Box, (0f, 1.0f, 0f), (0.2f, 0.2f, 0.2f), frozen: true);
+                    for (int pass = 0; pass < 3; pass++)
+                    {
+                        s.Play();
+                        for (int r = 0; r < SandboxSession.MaxRopes; r++)
+                            s.CreateJoint(SandboxJointKind.Rope, prop, -1, null, null, (0f, 1.0f, 0f), anchorB: (0f, 2.0f, 0f));
+                        s.ResetToSetup();
+                    }
+                    string extra = s.CreateJoint(SandboxJointKind.Rope, prop, -1, null, null, (0f, 1.0f, 0f), anchorB: (0f, 2.0f, 0f));
+                    Check(!string.IsNullOrEmpty(extra), "Rope creation after ResetToSetup failed");
+                    Check(s.RemoveEntity(prop), "RemoveEntity with connected rope failed");
+                    Check(s.Joints.Count == 0, "RemoveEntity left rope in Joints");
+                }
+
+                // 5. Finite BreakForce snaps loaded rope and emits SandboxEvent
+                using (var s = new SandboxSession())
+                {
+                    var heavy = s.SpawnProp(SandboxPropShape.Box, (0f, 1.5f, 0f), (0.3f, 0.3f, 0.3f), density: 2000f);
+                    string ropeId = s.CreateJoint(
+                        SandboxJointKind.Rope,
+                        heavy,
+                        -1,
+                        null,
+                        null,
+                        (0f, 1.5f, 0f),
+                        anchorB: (0f, 2.2f, 0f),
+                        breakForce: 50f);
+                    s.Play();
+                    bool snapped = false;
+                    var evBuf = new SandboxEvent[16];
+                    for (int t = 0; t < 180 && !snapped; t++)
+                    {
+                        s.Step();
+                        int n = s.DrainEvents(evBuf);
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (evBuf[i].BrokenJointId == ropeId) snapped = true;
+                        }
+                    }
+                    Check(snapped && s.Joints.Count == 0,
+                        $"loaded rope with BreakForce=50 did not snap (snapped={snapped}, joints={s.Joints.Count})");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
         }),
     };
 

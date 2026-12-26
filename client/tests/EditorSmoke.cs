@@ -1000,7 +1000,7 @@ public partial class EditorSmoke : Godot.Node
         Check(audio.IsAmbientPlaying(customPbId), "PainBox on Empty Floor should play in Play mode");
         Check(audio.OneShotPlayCount > shots0, "Dropping crate did not trigger ImpactThud one-shot");
 
-        // Torso poke does NOT raise Arousal
+        // Torso poke does NOT raise Horny or Arousal
         InvokeCmd(ui, "cmd.tool.poke");
         int torso = SeatedPuppet.Plan.PartIndex("Torso");
         int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
@@ -1012,10 +1012,11 @@ public partial class EditorSmoke : Godot.Node
             $"Torso poke did not trigger PokeTap (screen={torsoScreen}, count {shotsBeforeTorso}->{audio.OneShotPlayCount}, last={audio.LastOneShotKind})");
         await PhysicsFrames(36);
         await Frames(2);
-        Check(session.GetFellaState(fellaId)!.Value.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
-            $"Torso poke raised Arousal ({session.GetFellaState(fellaId)!.Value.Arousal:F3} / {ui.CurrentState.ArousalValue})");
+        var torsoSt = session.GetFellaState(fellaId)!.Value;
+        Check(torsoSt.Horny == 0.0 && ui.CurrentState.HornyValue == "0.00" && torsoSt.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
+            $"Torso poke raised Horny/Arousal (H={torsoSt.Horny:F3}/{ui.CurrentState.HornyValue}, A={torsoSt.Arousal:F3}/{ui.CurrentState.ArousalValue})");
 
-        // Visual lower belly poke does NOT raise Arousal (stays 0.00)
+        // Visual lower belly poke does NOT raise Horny or Arousal (stays 0.00)
         var bellyPose = _editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value;
         var bellyScreen = _editor.Camera.UnprojectPosition(bellyPose * new Vector3(0f, 0.04f, 0.09f));
         int shotsBeforeBelly = audio.OneShotPlayCount;
@@ -1025,10 +1026,11 @@ public partial class EditorSmoke : Godot.Node
             $"Belly poke did not trigger PokeTap (last={audio.LastOneShotKind})");
         await PhysicsFrames(36);
         await Frames(2);
-        Check(session.GetFellaState(fellaId)!.Value.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
-            $"Belly poke raised Arousal ({session.GetFellaState(fellaId)!.Value.Arousal:F4} / {ui.CurrentState.ArousalValue})");
+        var bellySt = session.GetFellaState(fellaId)!.Value;
+        Check(bellySt.Horny == 0.0 && ui.CurrentState.HornyValue == "0.00" && bellySt.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
+            $"Belly poke raised Horny/Arousal (H={bellySt.Horny:F4}/{ui.CurrentState.HornyValue}, A={bellySt.Arousal:F4}/{ui.CurrentState.ArousalValue})");
 
-        // Skin crotch poke DOES raise Arousal + updates EditorUi.CurrentState.ArousalValue
+        // Skin crotch poke DOES raise Horny + updates EditorUi.CurrentState.HornyValue while keeping Arousal == 0.0
         var crotchPose = _editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value;
         var crotchScreen = _editor.Camera.UnprojectPosition(crotchPose * new Vector3(0f, -0.12f, 0.11f));
         int shotsBeforePelvis = audio.OneShotPlayCount;
@@ -1039,8 +1041,9 @@ public partial class EditorSmoke : Godot.Node
         await PhysicsFrames(36);
         await Frames(2);
         var pelvisSt = session.GetFellaState(fellaId)!.Value;
-        Check(pelvisSt.Arousal > 0.01 && ui.CurrentState.ArousalValue != "0.00",
-            $"Crotch poke did not raise Arousal in UI (Arousal={pelvisSt.Arousal:F4}, Ui={ui.CurrentState.ArousalValue})");
+        Check(pelvisSt.Horny > 0.01 && ui.CurrentState.HornyValue != "0.00" &&
+              pelvisSt.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
+            $"Crotch poke failed Horny/Arousal split in UI (Horny={pelvisSt.Horny:F4}/{ui.CurrentState.HornyValue}, Arousal={pelvisSt.Arousal:F4}/{ui.CurrentState.ArousalValue})");
 
         // Knife one-shot
         InvokeCmd(ui, "cmd.tool.knife");
@@ -1325,6 +1328,121 @@ public partial class EditorSmoke : Godot.Node
         Check(_editor.Markers.SpotEnergy == 0f, "P8 Final Reset left SpotEnergy > 0");
         CheckZeroGodotControls(ui);
         Check(Count(_editor, n => n is Light3D) == 0, "P8 checks left a Light3D in Editor scene");
+
+        await CheckP9FeaturesAsync(ui);
+    }
+
+    private async Task CheckP9FeaturesAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+        var audio = _editor.Audio;
+
+        // 1. All 8 tools activate cleanly via commands & hotkeys and render with 0 ThingCore diagnostics
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:pain-box-chamber")) });
+        await Frames(2);
+        var fellaId = session.Entities.First(e => e.Kind == SandboxEntityKind.Fella).Id;
+        _editor.SelectEntity(fellaId);
+        await Frames(2);
+        CheckThingHealthy("p9 pain-box-chamber startup");
+
+        InvokeCmd(ui, "cmd.tool.rope");
+        Check(_editor.Tool == EditorTool.Rope && ui.CurrentState.ToolRopeActive, "cmd.tool.rope did not activate Rope tool");
+        InvokeCmd(ui, "cmd.tool.painkiller");
+        Check(_editor.Tool == EditorTool.PainkillerSyringe && ui.CurrentState.ToolPainkillerActive, "cmd.tool.painkiller did not activate PainkillerSyringe");
+        InvokeCmd(ui, "cmd.tool.horny");
+        Check(_editor.Tool == EditorTool.HornySyringe && ui.CurrentState.ToolHornyActive, "cmd.tool.horny did not activate HornySyringe");
+
+        GetViewport().PushInput(new InputEventKey { Keycode = Key.Key6, Pressed = true, Unicode = '6' }, inLocalCoords: true);
+        await Frames(1);
+        Check(_editor.Tool == EditorTool.Rope, "Key6 did not switch to Rope");
+        GetViewport().PushInput(new InputEventKey { Keycode = Key.Key7, Pressed = true, Unicode = '7' }, inLocalCoords: true);
+        await Frames(1);
+        Check(_editor.Tool == EditorTool.PainkillerSyringe, "Key7 did not switch to PainkillerSyringe");
+        GetViewport().PushInput(new InputEventKey { Keycode = Key.Key8, Pressed = true, Unicode = '8' }, inLocalCoords: true);
+        await Frames(1);
+        Check(_editor.Tool == EditorTool.HornySyringe, "Key8 did not switch to HornySyringe");
+
+        // Spawn a crate beside Fella for Rope two-click check, then enter Play
+        var crateId = _editor.SpawnPropAsset(SandboxPropShape.Box, 0.8f, (0.20f, 0.20f, 0.20f), 400f, frozen: true, "Anchor Crate")!;
+        _editor.SetEntityTransform(crateId, new Vector3(0.9f, 1.3f, 0f));
+        _editor.SelectEntity(fellaId);
+        await Frames(2);
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(180);
+        await Frames(2);
+        Check(session.GetFellaState(fellaId)!.Value.Pain > 0.2, "PainBox did not raise Pain before Painkiller syringe");
+
+        // 2. Painkiller syringe click -> SyringeInject SFX, Analgesia readout, Pain drops
+        InvokeCmd(ui, "cmd.tool.painkiller");
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        int shotsBeforePk = audio.OneShotPlayCount;
+        PushClick(torsoScreen);
+        await PhysicsFrames(15);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforePk && audio.LastOneShotKind == OneShotSoundKind.SyringeInject,
+            $"Painkiller syringe did not trigger SyringeInject (last={audio.LastOneShotKind})");
+        var stPk = session.GetFellaState(fellaId)!.Value;
+        Check(stPk.Analgesia > 0.5 && stPk.Pain < 0.05 && ui.CurrentState.FellaStats.Contains("Analgesia"),
+            $"Painkiller syringe did not suppress Pain or update Analgesia readout (Analgesia={stPk.Analgesia:F3}, Pain={stPk.Pain:F3}, Stats='{ui.CurrentState.FellaStats}')");
+
+        // 3. Horny syringe click -> SyringeInject SFX, Horny bar rises, Arousal stays 0.0
+        InvokeCmd(ui, "cmd.tool.horny");
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        int shotsBeforeHy = audio.OneShotPlayCount;
+        PushClick(torsoScreen);
+        await PhysicsFrames(4);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforeHy && audio.LastOneShotKind == OneShotSoundKind.SyringeInject,
+            $"Horny syringe did not trigger SyringeInject (last={audio.LastOneShotKind})");
+        var stHy = session.GetFellaState(fellaId)!.Value;
+        Check(stHy.Horny > 0.5 && ui.CurrentState.HornyValue != "0.00" && stHy.Arousal == 0.0,
+            $"Horny syringe did not update Horny cleanly (Horny={stHy.Horny:F3}/{ui.CurrentState.HornyValue}, Arousal={stHy.Arousal:F3})");
+
+        // 4. Rope tool two-click spawns segmented hemp rope marker, persists across .cc save/load, and deletes cleanly
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        InvokeCmd(ui, "cmd.tool.rope");
+        var fellaTorsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        var crateScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(crateId)!.Value.Origin);
+        int shotsBeforeRope = audio.OneShotPlayCount;
+        PushClick(fellaTorsoScreen);
+        await Frames(1);
+        Check(_editor.Markers.WeldSourceVisible, "Rope source highlight did not appear on first click");
+        PushClick(crateScreen);
+        await Frames(2);
+        Check(session.Joints.Count == 1 && session.Joints[0].Kind == SandboxJointKind.Rope,
+            $"Rope two-click did not create SandboxJointKind.Rope (count={session.Joints.Count})");
+        Check(_editor.Markers.JointMarkerCount == 1 && _editor.Markers.JointPositionOf(session.Joints[0].Id).HasValue,
+            $"Rope marker not synced (JointMarkerCount={_editor.Markers.JointMarkerCount})");
+        Check(audio.OneShotPlayCount > shotsBeforeRope && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
+            $"Rope attach did not trigger PokeTap (last={audio.LastOneShotKind})");
+        Check(ui.CurrentState.JointInfo.Contains("Rope") && ui.CurrentState.JointInfo.Contains("End B:") && ui.CurrentState.JointInfo.Contains("RestLen:"),
+            $"JointInfo missing Rope details: '{ui.CurrentState.JointInfo}'");
+
+        // Save .cc, load another preset, reload .cc, verify rope marker returns, then delete cleanly
+        _editor.SaveSceneToStore("p9-rope-smoke", "P9 Rope Smoke");
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:empty-floor")) });
+        await Frames(2);
+        Check(session.Joints.Count == 0 && _editor.Markers.JointMarkerCount == 0, "Preset switch did not clear rope");
+        Check(_editor.LoadSceneFromStore("p9-rope-smoke"), "LoadSceneFromStore('p9-rope-smoke') failed");
+        await Frames(2);
+        Check(session.Joints.Count == 1 && session.Joints[0].Kind == SandboxJointKind.Rope && _editor.Markers.JointMarkerCount == 1,
+            "Reloaded .cc scene did not restore Rope + marker");
+
+        _editor.SelectJoint(session.Joints[0].Id);
+        await Frames(1);
+        InvokeCmd(ui, "cmd.inspector.remove_joint");
+        await Frames(2);
+        Check(session.Joints.Count == 0 && _editor.Markers.JointMarkerCount == 0,
+            $"Removing Rope did not clear joint & marker (joints={session.Joints.Count}, markers={_editor.Markers.JointMarkerCount})");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        CheckThingHealthy("p9 final reset");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P9 checks left a Light3D in Editor scene");
     }
 
     private static int PeakPcm16(byte[] data)
