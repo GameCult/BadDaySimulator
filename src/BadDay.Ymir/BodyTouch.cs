@@ -192,6 +192,56 @@ internal static class BodySeverance
         }
         return mask;
     }
+
+    public static void DampSeveredParts(
+        Box3DSoaWorld world,
+        Ragdoll ragdoll,
+        Physiology physiology,
+        ulong firstStableId,
+        in Box3DSoaView view,
+        in Box3DSoaFacts facts,
+        double dt)
+    {
+        const float AngularDampRate = 4.0f;
+        const float AngularZeroSnap = 0.05f;
+        const float LinearZeroSnap = 0.08f;
+
+        int partCount = ragdoll.Plan.Parts.Count;
+        Span<bool> touchesExternal = stackalloc bool[partCount];
+        var touching = facts.Touching;
+        for (int i = 0; i < touching.Length; i++)
+        {
+            ref readonly var t = ref touching[i];
+            int partA = BodyTouch.ResolvePart(ragdoll, firstStableId, partCount, t.LaneA, t.StableIdA);
+            int partB = BodyTouch.ResolvePart(ragdoll, firstStableId, partCount, t.LaneB, t.StableIdB);
+            if (partA >= 0 && partB >= 0) continue;
+            if (partA >= 0) touchesExternal[partA] = true;
+            else if (partB >= 0) touchesExternal[partB] = true;
+        }
+
+        float damp = MathF.Exp(-AngularDampRate * (float)dt);
+        for (int p = 0; p < partCount; p++)
+        {
+            if (!touchesExternal[p] || !physiology.IsPartSevered(p)) continue;
+            int lane = ragdoll.BodyLane(p);
+            float wx = view.AngularVelocityX[lane];
+            float wy = view.AngularVelocityY[lane];
+            float wz = view.AngularVelocityZ[lane];
+            if (wx == 0f && wy == 0f && wz == 0f) continue;
+
+            float w2 = wx * wx + wy * wy + wz * wz;
+            float vx = view.VelocityX[lane];
+            float vy = view.VelocityY[lane];
+            float vz = view.VelocityZ[lane];
+            float v2 = vx * vx + vy * vy + vz * vz;
+
+            var handle = new Box3DSoaBodyHandle(lane, view.BodyGeneration[lane]);
+            if (w2 < AngularZeroSnap * AngularZeroSnap && v2 < LinearZeroSnap * LinearZeroSnap)
+                world.SetBodyMotion(handle, angularVelocity: (0f, 0f, 0f));
+            else
+                world.SetBodyMotion(handle, angularVelocity: (wx * damp, wy * damp, wz * damp));
+        }
+    }
 }
 
 /// <summary>Stateless translator from Ymir physics facts and kinematics into Lodur Physiology afflictions and acute BoxStimulus.</summary>
@@ -456,7 +506,7 @@ internal static class BodyTouch
         return -1;
     }
 
-    private static int ResolvePart(Ragdoll ragdoll, ulong firstStableId, int partCount, int lane, ulong stableId)
+    internal static int ResolvePart(Ragdoll ragdoll, ulong firstStableId, int partCount, int lane, ulong stableId)
     {
         if (stableId < firstStableId) return -1;
         ulong offset = stableId - firstStableId;

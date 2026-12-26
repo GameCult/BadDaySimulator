@@ -126,6 +126,7 @@ public sealed class Blood
         public sbyte ExpelKind;               // -1 wound, 0 cough, 1 drain
     }
 
+    internal const int MaxWoundPointsPerPart = 16;
     private const int SpiralSpots = 40;
     private static long _nextStainToken;
     private readonly Box3DSoaWorld _world;
@@ -411,20 +412,23 @@ public sealed class Blood
     {
         var entry = FindEntry(ragdoll) ?? throw new ArgumentException("Ragdoll is not registered with this Blood instance.", nameof(ragdoll));
         if ((uint)part >= (uint)entry.PointsOnPart.Length) throw new ArgumentOutOfRangeException(nameof(part));
-        AddPoint(new WoundPoint
+        if (entry.PointsOnPart[part] < MaxWoundPointsPerPart)
         {
-            Owner = ragdoll,
-            Part = part,
-            Px = px,
-            Py = py,
-            Pz = pz,
-            Nx = nx,
-            Ny = ny,
-            Nz = nz,
-            Speed = speed ?? _p.ExitSpeed,
-            ExpelKind = -1,
-        });
-        entry.PointsOnPart[part]++;
+            AddPoint(new WoundPoint
+            {
+                Owner = ragdoll,
+                Part = part,
+                Px = px,
+                Py = py,
+                Pz = pz,
+                Nx = nx,
+                Ny = ny,
+                Nz = nz,
+                Speed = speed ?? _p.ExitSpeed,
+                ExpelKind = -1,
+            });
+            entry.PointsOnPart[part]++;
+        }
         RecordStain(entry, part, px, py, pz, _p.WoundStainRadius, _p.WoundStainAmount);
     }
 
@@ -690,6 +694,8 @@ public sealed class Blood
             int supportLane = support[lane];
             if ((uint)supportLane < (uint)stableIds.Length && IsExcludedWetSupport(stableIds[supportLane]))
                 RecordStaticPool(in v, px[lane], py[lane], pz[lane], radii[lane]);
+            else if (supportLane < 0 && onParticle[lane] >= 0)
+                RecordStaticPool(in v, px[lane], py[lane], pz[lane], 3f * radii[lane]);
             _settling[s++] = _live[i];
         }
         _world.Settle(_settling.AsSpan(0, s));

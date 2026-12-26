@@ -1219,7 +1219,7 @@ public sealed class SandboxSession : IDisposable
             out float px, out float py, out float pz);
         inv.Rotate(worldNormal.X, worldNormal.Y, worldNormal.Z, out float nx, out float ny, out float nz);
 
-        if (!WoundTool.ApplyCut(fella.Physiology, _physiologyPlan, _stackOf, _cutIndex, partIndex, (px, py, pz), tool))
+        if (!WoundTool.ApplyCut(fella.Physiology, _physiologyPlan, _stackOf, _cutIndex, partIndex, (px, py, pz), tool, recycle: true))
             return false;
 
         _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
@@ -1248,7 +1248,7 @@ public sealed class SandboxSession : IDisposable
             Strain: d.Strain,
             Arousal: d.Arousal,
             Will: d.Will,
-            Resolve: d.Resolve,
+            Resolve: p.Dead ? 0.0 : d.Resolve,
             AirHunger: d.AirHunger,
             WillBroken: d.WillBroken,
             Breaks: d.Breaks,
@@ -1470,6 +1470,18 @@ public sealed class SandboxSession : IDisposable
                 _touchParameters,
                 tick,
                 TickSeconds);
+
+            if (BodySeverance.SeveredJointMask(fella.Ragdoll) != 0u)
+            {
+                BodySeverance.DampSeveredParts(
+                    _world,
+                    fella.Ragdoll,
+                    fella.Physiology,
+                    fella.FirstStableId,
+                    postView,
+                    facts,
+                    TickSeconds);
+            }
         }
 
         _tickIndex++;
@@ -1640,7 +1652,7 @@ public sealed class SandboxSession : IDisposable
                     plan.SensePoints.Count,
                     sp.Nerve,
                     sp.Reflex,
-                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait },
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4 },
                     OfficeBrain.Build(sp, OfficeBody.Poses),
                     sp.Character.Senses with { Gain = sp.Character.Senses.Gain * gainTrait },
                     _headSense,
@@ -1659,7 +1671,7 @@ public sealed class SandboxSession : IDisposable
                     plan.SensePoints.Count,
                     pp.Nerve with { Gain = pp.Nerve.Gain * gainTrait },
                     pp.Reflex,
-                    pp.Drive with { DrainTrait = pp.Drive.DrainTrait * drainTrait },
+                    pp.Drive with { DrainTrait = pp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4 },
                     ChamberBrain.Build(
                         pp,
                         hold,
@@ -1718,7 +1730,7 @@ public sealed class SandboxSession : IDisposable
                     plan.SensePoints.Count,
                     sp.Nerve with { Gain = sp.Nerve.Gain * gainTrait },
                     sp.Reflex,
-                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait },
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4 },
                     passiveBrain,
                     senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
                     senseRegion: _headSense,
@@ -1857,10 +1869,44 @@ public sealed class SandboxSession : IDisposable
         }
     }
 
+    private static int RagdollComponentRoot(Ragdoll ragdoll, int part)
+    {
+        var joints = ragdoll.Plan.Joints;
+        int cur = part;
+        while (true)
+        {
+            int parent = -1;
+            for (int j = 0; j < joints.Count; j++)
+            {
+                if (joints[j].Child == cur)
+                {
+                    if (!ragdoll.IsSevered(j))
+                        parent = joints[j].Parent;
+                    break;
+                }
+            }
+            if (parent < 0) return cur;
+            cur = parent;
+        }
+    }
+
+    private static bool IsSameRagdollComponent(FellaState fella, int partA, int partB)
+    {
+        if (partA < 0 || partB < 0) return true;
+        if (partA == partB) return true;
+        return RagdollComponentRoot(fella.Ragdoll, partA) == RagdollComponentRoot(fella.Ragdoll, partB);
+    }
+
     private void CreateUserJointInternal(SandboxJointDef def, bool updateSetup)
     {
-        if (def.EntityBId is not null && def.EntityAId == def.EntityBId)
-            throw new ArgumentException($"Joint '{def.Id}' cannot attach entity '{def.EntityAId}' to itself.");
+        if (def.EntityBId is { } bId && bId == def.EntityAId)
+        {
+            if (!_fellas.TryGetValue(def.EntityAId, out var selfFella))
+                throw new ArgumentException($"Joint '{def.Id}' cannot attach entity '{def.EntityAId}' to itself.");
+            int partB = def.PartBIndex ?? -1;
+            if (def.PartAIndex == partB || IsSameRagdollComponent(selfFella, def.PartAIndex, partB))
+                throw new ArgumentException($"Joint '{def.Id}' cannot attach connected parts of '{def.EntityAId}' to itself.");
+        }
 
         int resolvedA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
         int bodyA, bodyB;

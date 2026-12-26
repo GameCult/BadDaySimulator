@@ -32,17 +32,22 @@ public sealed record WoundTool
 
     /// <summary>
     /// Applies one Cut affliction of <paramref name="tool"/>'s severity to every tissue layer reached by <paramref name="tool"/>.Depth
-    /// at <paramref name="point"/> (in <paramref name="part"/>'s local frame) via <see cref="Physiology.Afflict"/>.
-    /// Returns false when refused (null physiology/plan, invalid part, zero layers reached, or physiology full). Post-mortem cuts are accepted while death remains permanent.
+    /// at <paramref name="point"/> (in <paramref name="part"/>'s local frame). When <paramref name="recycle"/> is true (sandbox),
+    /// routes through <see cref="Physiology.AfflictRecycling"/> so repeated cuts never hit the 256-slot cap while keeping zero allocations;
+    /// otherwise routes through <see cref="Physiology.Afflict"/> with all-or-none slot-cap refusal.
+    /// Returns false when refused (null physiology/plan, invalid part, zero layers reached, or physiology full when not recycling). Post-mortem cuts are accepted while death remains permanent.
     /// </summary>
     public static bool ApplyCut(Physiology? physiology, PhysiologyPlan? physiologyPlan, int[]? stackOf,
-        int cutIndex, int part, (float X, float Y, float Z) point, WoundTool tool)
+        int cutIndex, int part, (float X, float Y, float Z) point, WoundTool tool, bool recycle = false)
     {
         if (physiology is null || physiologyPlan is null || stackOf is null || (uint)part >= (uint)stackOf.Length)
             return false;
         var stack = physiologyPlan.Parts[stackOf[part]];
         Span<int> layers = stackalloc int[stack.Tissues.Count];
         int n = stack.Reach(point, tool.Depth, layers);
-        return n > 0 && physiology.Afflict(cutIndex, part, layers[..n], tool.Severity);
+        if (n <= 0) return false;
+        return recycle
+            ? physiology.AfflictRecycling(cutIndex, part, layers[..n], tool.Severity)
+            : physiology.Afflict(cutIndex, part, layers[..n], tool.Severity);
     }
 }
