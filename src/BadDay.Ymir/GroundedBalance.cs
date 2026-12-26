@@ -6,7 +6,16 @@ using Ymir.Box3D;
 
 namespace BadDay.Ymir;
 
-/// <summary>Per-Fella derived grounded balance and capture-point stepping state.</summary>
+/// <summary>Phase of the pure-BDS balance and physical self-righting controller.</summary>
+internal enum BalanceMode : byte
+{
+    Standing = 0,
+    SettleWait = 1,
+    RollTuck = 2,
+    PushUp = 3,
+}
+
+/// <summary>Per-Fella derived grounded balance, capture-point stepping, and self-righting state.</summary>
 internal sealed class FellaBalanceState
 {
     public int GroundedTicksRemaining;
@@ -16,6 +25,10 @@ internal sealed class FellaBalanceState
     public float StepTargetX;
     public float StepTargetZ;
     public int CooldownTicks;
+    public BalanceMode Mode;
+    public int PhaseTicks;
+    public float RestSupportY;
+    public float RollSign;
 
     public FellaBalanceState() => Reset();
 
@@ -28,6 +41,10 @@ internal sealed class FellaBalanceState
         StepTargetX = 0f;
         StepTargetZ = 0f;
         CooldownTicks = 0;
+        Mode = BalanceMode.Standing;
+        PhaseTicks = 0;
+        RestSupportY = 0f;
+        RollSign = 1f;
     }
 }
 
@@ -37,6 +54,8 @@ internal readonly struct BalanceRig
     public readonly int PartCount;
     public readonly int PelvisPart;
     public readonly int TorsoPart;
+    public readonly int ThighLPart;
+    public readonly int ThighRPart;
     public readonly int ShinLPart;
     public readonly int ShinRPart;
     public readonly int FootLPart;
@@ -60,6 +79,8 @@ internal readonly struct BalanceRig
         PartCount = plan.Parts.Count;
         PelvisPart = plan.PartIndex("Pelvis");
         TorsoPart = plan.PartIndex("Torso");
+        ThighLPart = plan.PartIndex("Thigh", Side.Left);
+        ThighRPart = plan.PartIndex("Thigh", Side.Right);
         ShinLPart = plan.PartIndex("Shin", Side.Left);
         ShinRPart = plan.PartIndex("Shin", Side.Right);
         FootLPart = plan.PartIndex("Foot", Side.Left);
@@ -116,44 +137,70 @@ internal readonly struct BalanceRig
 }
 
 /// <summary>
-/// Pure-BDS grounded capture-point balance and reactive stepping layer.
+/// Pure-BDS grounded capture-point balance, reactive stepping, and physical self-righting layer.
 /// Self-contained so deleting this file cleanly yields authority to a future Ymir-native RL policy.
 /// </summary>
 internal static class GroundedBalance
 {
-    private const int GroundHysteresisTicks = 12;
-    private const int StepDurationTicks = 30;
-    private const int StepCooldownTicks = 12;
+    private const int GroundHysteresisTicks = 24;
+    private const int StepDurationTicks = 26;
+    private const int StepCooldownTicks = 6;
     private const float MaxFootSpreadXZ = 0.22f;
     private const float RecenterMaxSpeedSq = 0.16f * 0.16f;
 
     private const float MinPelvisFootSpanY = 0.40f;
-    private const float MaxGroundedPelvisVy = 1.0f;
+    private const float MaxGroundedPelvisVy = 2.0f;
     private const float MaxGroundedPelvisSpanY = 1.30f;
 
     private const float StandPelvisOffsetY = 1.03f;
     private const float PelvisVerticalKp = 1600f;
     private const float PelvisVerticalKd = 140f;
-    private const float PelvisVerticalMaxUpForce = 500f;
+    private const float PelvisVerticalMaxUpForce = 600f;
 
-    private const float CenterKp = 460f;
+    private const float CenterKp = 520f;
     private const float CenterKd = 110f;
-    private const float CenterMaxForce = 220f;
+    private const float CenterMaxForce = 260f;
 
     private const float PelvisUprightKp = 185f;
     private const float PelvisUprightKd = 3.6f;
-    private const float PelvisUprightMaxTorque = 160f;
+    private const float PelvisUprightMaxTorque = 210f;
 
     private const float TorsoUprightKp = 440f;
     private const float TorsoUprightKd = 15f;
-    private const float TorsoUprightMaxTorque = 240f;
+    private const float TorsoUprightMaxTorque = 300f;
 
     private const float SupportMarginX = 0.11f;
-    private const float SupportMarginZ = 0.13f;
-    private const float MaxStepReach = 0.36f;
+    private const float SupportMarginZ = 0.14f;
+    private const float MaxStepReach = 0.52f;
 
-    private const float TiltFadeStartDeg = 35f;
-    private const float TiltFadeEndDeg = 60f;
+    private const float TiltFadeStartDeg = 45f;
+    private const float TiltFadeEndDeg = 72f;
+
+    // Physical self-righting get-up constants (120 Hz).
+    private const double MinGetUpLegFactor = 0.45;
+    private const float GetUpMaxStartPelvisY = 0.72f;
+    private const float GetUpMaxStartSpeedSq = 0.85f * 0.85f;
+    private const int GetUpSettleTicks = 90;
+    private const int GetUpAirborneGraceTicks = 12;
+    private const int GetUpRollTuckTicks = 60;
+    private const int MaxRollTuckTicks = 150;
+    private const int GetUpPushUpTicks = 120;
+    private const int MaxPushUpTicks = 180;
+    private const float RollTuckPelvisOffsetY = 0.52f;
+    private const float RollTuckMaxUpForce = 420f;
+    private const float RollTuckHipPitchX = -0.90f;
+    private const float RollTuckKneeFlex = 1.65f;
+    private const float RollTuckAnklePitch = -0.50f;
+    private const float PushUpMaxUpForce = 680f;
+    private const float GetUpDonePelvisY = 0.95f;
+    private const float GetUpDoneTiltDeg = 15f;
+    private const float RollTuckDoneTiltDeg = 65f;
+    private const float GetUpPelvisUprightKp = 185f;
+    private const float GetUpPelvisUprightKd = 3.6f;
+    private const float GetUpPelvisUprightMaxTorque = 180f;
+    private const float GetUpTorsoUprightKp = 440f;
+    private const float GetUpTorsoUprightKd = 15f;
+    private const float GetUpTorsoUprightMaxTorque = 260f;
 
     public static void Apply(
         FellaBalanceState state,
@@ -209,6 +256,12 @@ internal static class GroundedBalance
             return;
         }
 
+        string goalId = actor.GoalIndex >= 0 && actor.GoalIndex < actor.Brain.Goals.Count
+            ? actor.Brain.Goals[actor.GoalIndex].Id
+            : string.Empty;
+        bool isThrashing = string.Equals(goalId, OfficeBrain.ThrashId, StringComparison.Ordinal) ||
+                           string.Equals(goalId, OfficeBrain.PainThrashId, StringComparison.Ordinal);
+
         int pelvisLane = ragdoll.BodyLane(rig.PelvisPart);
         int torsoLane = ragdoll.BodyLane(rig.TorsoPart);
         int footLLane = ragdoll.BodyLane(rig.FootLPart);
@@ -219,24 +272,59 @@ internal static class GroundedBalance
         float footLY = view.PositionY[footLLane];
         float footRY = view.PositionY[footRLane];
 
-        DetectFootSupport(
+        DetectSupport(
             in rig,
+            ragdoll,
             in view,
             in facts,
             firstStableId,
+            pelvisY,
             footLLane,
             footRLane,
-            pelvisY,
             footLY,
             footRY,
             out bool touchL,
             out bool touchR,
-            out float contactSupportY);
+            out float footSupportY,
+            out bool bodySupport,
+            out float bodySupportY);
+
+        if (state.Mode != BalanceMode.Standing)
+        {
+            if (rawLegFactor < MinGetUpLegFactor || isThrashing)
+            {
+                state.Reset();
+                return;
+            }
+            ApplyGetUp(
+                state,
+                in rig,
+                ragdoll,
+                physiology,
+                in view,
+                pelvisLane,
+                torsoLane,
+                footLLane,
+                footRLane,
+                pelvisY,
+                pelvisVy,
+                touchL,
+                touchR,
+                footSupportY,
+                bodySupport,
+                bodySupportY,
+                consciousness,
+                will,
+                rawLegFactor,
+                strengths,
+                targets);
+            return;
+        }
 
         if (touchL || touchR)
         {
             state.GroundedTicksRemaining = GroundHysteresisTicks;
-            state.SupportY = contactSupportY;
+            state.SupportY = footSupportY;
         }
         else if (state.GroundedTicksRemaining > 0)
         {
@@ -249,21 +337,47 @@ internal static class GroundedBalance
             state.GroundedTicksRemaining = 0;
         }
 
-        if (state.GroundedTicksRemaining <= 0)
-        {
-            state.Reset();
-            return;
-        }
-
         var pelvisQ = new Quat(view.RotationX[pelvisLane], view.RotationY[pelvisLane], view.RotationZ[pelvisLane], view.RotationW[pelvisLane]);
         var torsoQ = new Quat(view.RotationX[torsoLane], view.RotationY[torsoLane], view.RotationZ[torsoLane], view.RotationW[torsoLane]);
 
         pelvisQ.Rotate(0f, 1f, 0f, out _, out float pUpY, out _);
         torsoQ.Rotate(0f, 1f, 0f, out _, out float tUpY, out _);
 
-        float minUpY = Math.Clamp(MathF.Min(pUpY, tUpY), -1f, 1f);
-        float tiltDeg = MathF.Acos(minUpY) * (180f / MathF.PI);
+        float pTiltDeg = MathF.Acos(Math.Clamp(pUpY, -1f, 1f)) * (180f / MathF.PI);
+        float tTiltDeg = MathF.Acos(Math.Clamp(tUpY, -1f, 1f)) * (180f / MathF.PI);
+        float tiltDeg = MathF.Max(pTiltDeg, MathF.Max(0f, tTiltDeg - 20f));
         float tiltFade = Math.Clamp((TiltFadeEndDeg - tiltDeg) / (TiltFadeEndDeg - TiltFadeStartDeg), 0f, 1f);
+
+        if (state.GroundedTicksRemaining <= 0 || tiltFade <= 1e-6f)
+        {
+            state.SwingLeg = -1;
+            state.StepTimer = 0;
+            state.CooldownTicks = 0;
+
+            float pelvisVx = view.VelocityX[pelvisLane];
+            float pelvisVz = view.VelocityZ[pelvisLane];
+            float pelvisSpeedSq = pelvisVx * pelvisVx + pelvisVy * pelvisVy + pelvisVz * pelvisVz;
+            if (bodySupport &&
+                pelvisY - bodySupportY < GetUpMaxStartPelvisY &&
+                pelvisSpeedSq <= GetUpMaxStartSpeedSq &&
+                pelvisVy <= MaxGroundedPelvisVy &&
+                rawLegFactor >= MinGetUpLegFactor &&
+                !isThrashing)
+            {
+                state.Mode = BalanceMode.SettleWait;
+                state.PhaseTicks = 0;
+                state.GroundedTicksRemaining = GetUpAirborneGraceTicks;
+                state.RestSupportY = bodySupportY;
+                pelvisQ.Rotate(1f, 0f, 0f, out _, out float pRightY, out _);
+                state.RollSign = pRightY >= 0f ? 1f : -1f;
+            }
+            else if (state.GroundedTicksRemaining <= 0)
+            {
+                state.Reset();
+            }
+            return;
+        }
+
         float scale = (float)(consciousness * will * rawLegFactor) * tiltFade;
         if (scale <= 1e-6f)
         {
@@ -410,7 +524,7 @@ internal static class GroundedBalance
             state.StepTimer++;
             float u = Math.Clamp((float)state.StepTimer / StepDurationTicks, 0f, 1f);
             bool swingTouching = state.SwingLeg == 0 ? touchL : touchR;
-            if ((state.StepTimer >= 24 && swingTouching) || state.StepTimer >= StepDurationTicks)
+            if ((state.StepTimer >= 20 && swingTouching) || state.StepTimer >= StepDurationTicks)
             {
                 state.SwingLeg = -1;
                 state.StepTimer = 0;
@@ -540,97 +654,113 @@ internal static class GroundedBalance
         }
 
         // Grounded-only Pelvis and Torso upright alignment torques.
-        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, PelvisUprightKp, PelvisUprightKd, PelvisUprightMaxTorque, scale);
-        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, TorsoUprightKp, TorsoUprightKd, TorsoUprightMaxTorque, scale);
+        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, PelvisUprightKp, PelvisUprightKd, PelvisUprightMaxTorque, scale, state.RollSign);
+        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, TorsoUprightKp, TorsoUprightKd, TorsoUprightMaxTorque, scale, state.RollSign);
     }
 
-    private static void DetectFootSupport(
+    private static void DetectSupport(
         in BalanceRig rig,
+        Ragdoll ragdoll,
         in Box3DSoaView view,
         in Box3DSoaFacts facts,
         ulong firstStableId,
+        float pelvisY,
         int footLLane,
         int footRLane,
-        float pelvisY,
         float footLY,
         float footRY,
         out bool touchL,
         out bool touchR,
-        out float supportY)
+        out float footSupportY,
+        out bool bodySupport,
+        out float bodySupportY)
     {
         touchL = false;
         touchR = false;
-        supportY = float.PositiveInfinity;
+        footSupportY = float.PositiveInfinity;
+        bodySupport = false;
+        bodySupportY = float.PositiveInfinity;
 
         ulong selfEnd = firstStableId + (ulong)rig.PartCount;
-        ulong footLStable = firstStableId + (ulong)rig.FootLPart;
-        ulong footRStable = firstStableId + (ulong)rig.FootRPart;
-        float footHalfYL = view.Size1[footLLane];
-        float footHalfYR = view.Size1[footRLane];
-
         var touching = facts.Touching;
         for (int i = 0; i < touching.Length; i++)
         {
             ref readonly var t = ref touching[i];
-            int otherLane;
-            ulong otherStable;
-            bool isL;
+            bool aSelf = t.StableIdA >= firstStableId && t.StableIdA < selfEnd;
+            bool bSelf = t.StableIdB >= firstStableId && t.StableIdB < selfEnd;
+            if (aSelf == bSelf) continue;
 
-            if (t.LaneA == footLLane && t.StableIdA == footLStable)
+            int selfPart;
+            int selfLane;
+            int otherLane;
+            if (aSelf)
             {
-                isL = true;
+                selfPart = (int)(t.StableIdA - firstStableId);
+                selfLane = t.LaneA;
                 otherLane = t.LaneB;
-                otherStable = t.StableIdB;
-            }
-            else if (t.LaneB == footLLane && t.StableIdB == footLStable)
-            {
-                isL = true;
-                otherLane = t.LaneA;
-                otherStable = t.StableIdA;
-            }
-            else if (t.LaneA == footRLane && t.StableIdA == footRStable)
-            {
-                isL = false;
-                otherLane = t.LaneB;
-                otherStable = t.StableIdB;
-            }
-            else if (t.LaneB == footRLane && t.StableIdB == footRStable)
-            {
-                isL = false;
-                otherLane = t.LaneA;
-                otherStable = t.StableIdA;
             }
             else
+            {
+                selfPart = (int)(t.StableIdB - firstStableId);
+                selfLane = t.LaneB;
+                otherLane = t.LaneA;
+            }
+
+            if ((uint)otherLane >= (uint)view.Count) continue;
+            var otherKind = (Box3DSoaKind)view.Kind[otherLane];
+            if (otherKind == Box3DSoaKind.Removed || otherKind == Box3DSoaKind.Anchor) continue;
+
+            bool isFootL = selfPart == rig.FootLPart;
+            bool isFootR = selfPart == rig.FootRPart;
+            bool isBodyPart = isFootL || isFootR ||
+                              selfPart == rig.PelvisPart || selfPart == rig.TorsoPart ||
+                              selfPart == rig.ThighLPart || selfPart == rig.ThighRPart ||
+                              selfPart == rig.ShinLPart || selfPart == rig.ShinRPart;
+            if (!isBodyPart) continue;
+            if (selfLane != ragdoll.BodyLane(selfPart)) continue;
+
+            float partY = isFootL ? footLY : (isFootR ? footRY : view.PositionY[selfLane]);
+            float otherY = view.PositionY[otherLane];
+            if (otherKind != Box3DSoaKind.StaticBox &&
+                otherKind != Box3DSoaKind.StaticHeightField &&
+                otherKind != Box3DSoaKind.StaticMesh &&
+                otherY > partY + 0.02f)
             {
                 continue;
             }
 
-            if (otherStable >= firstStableId && otherStable < selfEnd) continue;
-            if ((uint)otherLane >= (uint)view.Count) continue;
-
-            var otherKind = (Box3DSoaKind)view.Kind[otherLane];
-            if (otherKind == Box3DSoaKind.Removed || otherKind == Box3DSoaKind.Anchor) continue;
-
-            float footY = isL ? footLY : footRY;
-            float otherY = view.PositionY[otherLane];
-            if (otherKind != Box3DSoaKind.StaticBox && otherY > footY + 0.02f) continue;
-            if (pelvisY - footY < MinPelvisFootSpanY) continue;
-
-            float footHalfY = isL ? footHalfYL : footHalfYR;
             float candSupportY;
             if (otherKind == Box3DSoaKind.StaticBox || otherKind == Box3DSoaKind.Box)
             {
                 float boxTop = otherY + view.Size1[otherLane];
-                candSupportY = boxTop <= footY + 0.02f ? boxTop : footY - footHalfY;
+                if (boxTop > partY + 0.05f) continue;
+                candSupportY = boxTop;
+            }
+            else if (otherKind == Box3DSoaKind.Sphere || otherKind == Box3DSoaKind.Capsule)
+            {
+                float top = otherY + view.Size0[otherLane];
+                if (top > partY + 0.05f) continue;
+                candSupportY = top;
             }
             else
             {
-                candSupportY = footY - footHalfY;
+                bool isCapsule = selfPart == rig.ThighLPart || selfPart == rig.ThighRPart ||
+                                 selfPart == rig.ShinLPart || selfPart == rig.ShinRPart;
+                float partExtent = isCapsule ? view.Size0[selfLane] : view.Size1[selfLane];
+                candSupportY = partY - partExtent;
             }
 
-            if (isL) touchL = true;
-            else touchR = true;
-            if (candSupportY < supportY) supportY = candSupportY;
+            bodySupport = true;
+            if (candSupportY < bodySupportY) bodySupportY = candSupportY;
+
+            if ((isFootL || isFootR) &&
+                (otherKind != Box3DSoaKind.StaticBox || candSupportY <= partY + 0.05f) &&
+                pelvisY - partY >= MinPelvisFootSpanY)
+            {
+                if (isFootL && selfLane == footLLane) touchL = true;
+                else if (isFootR && selfLane == footRLane) touchR = true;
+                if (candSupportY < footSupportY) footSupportY = candSupportY;
+            }
         }
     }
 
@@ -808,14 +938,16 @@ internal static class GroundedBalance
         {
             float clearanceEnv = MathF.Sin(MathF.PI * (u / 0.55f));
             view.ForceY[swingFootLane] += 75f * clearanceEnv * scale;
-
+        }
+        if (u < 0.65f)
+        {
             float fdx = stepTargetX - view.PositionX[swingFootLane];
             float fdz = stepTargetZ - view.PositionZ[swingFootLane];
             float fvx = view.VelocityX[swingFootLane];
             float fvz = view.VelocityZ[swingFootLane];
-            float cap = 75f * scale;
-            view.ForceX[swingFootLane] += Math.Clamp((350f * fdx - 20f * fvx) * scale, -cap, cap);
-            view.ForceZ[swingFootLane] += Math.Clamp((350f * fdz - 20f * fvz) * scale, -cap, cap);
+            float cap = 85f * scale;
+            view.ForceX[swingFootLane] += Math.Clamp((400f * fdx - 28f * fvx) * scale, -cap, cap);
+            view.ForceZ[swingFootLane] += Math.Clamp((400f * fdz - 28f * fvz) * scale, -cap, cap);
         }
     }
 
@@ -863,6 +995,274 @@ internal static class GroundedBalance
         if (strengths[joint] > ceiling) strengths[joint] = ceiling;
     }
 
+    private static void ApplyGetUp(
+        FellaBalanceState state,
+        in BalanceRig rig,
+        Ragdoll ragdoll,
+        Physiology physiology,
+        in Box3DSoaView view,
+        int pelvisLane,
+        int torsoLane,
+        int footLLane,
+        int footRLane,
+        float pelvisY,
+        float pelvisVy,
+        bool touchL,
+        bool touchR,
+        float footSupportY,
+        bool bodySupport,
+        float bodySupportY,
+        double consciousness,
+        double will,
+        double rawLegFactor,
+        Span<float> strengths,
+        Span<Quat> targets)
+    {
+        if (pelvisVy > MaxGroundedPelvisVy)
+        {
+            state.Reset();
+            return;
+        }
+
+        if (bodySupport)
+        {
+            state.GroundedTicksRemaining = GetUpAirborneGraceTicks;
+            state.RestSupportY = bodySupportY;
+        }
+        else
+        {
+            state.GroundedTicksRemaining--;
+            if (state.GroundedTicksRemaining <= 0)
+            {
+                state.Reset();
+                return;
+            }
+        }
+
+        if (pelvisY - state.RestSupportY > MaxGroundedPelvisSpanY)
+        {
+            state.Reset();
+            return;
+        }
+
+        var pelvisQ = new Quat(view.RotationX[pelvisLane], view.RotationY[pelvisLane], view.RotationZ[pelvisLane], view.RotationW[pelvisLane]);
+        var torsoQ = new Quat(view.RotationX[torsoLane], view.RotationY[torsoLane], view.RotationZ[torsoLane], view.RotationW[torsoLane]);
+        pelvisQ.Rotate(0f, 1f, 0f, out _, out float pUpY, out _);
+        float pTiltDeg = MathF.Acos(Math.Clamp(pUpY, -1f, 1f)) * (180f / MathF.PI);
+        float scale = Math.Clamp((float)(Math.Sqrt(consciousness * will) * rawLegFactor), 0f, 1f);
+
+        if (state.Mode == BalanceMode.SettleWait)
+        {
+            float relY = pelvisY - state.RestSupportY;
+            if (relY >= GetUpDonePelvisY && pTiltDeg < GetUpDoneTiltDeg && (touchL || touchR))
+            {
+                state.Mode = BalanceMode.Standing;
+                state.PhaseTicks = 0;
+                state.GroundedTicksRemaining = GroundHysteresisTicks;
+                state.SupportY = footSupportY;
+                state.SwingLeg = -1;
+                state.StepTimer = 0;
+                state.CooldownTicks = 0;
+                return;
+            }
+
+            float pvx = view.VelocityX[pelvisLane];
+            float pvz = view.VelocityZ[pelvisLane];
+            float speedSq = pvx * pvx + pelvisVy * pelvisVy + pvz * pvz;
+            if (speedSq <= GetUpMaxStartSpeedSq)
+            {
+                state.PhaseTicks++;
+            }
+            else
+            {
+                state.PhaseTicks = 0;
+            }
+
+            if (state.PhaseTicks >= GetUpSettleTicks)
+            {
+                pelvisQ.Rotate(1f, 0f, 0f, out _, out float pRightY, out _);
+                state.RollSign = pRightY >= 0f ? 1f : -1f;
+                state.Mode = BalanceMode.RollTuck;
+                state.PhaseTicks = 0;
+            }
+            return;
+        }
+
+        if (state.Mode == BalanceMode.RollTuck)
+        {
+            state.PhaseTicks++;
+            float t = Math.Clamp((float)state.PhaseTicks / GetUpRollTuckTicks, 0f, 1f);
+            float ease = t * t * (3f - 2f * t);
+
+            PlanCrouchOrRiseLegs(
+                in rig,
+                in view,
+                pelvisQ,
+                ragdoll.BodyLane(rig.ShinLPart),
+                ragdoll.BodyLane(rig.ShinRPart),
+                riseBlend: 0f,
+                tuckScale: ease,
+                strengthFrac: 0.85f * ease,
+                physiology,
+                strengths,
+                targets);
+
+            float targetPelvisY = state.RestSupportY + RollTuckPelvisOffsetY;
+            float rawUp = PelvisVerticalKp * (targetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
+            if (rawUp > 0f)
+            {
+                float upScale = scale * ease;
+                float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale);
+                view.ForceY[pelvisLane] += upForce * 0.25f;
+                view.ForceY[torsoLane] += upForce * 0.75f;
+            }
+
+            float rollScale = scale * ease;
+            ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, rollScale, state.RollSign);
+            ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, rollScale, state.RollSign);
+
+            if (state.PhaseTicks >= GetUpRollTuckTicks && pTiltDeg < RollTuckDoneTiltDeg)
+            {
+                state.Mode = BalanceMode.PushUp;
+                state.PhaseTicks = 0;
+            }
+            else if (state.PhaseTicks >= MaxRollTuckTicks)
+            {
+                state.Reset();
+            }
+            return;
+        }
+
+        // BalanceMode.PushUp
+        state.PhaseTicks++;
+        float pushT = Math.Clamp((float)state.PhaseTicks / GetUpPushUpTicks, 0f, 1f);
+        float pushEase = pushT * pushT * (3f - 2f * pushT);
+
+        float legT = Math.Clamp(pushT / 0.70f, 0f, 1f);
+        float legEase = legT * legT * (3f - 2f * legT);
+        PlanCrouchOrRiseLegs(
+            in rig,
+            in view,
+            pelvisQ,
+            ragdoll.BodyLane(rig.ShinLPart),
+            ragdoll.BodyLane(rig.ShinRPart),
+            riseBlend: legEase,
+            tuckScale: 1f,
+            strengthFrac: 0.85f,
+            physiology,
+            strengths,
+            targets);
+
+        float targetOffsetY = RollTuckPelvisOffsetY + (StandPelvisOffsetY - RollTuckPelvisOffsetY) * pushEase;
+        float pushTargetPelvisY = state.RestSupportY + targetOffsetY;
+        float pushRawUp = PelvisVerticalKp * (pushTargetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
+        if (pushRawUp > 0f)
+        {
+            float upForce = MathF.Min(pushRawUp * scale, PushUpMaxUpForce * scale);
+            view.ForceY[pelvisLane] += upForce * 0.25f;
+            view.ForceY[torsoLane] += upForce * 0.75f;
+        }
+
+        if (!ComputeWholeBodyCom(
+                in rig,
+                ragdoll,
+                physiology,
+                in view,
+                out float comX,
+                out _,
+                out float comZ,
+                out float comVx,
+                out float comVz))
+        {
+            state.Reset();
+            return;
+        }
+
+        float footMidX = 0.5f * (view.PositionX[footLLane] + view.PositionX[footRLane]);
+        float footMidZ = 0.5f * (view.PositionZ[footLLane] + view.PositionZ[footRLane]);
+        float centerScale = scale * pushEase;
+        float centerFx = Math.Clamp((CenterKp * (footMidX - comX) - CenterKd * comVx) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+        float centerFz = Math.Clamp((CenterKp * (footMidZ - comZ) - CenterKd * comVz) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+        view.ForceX[pelvisLane] += centerFx * 0.25f;
+        view.ForceZ[pelvisLane] += centerFz * 0.25f;
+        view.ForceX[torsoLane] += centerFx * 0.75f;
+        view.ForceZ[torsoLane] += centerFz * 0.75f;
+
+        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, scale, state.RollSign);
+        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, scale, state.RollSign);
+
+        float pushRelY = pelvisY - state.RestSupportY;
+        if (pushRelY >= GetUpDonePelvisY && pTiltDeg < GetUpDoneTiltDeg && (touchL || touchR))
+        {
+            state.Mode = BalanceMode.Standing;
+            state.PhaseTicks = 0;
+            state.GroundedTicksRemaining = GroundHysteresisTicks;
+            state.SupportY = footSupportY;
+            state.SwingLeg = -1;
+            state.StepTimer = 0;
+            state.CooldownTicks = 0;
+        }
+        else if (state.PhaseTicks >= MaxPushUpTicks)
+        {
+            state.Reset();
+        }
+    }
+
+    private static void PlanCrouchOrRiseLegs(
+        in BalanceRig rig,
+        in Box3DSoaView view,
+        in Quat pelvisQ,
+        int shinLLane,
+        int shinRLane,
+        float riseBlend,
+        float tuckScale,
+        float strengthFrac,
+        Physiology physiology,
+        Span<float> strengths,
+        Span<Quat> targets)
+    {
+        pelvisQ.Conjugate().Rotate(0f, -1f, 0f, out float dlx, out float dly, out float dlz);
+        float negDly = MathF.Max(-dly, 0.25f);
+        float stanceHipPitchX = Math.Clamp(-MathF.Atan2(dlz, negDly), -0.5f, 0.5f);
+        float stanceHipRollZ = Math.Clamp(MathF.Atan2(dlx, negDly), -0.45f, 0.45f);
+
+        float crouchHipPitchX = RollTuckHipPitchX * tuckScale;
+        float crouchKneeFlex = RollTuckKneeFlex * tuckScale;
+        float crouchAnklePitch = RollTuckAnklePitch * tuckScale;
+
+        float hipPitchX = crouchHipPitchX + (stanceHipPitchX - crouchHipPitchX) * riseBlend;
+        float hipRollZ = stanceHipRollZ * riseBlend;
+        var hipCreation = Quat.FromAxisAngle(0f, 0f, 1f, hipRollZ) * Quat.FromAxisAngle(1f, 0f, 0f, hipPitchX);
+        var hipTarget = rig.HipFrameInv * hipCreation * rig.HipFrame;
+
+        float kneeFlex = crouchKneeFlex * (1f - riseBlend);
+        var kneeTarget = Quat.FromAxisAngle(0f, 0f, 1f, kneeFlex);
+
+        targets[rig.HipLJoint] = hipTarget;
+        targets[rig.HipRJoint] = hipTarget;
+        targets[rig.KneeLJoint] = kneeTarget;
+        targets[rig.KneeRJoint] = kneeTarget;
+
+        targets[rig.AnkleLJoint] = PlanBlendAnkle(in view, shinLLane, crouchAnklePitch, riseBlend);
+        targets[rig.AnkleRJoint] = PlanBlendAnkle(in view, shinRLane, crouchAnklePitch, riseBlend);
+
+        EnsureJointStrength(physiology, strengths, rig.HipLJoint, strengthFrac);
+        EnsureJointStrength(physiology, strengths, rig.HipRJoint, strengthFrac);
+        EnsureJointStrength(physiology, strengths, rig.KneeLJoint, strengthFrac);
+        EnsureJointStrength(physiology, strengths, rig.KneeRJoint, strengthFrac);
+        EnsureJointStrength(physiology, strengths, rig.AnkleLJoint, strengthFrac);
+        EnsureJointStrength(physiology, strengths, rig.AnkleRJoint, strengthFrac);
+    }
+
+    private static Quat PlanBlendAnkle(in Box3DSoaView view, int shinLane, float crouchAnklePitch, float riseBlend)
+    {
+        var shinQ = new Quat(view.RotationX[shinLane], view.RotationY[shinLane], view.RotationZ[shinLane], view.RotationW[shinLane]);
+        shinQ.Conjugate().Rotate(0f, 1f, 0f, out _, out float uShinY, out float uShinZ);
+        float levelAnkle = MathF.Atan2(uShinZ, MathF.Max(uShinY, 0.2f));
+        float ankleAngle = Math.Clamp(crouchAnklePitch + (levelAnkle - crouchAnklePitch) * riseBlend, -0.58f, 0.58f);
+        return Quat.FromAxisAngle(0f, 0f, 1f, ankleAngle);
+    }
+
     private static void ApplyUprightAlignmentTorque(
         in Box3DSoaView view,
         int lane,
@@ -870,12 +1270,45 @@ internal static class GroundedBalance
         float kp,
         float kd,
         float maxTorque,
-        float scale)
+        float scale,
+        float rollSign)
     {
-        q.Rotate(0f, 1f, 0f, out float upX, out _, out float upZ);
-        float tx = (kp * -upZ - kd * view.AngularVelocityX[lane]) * scale;
+        q.Rotate(0f, 1f, 0f, out float upX, out float upY, out float upZ);
+        float sinMag = MathF.Sqrt(upX * upX + upZ * upZ);
+        float angle = MathF.Atan2(sinMag, upY);
+
+        float ax, az;
+        if (sinMag > 1e-4f)
+        {
+            float invSin = 1f / sinMag;
+            ax = -upZ * invSin;
+            az = upX * invSin;
+        }
+        else if (upY < 0f)
+        {
+            q.Rotate(1f, 0f, 0f, out float rx, out _, out float rz);
+            float rLen = MathF.Sqrt(rx * rx + rz * rz);
+            if (rLen > 1e-4f)
+            {
+                float invR = rollSign / rLen;
+                ax = rx * invR;
+                az = rz * invR;
+            }
+            else
+            {
+                ax = rollSign;
+                az = 0f;
+            }
+        }
+        else
+        {
+            ax = 0f;
+            az = 0f;
+        }
+
+        float tx = (kp * angle * ax - kd * view.AngularVelocityX[lane]) * scale;
         float ty = (-kd * 0.20f * view.AngularVelocityY[lane]) * scale;
-        float tz = (kp * upX - kd * view.AngularVelocityZ[lane]) * scale;
+        float tz = (kp * angle * az - kd * view.AngularVelocityZ[lane]) * scale;
 
         float mag2 = tx * tx + ty * ty + tz * tz;
         float cap = maxTorque * scale;
