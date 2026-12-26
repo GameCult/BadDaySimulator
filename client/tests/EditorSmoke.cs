@@ -1007,27 +1007,44 @@ public partial class EditorSmoke : Godot.Node
         var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         int shotsBeforeTorso = audio.OneShotPlayCount;
         PushClick(torsoScreen);
-        await PhysicsFrames(36);
         await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforeTorso && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
             $"Torso poke did not trigger PokeTap (screen={torsoScreen}, count {shotsBeforeTorso}->{audio.OneShotPlayCount}, last={audio.LastOneShotKind})");
+        await PhysicsFrames(36);
+        await Frames(2);
         Check(session.GetFellaState(fellaId)!.Value.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
             $"Torso poke raised Arousal ({session.GetFellaState(fellaId)!.Value.Arousal:F3} / {ui.CurrentState.ArousalValue})");
 
-        // Pelvis poke DOES raise Arousal + updates EditorUi.CurrentState.ArousalValue
-        var pelvisScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value.Origin);
+        // Visual lower belly poke does NOT raise Arousal (stays 0.00)
+        var bellyPose = _editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value;
+        var bellyScreen = _editor.Camera.UnprojectPosition(bellyPose * new Vector3(0f, 0.04f, 0.09f));
+        int shotsBeforeBelly = audio.OneShotPlayCount;
+        PushClick(bellyScreen);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforeBelly && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
+            $"Belly poke did not trigger PokeTap (last={audio.LastOneShotKind})");
+        await PhysicsFrames(36);
+        await Frames(2);
+        Check(session.GetFellaState(fellaId)!.Value.Arousal == 0.0 && ui.CurrentState.ArousalValue == "0.00",
+            $"Belly poke raised Arousal ({session.GetFellaState(fellaId)!.Value.Arousal:F4} / {ui.CurrentState.ArousalValue})");
+
+        // Skin crotch poke DOES raise Arousal + updates EditorUi.CurrentState.ArousalValue
+        var crotchPose = _editor.Bodies.EntityPoseOf(fellaId, pelvis)!.Value;
+        var crotchScreen = _editor.Camera.UnprojectPosition(crotchPose * new Vector3(0f, -0.12f, 0.11f));
         int shotsBeforePelvis = audio.OneShotPlayCount;
-        PushClick(pelvisScreen);
+        PushClick(crotchScreen);
+        await Frames(2);
+        Check(audio.OneShotPlayCount > shotsBeforePelvis && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
+            $"Crotch poke did not trigger PokeTap (last={audio.LastOneShotKind})");
         await PhysicsFrames(36);
         await Frames(2);
         var pelvisSt = session.GetFellaState(fellaId)!.Value;
-        Check(audio.OneShotPlayCount > shotsBeforePelvis && audio.LastOneShotKind == OneShotSoundKind.PokeTap,
-            "Pelvis poke did not trigger PokeTap");
         Check(pelvisSt.Arousal > 0.01 && ui.CurrentState.ArousalValue != "0.00",
-            $"Pelvis poke did not raise Arousal in UI (Arousal={pelvisSt.Arousal:F4}, Ui={ui.CurrentState.ArousalValue})");
+            $"Crotch poke did not raise Arousal in UI (Arousal={pelvisSt.Arousal:F4}, Ui={ui.CurrentState.ArousalValue})");
 
         // Knife one-shot
         InvokeCmd(ui, "cmd.tool.knife");
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         int shotsBeforeKnife = audio.OneShotPlayCount;
         PushClick(torsoScreen);
         await Frames(2);
@@ -1036,6 +1053,7 @@ public partial class EditorSmoke : Godot.Node
 
         // Weld one-shot
         InvokeCmd(ui, "cmd.tool.weld");
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         var crateBScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(crateB)!.Value.Origin);
         int shotsBeforeWeld = audio.OneShotPlayCount;
         PushClick(crateBScreen);

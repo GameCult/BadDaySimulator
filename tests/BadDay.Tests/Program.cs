@@ -3503,12 +3503,13 @@ public static class Program
                 var st0 = s.GetFellaState(fella)!.Value;
                 Check(st0.Arousal == 0.0 && st0.Pain == 0.0, $"{brain} baseline not quiet (A={st0.Arousal}, P={st0.Pain})");
 
-                s.Poke(fella, pelvis, st0.Pelvis, new BodyPoint(0f, 0f, 2f));
+                var crotchPt = PelvisWorldPoint(s, fella, pelvis, 0f, -0.06f, 0.09f);
+                s.Poke(fella, pelvis, crotchPt, new BodyPoint(0f, 0f, 2f));
                 for (int t = 0; t < 36; t++) s.Step();
                 var st1 = s.GetFellaState(fella)!.Value;
                 Console.WriteLine($"  p4 pelvis poke {brain}: Arousal={st1.Arousal:F4}, Pain={st1.Pain:F4}");
                 Check(st1.Arousal > 0.01 && st1.Pain == 0.0,
-                    $"{brain} pelvis poke failed (Arousal={st1.Arousal}, Pain={st1.Pain})");
+                    $"{brain} crotch poke failed (Arousal={st1.Arousal}, Pain={st1.Pain})");
             }
         }),
 
@@ -3647,8 +3648,8 @@ public static class Program
                 ctrl.Step();
                 poked.Step();
             }
-            var stPoked0 = poked.GetFellaState("fella-1")!.Value;
-            poked.Poke("fella-1", pelvis, stPoked0.Pelvis, new BodyPoint(0f, 0f, 2f));
+            var crotchPt = PelvisWorldPoint(poked, "fella-1", pelvis, 0f, -0.06f, 0.09f);
+            poked.Poke("fella-1", pelvis, crotchPt, new BodyPoint(0f, 0f, 2f));
             for (int t = 0; t < 36; t++)
             {
                 ctrl.Step();
@@ -3664,13 +3665,14 @@ public static class Program
             using var clr = new SandboxSession();
             var cf = clr.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
             clr.Play();
-            var cst = clr.GetFellaState(cf)!.Value;
-            clr.Poke(cf, pelvis, cst.Pelvis, new BodyPoint(0f, 0f, 2f));
+            var clrCrotch = PelvisWorldPoint(clr, cf, pelvis, 0f, -0.06f, 0.09f);
+            clr.Poke(cf, pelvis, clrCrotch, new BodyPoint(0f, 0f, 2f));
             clr.SetFellaBrain(cf, FellaBrainKind.Chamber);
             for (int t = 0; t < 20; t++) clr.Step();
             Check(clr.GetFellaState(cf)!.Value.Arousal == 0.0, "SetFellaBrain did not clear ArousalStimulus");
 
-            clr.Poke(cf, pelvis, cst.Pelvis, new BodyPoint(0f, 0f, 2f));
+            clrCrotch = PelvisWorldPoint(clr, cf, pelvis, 0f, -0.06f, 0.09f);
+            clr.Poke(cf, pelvis, clrCrotch, new BodyPoint(0f, 0f, 2f));
             clr.ResetToSetup();
             clr.Play();
             for (int t = 0; t < 20; t++) clr.Step();
@@ -3753,16 +3755,14 @@ public static class Program
             {
                 if (t == 280)
                 {
-                    var warmSt = s.GetFellaState("fella-1")!.Value;
-                    s.Poke("fella-1", pelvis, warmSt.Pelvis, new BodyPoint(0f, 0f, 2f));
+                    s.Poke("fella-1", pelvis, PelvisWorldPoint(s, "fella-1", pelvis, 0f, -0.06f, 0.09f), new BodyPoint(0f, 0f, 2f));
                 }
                 s.Step();
                 _ = s.GetLiveIntensity("emitter-printer");
                 _ = s.GetLiveIntensity("emitter-desk-phone");
                 _ = s.DrainImpacts(impactBuf);
             }
-            var st = s.GetFellaState("fella-1")!.Value;
-            s.Poke("fella-1", pelvis, st.Pelvis, new BodyPoint(0f, 0f, 2f));
+            s.Poke("fella-1", pelvis, PelvisWorldPoint(s, "fella-1", pelvis, 0f, -0.06f, 0.09f), new BodyPoint(0f, 0f, 2f));
 
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int t = 0; t < 1000; t++)
@@ -3776,7 +3776,348 @@ public static class Program
             Console.WriteLine($"  p4 steady-state 1000 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"p4 steady-state loop allocated {allocated} bytes over 1000 ticks");
         }),
+
+        ("p7 arousal: crotch poke gates strictly on Pelvis-local lower-front region at 0 and 180 deg Y rotation", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            foreach (float yawDeg in new[] { 0f, 180f })
+            {
+                float halfRad = yawDeg * (MathF.PI / 180f) * 0.5f;
+                var rot = (0f, MathF.Sin(halfRad), 0f, MathF.Cos(halfRad));
+
+                // Positive cases: lower-front collider crotch and skin crotch
+                foreach (var (label, lx, ly, lz) in new[]
+                {
+                    ("collider-crotch", 0f, -0.06f, 0.09f),
+                    ("skin-crotch", 0f, -0.12f, 0.11f),
+                })
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                    s.SetEntityTransform(fella, (0f, 0f, 0f), rot);
+                    s.Play();
+                    for (int t = 0; t < 10; t++) s.Step();
+                    var pt = PelvisWorldPoint(s, fella, pelvis, lx, ly, lz);
+                    s.Poke(fella, pelvis, pt, new BodyPoint(0f, 0f, 1f));
+                    for (int t = 0; t < 36; t++) s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    Check(st.Arousal > 0.01 && st.Pain == 0.0,
+                        $"yaw={yawDeg} {label} failed (Arousal={st.Arousal:F4}, Pain={st.Pain:F4})");
+                }
+
+                // Negative cases: belly, center, outer hips, back
+                foreach (var (label, lx, ly, lz) in new[]
+                {
+                    ("belly", 0f, 0.04f, 0.09f),
+                    ("center", 0f, 0f, 0f),
+                    ("hip-left", 0.12f, -0.06f, 0.09f),
+                    ("hip-right", -0.12f, -0.06f, 0.09f),
+                    ("back", 0f, -0.06f, -0.09f),
+                })
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                    s.SetEntityTransform(fella, (0f, 0f, 0f), rot);
+                    s.Play();
+                    for (int t = 0; t < 10; t++) s.Step();
+                    var pt = PelvisWorldPoint(s, fella, pelvis, lx, ly, lz);
+                    s.Poke(fella, pelvis, pt, new BodyPoint(0f, 0f, 1f));
+                    for (int t = 0; t < 36; t++) s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    Check(st.Arousal == 0.0,
+                        $"yaw={yawDeg} {label} raised Arousal ({st.Arousal:F4})");
+                }
+            }
+        }),
+
+        ("p7 balance: grab, welded-prop grab, and airborne lifting zero balance force/torque immediately", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+
+            // 1. Direct grab lifted to Y=1.25 m (below old AssistFadeStartY!) and moved sideways: zero hip-pin
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+
+                var st0 = s.GetFellaState(fella)!.Value;
+                s.BeginGrab(fella, torso, st0.Head);
+                // Lift slightly so feet clear ground while Pelvis stays < 1.35 m (inside old hip-pin range)
+                for (int t = 0; t < 90; t++)
+                {
+                    s.MoveGrab(new BodyPoint(1.2f * MathF.Min(1f, t / 45f), 1.95f, 0f));
+                    s.Step();
+                }
+                var stGrab = s.GetFellaState(fella)!.Value;
+                Check(stGrab.Pelvis.X > 0.60f, $"grabbed Fella resisted horizontal drag (Pelvis.X={stGrab.Pelvis.X:F2})");
+                s.EndGrab();
+
+                // While airborne after release (before foot hits ground), Pelvis must fall freely with zero sky-hook
+                float py0 = s.GetFellaState(fella)!.Value.Pelvis.Y;
+                for (int t = 0; t < 20; t++) s.Step();
+                float py1 = s.GetFellaState(fella)!.Value.Pelvis.Y;
+                Check(py1 < py0 - 0.10f, $"released airborne Fella was sky-hooked ({py0:F2} -> {py1:F2})");
+            }
+
+            // 2. Welded prop grab: dragging prop welded to Fella zeroes balance assist
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                var prop = s.SpawnProp(SandboxPropShape.Box, (0f, 1.45f, 0.25f), (0.12f, 0.12f, 0.12f), density: 200f);
+                s.CreateJoint(SandboxJointKind.Weld, fella, torso, prop, -1, (0f, 1.45f, 0.15f));
+                s.Play();
+                for (int t = 0; t < 30; t++) s.Step();
+
+                s.BeginGrab(prop, -1, new BodyPoint(0f, 1.45f, 0.25f));
+                for (int t = 0; t < 90; t++)
+                {
+                    s.MoveGrab(new BodyPoint(1.4f * MathF.Min(1f, t / 45f), 2.1f, 0.25f));
+                    s.Step();
+                }
+                var st = s.GetFellaState(fella)!.Value;
+                float footLY = PartPose(s, fella, footL).Pos.Y;
+                Console.WriteLine($"  p7 welded-prop grab: Pelvis=({st.Pelvis.X:F2},{st.Pelvis.Y:F2}), FootL.Y={footLY:F2}");
+                Check(st.Pelvis.X > 0.70f && footLY > 0.20f,
+                    $"welded-prop grab had hip-pin resistance (Pelvis.X={st.Pelvis.X:F2}, FootL.Y={footLY:F2})");
+            }
+
+            // 3. Spawned high airborne (Y=0.8 m -> Pelvis.Y=1.91 m) and falling past Y=1.2 m: zero assist until foot touches
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0.8f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                float maxVelY = float.NegativeInfinity;
+                for (int t = 0; t < 40; t++)
+                {
+                    s.Step();
+                    int pLane = PartLane(s, fella, pelvis);
+                    float vy = s.View.VelocityY[pLane];
+                    if (t == 30) maxVelY = vy;
+                }
+                // Free-fall at t=30 (0.25 s): v = -9.81 * 0.25 = -2.45 m/s
+                Check(maxVelY < -2.2f, $"airborne drop slowed before foot contact (vy={maxVelY:F2})");
+            }
+        }),
+
+        ("p7 balance: Chamber rel@0/rel@240, Office rel@0, and Passive poke60 settle upright (< 10 deg); broken will collapses", () =>
+        {
+            string? firstError = null;
+            void CheckUpright(string label, SandboxSession s, string fellaId)
+            {
+                var st = s.GetFellaState(fellaId)!.Value;
+                var (pTilt, tTilt, legLean) = MeasureTilts(s, fellaId);
+                var fl = PartPose(s, fellaId, SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left)).Pos;
+                var fr = PartPose(s, fellaId, SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Right)).Pos;
+                Console.WriteLine($"  p7 {label}: pTilt={pTilt:F2}, tTilt={tTilt:F2}, legLean={legLean:F2}, P=({st.Pelvis.X:F2},{st.Pelvis.Y:F2},{st.Pelvis.Z:F2}), FL=({fl.X:F2},{fl.Y:F2},{fl.Z:F2}), FR=({fr.X:F2},{fr.Y:F2},{fr.Z:F2}), Head.Y={st.Head.Y:F2}");
+                if (firstError is null)
+                {
+                    if (!(st.Pelvis.Y > 0.90f && st.Head.Y > 1.50f))
+                        firstError = $"{label} did not stay standing (Pelvis.Y={st.Pelvis.Y:F2}, Head.Y={st.Head.Y:F2})";
+                    else if (!(pTilt < 10f && tTilt < 10f && legLean < 10f))
+                        firstError = $"{label} locked in diagonal lean (pTilt={pTilt:F2}, tTilt={tTilt:F2}, legLean={legLean:F2})";
+                }
+            }
+
+            // Chamber rel@0
+            using (var s = new SandboxSession())
+            {
+                s.LoadScene(SandboxPresets.PainBoxChamber());
+                s.Play();
+                s.ReleaseFellaRestraints("fella-1");
+                for (int t = 0; t < 720; t++) s.Step();
+                CheckUpright("Chamber rel@0", s, "fella-1");
+            }
+
+            // Chamber rel@240
+            using (var s = new SandboxSession())
+            {
+                s.LoadScene(SandboxPresets.PainBoxChamber());
+                s.Play();
+                for (int t = 0; t < 240; t++) s.Step();
+                s.ReleaseFellaRestraints("fella-1");
+                for (int t = 0; t < 720; t++) s.Step();
+                CheckUpright("Chamber rel@240", s, "fella-1");
+            }
+
+            // Office rel@0
+            using (var s = new SandboxSession())
+            {
+                s.LoadScene(SandboxPresets.Office());
+                s.Play();
+                s.ReleaseFellaRestraints("fella-1");
+                for (int t = 0; t < 720; t++) s.Step();
+                CheckUpright("Office rel@0", s, "fella-1");
+            }
+
+            // Passive 60 N*s forward poke recovery
+            using (var s = new SandboxSession())
+            {
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                var tp = PartPose(s, fella, torso).Pos;
+                s.Poke(fella, torso, tp, new BodyPoint(0f, 0f, 60f));
+                for (int t = 0; t < 720; t++) s.Step();
+                CheckUpright("Passive poke60", s, fella);
+            }
+
+            if (firstError is not null) throw new InvalidOperationException(firstError);
+
+            // Chamber broken will (rel@1800+ when Will <= 0.05 -> collapses)
+            using (var s = new SandboxSession())
+            {
+                s.LoadScene(SandboxPresets.PainBoxChamber());
+                s.Play();
+                for (int t = 0; t < 2400 && (t < 1800 || s.GetFellaState("fella-1")!.Value.Will > 0.05); t++) s.Step();
+                var brokenSt = s.GetFellaState("fella-1")!.Value;
+                Check(brokenSt.Will <= 0.05, $"Chamber did not break will <= 0.05 within 2400 ticks (Will={brokenSt.Will:F3})");
+                s.ReleaseFellaRestraints("fella-1");
+                for (int t = 0; t < 480; t++) s.Step();
+                var endSt = s.GetFellaState("fella-1")!.Value;
+                Console.WriteLine($"  p7 Chamber broken-will collapse (t={s.TickIndex - 480}): Will={brokenSt.Will:F3}, Head.Y={endSt.Head.Y:F2}");
+                Check(endSt.Head.Y < 0.60f, $"Chamber broken-will release did not collapse (Head.Y={endSt.Head.Y:F2})");
+            }
+        }),
+
+        ("p7 balance: Ankle.Left severance and weak leg MotorCeiling collapse instead of levitating", () =>
+        {
+            // 1. Sever Ankle.Left -> collapses
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false, slowScale: 200.0);
+                int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+                int ankleL = SeatedPuppet.Plan.JointIndex("Ankle", Lodur.Side.Left);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+                var fp = PartPose(s, fella, footL).Pos;
+                var hit = s.Raycast(new BodyPoint(fp.X + 0.4f, fp.Y, fp.Z), new BodyPoint(-1f, 0f, 0f));
+                Check(hit is { PartIndex: var hpi } && hpi == footL, "raycast missed Foot.Left for ankle sever test");
+                for (int k = 0; k < 5 && !((s.SeveredJointMask(fella) & (1u << ankleL)) != 0); k++)
+                {
+                    s.Wound(fella, footL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                    s.Step();
+                }
+                Check((s.SeveredJointMask(fella) & (1u << ankleL)) != 0,
+                    $"Ankle.Left did not sever (mask=0x{s.SeveredJointMask(fella):X})");
+                for (int t = 0; t < 480; t++) s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p7 Ankle.Left sever: Pelvis.Y={st.Pelvis.Y:F2}, Head.Y={st.Head.Y:F2}");
+                Check(st.Head.Y < 0.80f || st.Pelvis.Y < 0.65f,
+                    $"Ankle.Left severed Fella levitated instead of collapsing (Pelvis.Y={st.Pelvis.Y:F2}, Head.Y={st.Head.Y:F2})");
+            }
+
+            // 2. Weak leg MotorCeiling (single severe Shin.Left muscle cut without severing joint or knocking unconscious) -> collapses
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false, slowScale: 1.0);
+                int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+                var muscleShred = new WoundTool(0.015, 24.0);
+                var spL = PartPose(s, fella, shinL).Pos;
+                s.Wound(fella, shinL, new BodyPoint(spL.X, spL.Y, spL.Z + 0.055f), new BodyPoint(0f, 0f, 1f), muscleShred);
+                for (int t = 0; t < 480; t++) s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p7 weak leg MotorCeiling: mask=0x{s.SeveredJointMask(fella):X}, Consc={st.Consciousness:F2}, Pain={st.Pain:F2}, Pelvis.Y={st.Pelvis.Y:F2}, Head.Y={st.Head.Y:F2}");
+                Check(s.SeveredJointMask(fella) == 0u, $"muscleShred severed a joint unexpectedly (mask=0x{s.SeveredJointMask(fella):X})");
+                Check(st.Consciousness > 0.25, $"Consciousness dropped to KO ({st.Consciousness:F2}), masking MotorCeiling test");
+                Check(st.Head.Y < 0.80f || st.Pelvis.Y < 0.65f,
+                    $"leg-weakened Fella levitated instead of collapsing (Pelvis.Y={st.Pelvis.Y:F2}, Head.Y={st.Head.Y:F2})");
+            }
+        }),
+
+        ("p7 balance: 1000 steady-state grounded + stepping ticks allocate 0 bytes", () =>
+        {
+            using var s = new SandboxSession();
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+            s.Play();
+            for (int t = 0; t < 180; t++) s.Step();
+            var tp = PartPose(s, fella, torso).Pos;
+            s.Poke(fella, torso, tp, new BodyPoint(0f, 0f, 45f));
+            for (int t = 0; t < 60; t++) s.Step();
+            s.Poke(fella, torso, PartPose(s, fella, torso).Pos, new BodyPoint(30f, 0f, 0f));
+            for (int t = 0; t < 180; t++) s.Step();
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 1000; t++)
+            {
+                if (t == 250)
+                {
+                    var p2 = PartPose(s, fella, torso).Pos;
+                    s.Poke(fella, torso, p2, new BodyPoint(30f, 0f, 0f));
+                }
+                s.Step();
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"  p7 steady-state balance 1000 ticks allocated: {allocated} bytes");
+            Check(allocated == 0, $"p7 steady-state balance allocated {allocated} bytes over 1000 ticks");
+        }),
     };
+
+    private static int PartLane(SandboxSession s, string fellaId, int partIndex)
+    {
+        var v = s.View;
+        for (int i = 0; i < v.Count; i++)
+        {
+            if (s.PartOf(v.StableId[i]) == (fellaId, partIndex)) return i;
+        }
+        throw new InvalidOperationException($"Missing lane for {fellaId} part {partIndex}");
+    }
+
+    private static (BodyPoint Pos, Quat Rot) PartPose(SandboxSession s, string fellaId, int partIndex)
+    {
+        int lane = PartLane(s, fellaId, partIndex);
+        var v = s.View;
+        return (new BodyPoint(v.PositionX[lane], v.PositionY[lane], v.PositionZ[lane]),
+                new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]));
+    }
+
+    private static BodyPoint PelvisWorldPoint(SandboxSession s, string fellaId, int pelvisPart, float lx, float ly, float lz)
+    {
+        var (pos, rot) = PartPose(s, fellaId, pelvisPart);
+        rot.Rotate(lx, ly, lz, out float wx, out float wy, out float wz);
+        return new BodyPoint(pos.X + wx, pos.Y + wy, pos.Z + wz);
+    }
+
+    private static (float PelvisTiltDeg, float TorsoTiltDeg, float LegLeanDeg) MeasureTilts(SandboxSession s, string fellaId)
+    {
+        int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+        int footR = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Right);
+        int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+        int thighR = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right);
+        int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+        int shinR = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Right);
+
+        static float UpTiltDeg(Quat q)
+        {
+            q.Rotate(0f, 1f, 0f, out _, out float uy, out _);
+            return MathF.Acos(Math.Clamp(uy, -1f, 1f)) * (180f / MathF.PI);
+        }
+
+        var (pPos, pRot) = PartPose(s, fellaId, pelvis);
+        var (_, tRot) = PartPose(s, fellaId, torso);
+        var (flPos, _) = PartPose(s, fellaId, footL);
+        var (frPos, _) = PartPose(s, fellaId, footR);
+        float footMidX = 0.5f * (flPos.X + frPos.X);
+        float footMidY = 0.5f * (flPos.Y + frPos.Y);
+        float footMidZ = 0.5f * (flPos.Z + frPos.Z);
+        float dx = pPos.X - footMidX, dy = pPos.Y - footMidY, dz = pPos.Z - footMidZ;
+        float len = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+        float stanceLean = len > 1e-4f ? MathF.Acos(Math.Clamp(dy / len, -1f, 1f)) * (180f / MathF.PI) : 90f;
+
+        float limbLean = MathF.Max(
+            MathF.Max(UpTiltDeg(PartPose(s, fellaId, thighL).Rot), UpTiltDeg(PartPose(s, fellaId, thighR).Rot)),
+            MathF.Max(UpTiltDeg(PartPose(s, fellaId, shinL).Rot), UpTiltDeg(PartPose(s, fellaId, shinR).Rot)));
+
+        return (UpTiltDeg(pRot), UpTiltDeg(tRot), MathF.Max(stanceLean, limbLean));
+    }
 
     private static readonly float[] Point = new float[1], Strengths = new float[1];
     private static readonly Quat[] Targets = new Quat[1];
