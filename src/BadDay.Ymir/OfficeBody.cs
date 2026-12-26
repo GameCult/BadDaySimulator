@@ -99,7 +99,20 @@ public static class OfficeBody
         foreach (var k in keys) { Arm(plan, k, left: true, strike: false); Arm(plan, k, left: false, strike: false); }
         Arm(plan, keys[1], left: true, strike: true);
         Arm(plan, keys[3], left: false, strike: true);
-        return new OfficePoses(composed, Pose(), keys, Clutch(plan, Pose()), Thrash(plan, Pose));
+        return new OfficePoses(composed, Pose(), keys, Clutch(plan, Pose()), Thrash(plan, Pose), Cower(plan, Pose()));
+    }
+
+    // Overwhelmed cower: hunched torso forward, tucked head down, shoulders swung forward/inward, elbows folded shielding face/head.
+    private static Quat[] Cower(BodyPlan plan, Quat[] pose)
+    {
+        pose[plan.JointIndex("Spine", Side.Center)] = Quat.FromAxisAngle(1f, 0f, 0f, 0.45f);
+        pose[plan.JointIndex("Neck", Side.Center)] = Quat.FromAxisAngle(1f, 0f, 0f, 0.50f);
+        foreach (var (side, sx) in new[] { (Side.Left, 1f), (Side.Right, -1f) })
+        {
+            pose[plan.JointIndex("Shoulder", side)] = Quat.FromAxisAngle(0f, 0f, 1f, -sx * 0.55f) * Quat.FromAxisAngle(1f, 0f, 0f, -1.25f);
+            pose[plan.JointIndex("Elbow", side)] = Quat.FromAxisAngle(0f, 0f, 1f, -2.2f);
+        }
+        return pose;
     }
 
     // Both hands at the throat: the shoulder swings across (z) and forward (x), the elbow folds. Left is +sx, right -sx.

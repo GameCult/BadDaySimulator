@@ -318,6 +318,7 @@ internal static class BodyTouch
         // 1. Contact hits -> Bruise (+ external Head Concussion & Brain blunt share) + acute TouchStimulus.
         Span<double> worstBlunt = stackalloc double[partCount];
         double worstHeadExternalBlunt = 0.0;
+        double worstHeadExternalSpeed = 0.0;
         var hits = facts.Hit;
         for (int i = 0; i < hits.Length; i++)
         {
@@ -336,15 +337,21 @@ internal static class BodyTouch
             if (partA >= 0 && !physiology.IsPartSevered(partA) && tick >= touch.HitCooldownUntilTick[partA])
             {
                 if (blunt > worstBlunt[partA]) worstBlunt[partA] = blunt;
-                if (!selfCollision && partA == headPart && blunt > worstHeadExternalBlunt)
-                    worstHeadExternalBlunt = blunt;
+                if (!selfCollision && partA == headPart)
+                {
+                    if (blunt > worstHeadExternalBlunt) worstHeadExternalBlunt = blunt;
+                    if (hit.ApproachSpeed > worstHeadExternalSpeed) worstHeadExternalSpeed = hit.ApproachSpeed;
+                }
             }
 
             if (partB >= 0 && !physiology.IsPartSevered(partB) && tick >= touch.HitCooldownUntilTick[partB])
             {
                 if (blunt > worstBlunt[partB]) worstBlunt[partB] = blunt;
-                if (!selfCollision && partB == headPart && blunt > worstHeadExternalBlunt)
-                    worstHeadExternalBlunt = blunt;
+                if (!selfCollision && partB == headPart)
+                {
+                    if (blunt > worstHeadExternalBlunt) worstHeadExternalBlunt = blunt;
+                    if (hit.ApproachSpeed > worstHeadExternalSpeed) worstHeadExternalSpeed = hit.ApproachSpeed;
+                }
             }
         }
 
@@ -364,8 +371,14 @@ internal static class BodyTouch
                     concussionSeverity = p.MaxHitConcussionSeverity;
                 physiology.AfflictRecycling(concussionIndex, part, 0, concussionSeverity);
                 int brainLayer = FindTissueLayer(physiologyPlan.Parts[stackOf[part]], "Brain");
-                if (brainLayer >= 0 && p.HeadBrainBluntShare > 0.0)
-                    physiology.AfflictRecycling(bruiseIndex, part, brainLayer, worstHeadExternalBlunt * p.HeadBrainBluntShare);
+                if (brainLayer >= 0)
+                {
+                    double brainDmg = worstHeadExternalBlunt * p.HeadBrainBluntShare;
+                    if (worstHeadExternalSpeed >= p.HeadFatalSpeedThreshold)
+                        brainDmg = Math.Max(brainDmg, p.HeadFatalBrainSeverity);
+                    if (brainDmg > 0.0)
+                        physiology.AfflictRecycling(bruiseIndex, part, brainLayer, brainDmg);
+                }
             }
 
             touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.45);

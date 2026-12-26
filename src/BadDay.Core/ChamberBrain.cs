@@ -21,6 +21,9 @@ public static class ChamberBrain
     /// <summary>The involuntary pain-thrash goal's id when <c>thrashKeys</c> are provided.</summary>
     public const string PainThrashId = "pain-thrash";
 
+    /// <summary>The involuntary overwhelmed-cower goal's id when <c>cowerPose</c> is provided.</summary>
+    public const string CowerId = "cower";
+
     /// <summary>The objective's pull for the payment: 0 for nothing, 0.5 at <see cref="PainBoxParameters.DollarsAtHalfPull"/>, toward 1 for more.</summary>
     public static double Pull(PainBoxParameters p)
     {
@@ -45,7 +48,10 @@ public static class ChamberBrain
         ReadOnlySpan<Quat> withdraw,
         Quat[][]? thrashKeys = null,
         double thrashKeySeconds = 0.2,
-        double thrashTissuePain = 0.30)
+        double thrashTissuePain = 0.30,
+        Quat[]? cowerPose = null,
+        double cowerArousalThreshold = 0.75,
+        double cowerMinDwellSeconds = 1.0)
     {
         var holdPose = hold.ToArray();
         var withdrawPose = withdraw.ToArray();
@@ -70,32 +76,47 @@ public static class ChamberBrain
                 Hold = p.Hold with { FlinchGain = 0.0, StrainShake = 0.0 },
             },
         };
-        var goals = thrashKeys is null
-            ? new[] { holdGoal, withdrawGoal }
-            : new[]
+        var goals = new System.Collections.Generic.List<GoalSpec>(4) { holdGoal, withdrawGoal };
+        if (thrashKeys is not null)
+        {
+            goals.Add(new GoalSpec
             {
-                holdGoal,
-                withdrawGoal,
-                new GoalSpec
+                Id = PainThrashId,
+                Priority = 2.0,
+                Pull = 0.0,
+                When = new[] { new Condition(DriveQuantity.TissuePain, ConditionOp.AtLeast, thrashTissuePain) },
+                InvoluntarySeconds = double.PositiveInfinity,
+                Behaviour = new PoseBehaviour
                 {
-                    Id = PainThrashId,
-                    Priority = 2.0,
-                    Pull = 0.0,
-                    When = new[] { new Condition(DriveQuantity.TissuePain, ConditionOp.AtLeast, thrashTissuePain) },
-                    InvoluntarySeconds = double.PositiveInfinity,
-                    Behaviour = new PoseBehaviour
-                    {
-                        Keys = thrashKeys,
-                        SecondsPerKey = thrashKeySeconds,
-                        FlinchPose = thrashKeys[0],
-                        Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
-                    },
+                    Keys = thrashKeys,
+                    SecondsPerKey = thrashKeySeconds,
+                    FlinchPose = thrashKeys[0],
+                    Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
                 },
-            };
+            });
+        }
+        if (cowerPose is not null)
+        {
+            goals.Add(new GoalSpec
+            {
+                Id = CowerId,
+                Priority = 1.5,
+                Pull = 0.0,
+                MinDwellSeconds = cowerMinDwellSeconds,
+                When = new[] { new Condition(DriveQuantity.Arousal, ConditionOp.AtLeast, cowerArousalThreshold) },
+                InvoluntarySeconds = double.PositiveInfinity,
+                Behaviour = new PoseBehaviour
+                {
+                    Keys = new[] { cowerPose },
+                    FlinchPose = cowerPose,
+                    Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
+                },
+            });
+        }
         return new Brain
         {
             Start = HoldIndex,
-            Goals = goals,
+            Goals = goals.ToArray(),
         };
     }
 }

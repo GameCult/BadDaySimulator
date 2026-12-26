@@ -4691,6 +4691,201 @@ public static class Program
                     $"BreakForce=500 rope expected to snap after 4-tick settle window (snappedAt={snappedAt}, joints={s.Joints.Count})");
             }
         }),
+
+        ("sandbox p10: Passive and Chamber overwhelmed cower holds hunched arm-shield pose even at Will==0 and recovers", () =>
+        {
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Chamber })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                var emA = s.SpawnEmitter(Lodur.Channel.Audio, (0f, 1.6f, 0.5f), radius: 10f, intensity: 4.5);
+                var emV = s.SpawnEmitter(Lodur.Channel.Visual, (0f, 1.6f, 0.5f), radius: 10f, intensity: 4.5);
+                s.Play();
+
+                for (int t = 0; t < 60; t++) s.Step();
+                var baseSt = s.GetFellaState(fella)!.Value;
+                float baseHeadY = baseSt.Head.Y;
+
+                bool enteredCower = false;
+                bool heldAtZeroWill = false;
+                bool hunchedWhileStanding = false;
+                float minHeadYWhileCower = float.MaxValue;
+                float minHandToHeadWhileCower = float.MaxValue;
+                for (int t = 0; t < 120 * 25; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.GoalId == ChamberBrain.CowerId)
+                    {
+                        enteredCower = true;
+                        if (st.Will > 0.10 && st.Head.Y < baseHeadY - 0.03f) hunchedWhileStanding = true;
+                        if (st.Will <= 0.05) heldAtZeroWill = true;
+                        if (st.Head.Y < minHeadYWhileCower) minHeadYWhileCower = st.Head.Y;
+                        float dL = MathF.Sqrt(MathF.Pow(st.HandL.X - st.Head.X, 2) + MathF.Pow(st.HandL.Y - st.Head.Y, 2) + MathF.Pow(st.HandL.Z - st.Head.Z, 2));
+                        float dR = MathF.Sqrt(MathF.Pow(st.HandR.X - st.Head.X, 2) + MathF.Pow(st.HandR.Y - st.Head.Y, 2) + MathF.Pow(st.HandR.Z - st.Head.Z, 2));
+                        float handDist = MathF.Max(dL, dR);
+                        if (handDist < minHandToHeadWhileCower) minHandToHeadWhileCower = handDist;
+                    }
+                    if (enteredCower && heldAtZeroWill) break;
+                }
+                var cowerSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p10 cower {brain}: entered={enteredCower}, hunchedStanding={hunchedWhileStanding}, heldZeroWill={heldAtZeroWill}, goal={cowerSt.GoalId}, arousal={cowerSt.Arousal:F3}, will={cowerSt.Will:F3}, baseHY={baseHeadY:F3}, cowerMinHY={minHeadYWhileCower:F3}, handToHead={minHandToHeadWhileCower:F3}");
+                Check(enteredCower && cowerSt.GoalId == ChamberBrain.CowerId, $"{brain}: did not enter cower (goal={cowerSt.GoalId}, arousal={cowerSt.Arousal:F3})");
+                Check(cowerSt.Arousal >= 0.75, $"{brain}: arousal expected >= 0.75 in cower, got {cowerSt.Arousal:F3}");
+                Check(hunchedWhileStanding, $"{brain}: did not hunch forward while standing during cower");
+                Check(heldAtZeroWill, $"{brain}: did not stay in cower once Will <= 0.05 (will={cowerSt.Will:F3}, goal={cowerSt.GoalId})");
+                Check(minHeadYWhileCower < baseHeadY - 0.05f, $"{brain}: head did not tuck/drop during cower ({baseHeadY:F3} -> {minHeadYWhileCower:F3})");
+                Check(minHandToHeadWhileCower < 0.35f, $"{brain}: hands did not shield head during cower (maxHandToHead={minHandToHeadWhileCower:F3})");
+
+                // Silence emitters and allow Arousal & dwell to clear -> leaves cower
+                s.SetEmitterIntensity(emA, 0.0);
+                s.SetEmitterIntensity(emV, 0.0);
+                bool leftCower = false;
+                for (int t = 0; t < 120 * 25; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Arousal < 0.75 && st.GoalId != ChamberBrain.CowerId)
+                    {
+                        leftCower = true;
+                        break;
+                    }
+                }
+                Check(leftCower, $"{brain}: did not recover out of cower after emitters silenced (goal={s.GetFellaState(fella)!.Value.GoalId}, arousal={s.GetFellaState(fella)!.Value.Arousal:F3})");
+            }
+        }),
+
+        ("sandbox p10: upper-Torso neck column cuts re-attribute to Head and sever Neck while mid-Torso severs Spine", () =>
+        {
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            int spineJoint = SeatedPuppet.Plan.JointIndex("Spine");
+
+            // 1. Upper-Torso neck column (Torso-local y=0.16 >= 0.13, |x|=0 <= 0.08) -> ResolveWoundPart returns Head, severs Neck (not Spine)
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.Play();
+                var (tPos, tRot) = PartPose(s, fella, torso);
+                tRot.Rotate(0f, 0.16f, 0.09f, out float wx, out float wy, out float wz);
+                var neckPt = new BodyPoint(tPos.X + wx, tPos.Y + wy, tPos.Z + wz);
+                Check(s.ResolveWoundPart(fella, torso, neckPt) == head,
+                    $"ResolveWoundPart did not map upper-Torso neck column to Head");
+                for (int c = 0; c < 6; c++)
+                    Check(s.Wound(fella, torso, neckPt, new BodyPoint(0f, 0f, 1f), WoundTool.Knife), $"neck-column cut {c} refused");
+                s.Step();
+                uint mask = s.SeveredJointMask(fella);
+                Check((mask & (1u << neckJoint)) != 0u, $"upper-Torso neck cuts did not sever Neck (mask=0x{mask:X})");
+                Check((mask & (1u << spineJoint)) == 0u, $"upper-Torso neck cuts erroneously severed Spine (mask=0x{mask:X})");
+
+                // Once Neck is severed, ResolveWoundPart returns Torso so Torso stump can still be cut normally
+                Check(s.ResolveWoundPart(fella, torso, neckPt) == torso,
+                    "ResolveWoundPart did not return Torso after Neck already severed");
+            }
+
+            // 2. Mid-Torso cut (Torso-local y=0) -> stays Torso and severs Spine
+            using (var sMid = new SandboxSession())
+            {
+                var fella = sMid.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                sMid.Play();
+                var (tPos, tRot) = PartPose(sMid, fella, torso);
+                tRot.Rotate(0f, 0f, 0.09f, out float wx, out float wy, out float wz);
+                var midPt = new BodyPoint(tPos.X + wx, tPos.Y + wy, tPos.Z + wz);
+                Check(sMid.ResolveWoundPart(fella, torso, midPt) == torso,
+                    "ResolveWoundPart erroneously re-attributed mid-Torso");
+                for (int c = 0; c < 6; c++)
+                    Check(sMid.Wound(fella, torso, midPt, new BodyPoint(0f, 0f, 1f), WoundTool.Knife), $"mid-Torso cut {c} refused");
+                sMid.Step();
+                uint mask = sMid.SeveredJointMask(fella);
+                Check((mask & (1u << spineJoint)) != 0u, $"mid-Torso cuts did not sever Spine (mask=0x{mask:X})");
+            }
+        }),
+
+        ("sandbox p10: 5x hard head slam (floor & steel block) and >=16 m/s smash kill with DeathCause.VitalTissue", () =>
+        {
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+
+            // 1. 5x hard floor slams (spaced past 0.35 s ImpactCooldownSeconds)
+            using (var sFloor = new SandboxSession())
+            {
+                var fella = sFloor.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                var h0 = SeatedPuppet.Plan.Parts[head].Position;
+                sFloor.BeginGrab(fella, head, new BodyPoint(h0.X, h0.Y, h0.Z), stiffness: 80f, maxForce: 20000f);
+                sFloor.Play();
+                for (int slam = 0; slam < 6; slam++)
+                {
+                    for (int t = 0; t < 45; t++)
+                    {
+                        sFloor.MoveGrab(new BodyPoint(0f, 2.2f, 0.3f));
+                        sFloor.Step();
+                    }
+                    for (int t = 0; t < 25; t++)
+                    {
+                        sFloor.MoveGrab(new BodyPoint(0f, -0.4f, 0.3f));
+                        sFloor.Step();
+                    }
+                    if (sFloor.GetFellaState(fella)!.Value.Dead) break;
+                }
+                sFloor.EndGrab();
+                var st = sFloor.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p10 5x floor slam: dead={st.Dead}, cause={st.DeathCause}");
+                Check(st.Dead && st.DeathCause == Lodur.DeathCause.VitalTissue,
+                    $"5x hard floor head slam did not kill with VitalTissue (dead={st.Dead}, cause={st.DeathCause})");
+            }
+
+            // 2. Repeated steel-block slams on Head (5 downward slams onto grounded Fella spaced past cooldown)
+            using (var sSteel = new SandboxSession())
+            {
+                var fella = sSteel.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                float rot90 = MathF.PI / 2f;
+                sSteel.SetEntityTransform(fella, (0f, 0.25f, 0f), (MathF.Sin(rot90 / 2f), 0f, 0f, MathF.Cos(rot90 / 2f)));
+                var steel = sSteel.SpawnProp(SandboxPropShape.Box, (0f, 5.0f, 0f), (0.25f, 0.25f, 0.25f), density: 7800f, name: "Steel Block");
+                float steelMass = sSteel.BodyMass(steel, -1);
+                sSteel.Play();
+                for (int t = 0; t < 40; t++) sSteel.Step(); // settle onto floor
+                var impBuf = new SandboxImpactEvent[16];
+                for (int hitIdx = 0; hitIdx < 5; hitIdx++)
+                {
+                    var curHead = PartPose(sSteel, fella, head).Pos;
+                    sSteel.SetEntityTransform(steel, (curHead.X, curHead.Y + 0.45f, curHead.Z + 0.14f));
+                    sSteel.Poke(steel, -1, new BodyPoint(curHead.X, curHead.Y + 0.45f, curHead.Z + 0.14f), new BodyPoint(0f, -13.0f * steelMass, 0f));
+                    float maxSpd = 0f, maxImp = 0f;
+                    for (int t = 0; t < 48; t++)
+                    {
+                        sSteel.Step();
+                        int nImp = sSteel.DrainImpacts(impBuf);
+                        for (int k = 0; k < nImp; k++)
+                        {
+                            if (impBuf[k].ApproachSpeed > maxSpd) maxSpd = impBuf[k].ApproachSpeed;
+                            if (impBuf[k].Impulse > maxImp) maxImp = impBuf[k].Impulse;
+                        }
+                    }
+                    Console.WriteLine($"    steel hit {hitIdx}: maxSpd={maxSpd:F2}, maxImp={maxImp:F1}, headY={curHead.Y:F2}, dead={sSteel.GetFellaState(fella)!.Value.Dead}");
+                    if (sSteel.GetFellaState(fella)!.Value.Dead) break;
+                }
+                var st = sSteel.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p10 steel block slam: dead={st.Dead}, cause={st.DeathCause}");
+                Check(st.Dead && st.DeathCause == Lodur.DeathCause.VitalTissue,
+                    $"repeated Steel Block head slam did not kill with VitalTissue (dead={st.Dead}, cause={st.DeathCause})");
+            }
+
+            // 3. Single >= 16 m/s smash kills immediately with VitalTissue
+            using (var sFast = new SandboxSession())
+            {
+                var fella = sFast.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var hp = PartPose(sFast, fella, head).Pos;
+                var steel = sFast.SpawnProp(SandboxPropShape.Box, (hp.X, hp.Y, hp.Z + 0.50f), (0.25f, 0.25f, 0.25f), density: 7800f);
+                float steelMass = sFast.BodyMass(steel, -1);
+                sFast.Play();
+                sFast.Poke(steel, -1, new BodyPoint(hp.X, hp.Y, hp.Z + 0.50f), new BodyPoint(0f, 0f, -20f * steelMass));
+                for (int t = 0; t < 20; t++) sFast.Step();
+                var st = sFast.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p10 >=16 m/s smash: dead={st.Dead}, cause={st.DeathCause}");
+                Check(st.Dead && st.DeathCause == Lodur.DeathCause.VitalTissue,
+                    $"single >=16 m/s head smash did not kill with VitalTissue (dead={st.Dead}, cause={st.DeathCause})");
+            }
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

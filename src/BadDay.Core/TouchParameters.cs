@@ -15,7 +15,9 @@ public sealed record TouchParameters
     public double MaxHitBluntSeverity { get; init; } = 2.0;
     public double HeadConcussionThreshold { get; init; } = 0.35;
     public double MaxHitConcussionSeverity { get; init; } = 1.6;
-    public double HeadBrainBluntShare { get; init; } = 0.15;
+    public double HeadBrainBluntShare { get; init; } = 1.05;
+    public double HeadFatalSpeedThreshold { get; init; } = 16.0;
+    public double HeadFatalBrainSeverity { get; init; } = 10.5;
     public double ImpactCooldownSeconds { get; init; } = 0.35;
 
     public double ViolentMotionAccelThreshold { get; init; } = 55.0;
@@ -52,6 +54,7 @@ public sealed record TouchParameters
     public double CrotchMaxZ { get; init; } = 0.20;
 
     public double PainThrashThreshold { get; init; } = 0.35;
+    public double CowerArousalThreshold { get; init; } = 0.75;
     public double ChamberThrashTissuePain { get; init; } = 0.30;
     public double ThrashKeySeconds { get; init; } = 0.2;
     public double CutTouchStimulusBump { get; init; } = 0.25;

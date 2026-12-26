@@ -12,14 +12,15 @@ public enum OfficeGoal { KeepComposure, Rage, Calm, Clutch, Thrash }
 /// throat) and the keys the thrash walks. The body supplies them
 /// (<c>OfficeBody.Poses</c>); the headless run, which has no body, takes <see cref="Identity"/>.
 /// </summary>
-public sealed record OfficePoses(Quat[] Composed, Quat[] Flinch, Quat[][] RageKeys, Quat[] Clutch, Quat[][] ThrashKeys)
+public sealed record OfficePoses(Quat[] Composed, Quat[] Flinch, Quat[][] RageKeys, Quat[] Clutch, Quat[][] ThrashKeys, Quat[] Cower)
 {
     /// <summary>One muscle, every pose the identity: the headless run's behaviour has no body to move.</summary>
     public static OfficePoses Identity { get; } = new(
         new[] { Quat.Identity }, new[] { Quat.Identity },
         new[] { new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity } },
         new[] { Quat.Identity },
-        new[] { new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity } });
+        new[] { new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity }, new[] { Quat.Identity } },
+        new[] { Quat.Identity });
 }
 
 /// <summary>

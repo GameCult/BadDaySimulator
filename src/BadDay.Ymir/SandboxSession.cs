@@ -163,7 +163,7 @@ public sealed class SandboxSession : IDisposable
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
     private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex;
-    private readonly int _pelvisPart, _headPart, _headSense, _handLSense, _handRSense;
+    private readonly int _pelvisPart, _torsoPart, _headPart, _neckJoint, _headSense, _handLSense, _handRSense;
     private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
     private readonly int[] _severScratch;
@@ -255,7 +255,9 @@ public sealed class SandboxSession : IDisposable
             _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
             _analgesiaIndex = _physiologyPlan.AfflictionIndex("Analgesia");
             _pelvisPart = plan.PartIndex("Pelvis");
+            _torsoPart = plan.PartIndex("Torso");
             _headPart = plan.PartIndex("Head");
+            _neckJoint = plan.JointIndex("Neck");
             _balanceRig = new BalanceRig(plan);
             _severScratch = new int[plan.Joints.Count];
             _headSense = plan.SenseIndex("Head");
@@ -1316,12 +1318,28 @@ public sealed class SandboxSession : IDisposable
         return true;
     }
 
+    public int ResolveWoundPart(string entityId, int partIndex, BodyPoint worldPoint)
+    {
+        Live();
+        if (partIndex != _torsoPart) return partIndex;
+        if (!_fellas.TryGetValue(entityId, out var fella)) return partIndex;
+        if (fella.Ragdoll.IsSevered(_neckJoint)) return partIndex;
+
+        int torsoLane = fella.Ragdoll.BodyLane(_torsoPart);
+        var v = _world.View;
+        var inv = new Quat(v.RotationX[torsoLane], v.RotationY[torsoLane], v.RotationZ[torsoLane], v.RotationW[torsoLane]).Conjugate();
+        inv.Rotate(worldPoint.X - v.PositionX[torsoLane], worldPoint.Y - v.PositionY[torsoLane], worldPoint.Z - v.PositionZ[torsoLane],
+            out float px, out float py, out _);
+        return py >= 0.13f && MathF.Abs(px) <= 0.08f ? _headPart : partIndex;
+    }
+
     public bool Wound(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint worldNormal, WoundTool? tool = null)
     {
         Live();
         if (!_fellas.TryGetValue(entityId, out var fella)) return false;
         if ((uint)partIndex >= (uint)SeatedPuppet.Plan.Parts.Count) return false;
 
+        partIndex = ResolveWoundPart(entityId, partIndex, worldPoint);
         tool ??= WoundTool.Knife;
         int lane = fella.Ragdoll.BodyLane(partIndex);
         var v = _world.View;
@@ -1826,7 +1844,9 @@ public sealed class SandboxSession : IDisposable
                         withdraw,
                         OfficeBody.Poses.ThrashKeys,
                         _touchParameters.ThrashKeySeconds,
-                        _touchParameters.ChamberThrashTissuePain),
+                        _touchParameters.ChamberThrashTissuePain,
+                        cowerPose: OfficeBody.Poses.Cower,
+                        cowerArousalThreshold: _touchParameters.CowerArousalThreshold),
                     senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
                     senseRegion: _headSense,
                     physiology: phys,
@@ -1854,6 +1874,21 @@ public sealed class SandboxSession : IDisposable
                                 SecondsPerKey = 2.0,
                                 FlinchPose = OfficeBody.Poses.Flinch,
                                 Hold = sp.Hold,
+                            },
+                        },
+                        new GoalSpec
+                        {
+                            Id = ChamberBrain.CowerId,
+                            Priority = 0.8,
+                            Pull = 0.0,
+                            MinDwellSeconds = 1.0,
+                            When = new[] { new Condition(DriveQuantity.Arousal, ConditionOp.AtLeast, _touchParameters.CowerArousalThreshold) },
+                            InvoluntarySeconds = double.PositiveInfinity,
+                            Behaviour = new PoseBehaviour
+                            {
+                                Keys = new[] { OfficeBody.Poses.Cower },
+                                FlinchPose = OfficeBody.Poses.Cower,
+                                Hold = sp.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
                             },
                         },
                         new GoalSpec
