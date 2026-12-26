@@ -2456,6 +2456,7 @@ public static class Program
                 new() { Id = "j-emit-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = emitterId, PartBIndex = -1 },
                 new() { Id = "j-self-prop", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "prop-1", PartBIndex = -1 },
                 new() { Id = "j-self-fella", EntityAId = "fella-1", PartAIndex = 0, EntityBId = "fella-1", PartBIndex = 0 },
+                new() { Id = "j-self-fella-diff", EntityAId = "fella-1", PartAIndex = 0, EntityBId = "fella-1", PartBIndex = 1 },
                 new() { Id = "j-fella-neg-a", EntityAId = "fella-1", PartAIndex = -1 },
                 new() { Id = "j-fella-oob-a", EntityAId = "fella-1", PartAIndex = 19 },
                 new() { Id = "j-fella-null-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "fella-1", PartBIndex = null },
@@ -4097,6 +4098,40 @@ public static class Program
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Console.WriteLine($"  p8 320 cuts steady-state 240 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"steady-state after 320 cuts allocated {allocated} bytes");
+        }),
+
+        ("sandbox p8: 320 LowerArm.Left cuts do not starve BodyTouch head concussion or increment Refused", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            s.Play();
+            for (int t = 0; t < 10; t++) s.Step();
+
+            var armPos = PartPose(s, fella, lowerArmL).Pos;
+            var hit = s.Raycast(new BodyPoint(armPos.X + 0.5f, armPos.Y, armPos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(hit is { PartIndex: var pIdx } && pIdx == lowerArmL, "raycast missed LowerArm.Left");
+            for (int c = 0; c < 320; c++)
+                Check(s.Wound(fella, lowerArmL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife), $"cut {c} refused");
+
+            var headPos = PartPose(s, fella, head).Pos;
+            var prop = s.SpawnProp(SandboxPropShape.Box, (headPos.X, headPos.Y, headPos.Z + 0.35f), (0.15f, 0.15f, 0.15f), density: 800f);
+            float propMass = s.BodyMass(prop, -1);
+            s.Poke(prop, -1, new BodyPoint(headPos.X, headPos.Y, headPos.Z + 0.35f), new BodyPoint(0f, 0f, -15f * propMass));
+
+            double minConsc = 1.0;
+            for (int t = 0; t < 30; t++)
+            {
+                s.Step();
+                double consc = s.GetFellaState(fella)!.Value.Consciousness;
+                if (consc < minConsc) minConsc = consc;
+            }
+            int refused = s.FellaPhysiologyRefused(fella);
+            var endSt = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p8 320 cuts + 15 m/s head impact: Refused={refused}, minConsc={minConsc:F3}, endConsc={endSt.Consciousness:F3}, dead={endSt.Dead}");
+            Check(refused == 0, $"BodyTouch starved after 320 cuts: Physiology.Refused={refused}");
+            Check(!endSt.Dead && minConsc <= 0.25, $"head concussion did not trigger after 320 cuts (minConsc={minConsc:F3}, dead={endSt.Dead})");
         }),
 
         ("sandbox p8: Pain and Strain decay to exact 0.0 after PainBox turns off", () =>

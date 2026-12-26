@@ -1164,8 +1164,68 @@ public partial class EditorSmoke : Godot.Node
         await Frames(1);
         Check(_editor.Camera.Basis.IsEqualApprox(camBasis1), "RMB-first chord pan changed camera Basis");
         Check(_editor.Camera.Position.DistanceTo(camPos1) > 0.05f, "RMB-first chord pan did not move camera");
+        Check(!_editor.Camera.IsDragging, "RMB-first chord pan left Camera.IsDragging active");
         Check(session.GetFellaState(fellaId)!.Value.Wounds == woundsBeforeChord,
             $"RMB-first chord pan triggered stray Knife cut");
+
+        // Order 3: Re-chord while LMB remains held (LMB down -> RMB down -> RMB up -> RMB down -> LMB up -> RMB up)
+        var camPos2 = _editor.Camera.Position;
+        var camBasis2 = _editor.Camera.Basis;
+        PushMouse(MouseButton.Left, true, airPt, maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Right, true, airPt, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        PushMouse(MouseButton.Right, false, airPt, maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Right, true, airPt, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        PushMotion(torsoScreen, MouseButtonMask.Left | MouseButtonMask.Right, relative: new Vector2(30f, -15f));
+        PushMouse(MouseButton.Left, false, torsoScreen, maskOverride: MouseButtonMask.Right);
+        Check(!_editor.Camera.IsDragging, "Re-chord LMB release left Camera.IsDragging active (swallowed before ChordPan release)");
+        PushMouse(MouseButton.Right, false, torsoScreen, maskOverride: 0);
+        await Frames(1);
+        Check(_editor.Camera.Basis.IsEqualApprox(camBasis2), "Re-chord pan changed camera Basis");
+        Check(_editor.Camera.Position.DistanceTo(camPos2) > 0.03f, "Re-chord pan did not move camera");
+        Check(session.GetFellaState(fellaId)!.Value.Wounds == woundsBeforeChord,
+            "Re-chord pan triggered stray Knife cut");
+
+        // Order 4: Shift+RMB -> LMB also enters ChordPan cleanly without stray Knife cut
+        var camPos3 = _editor.Camera.Position;
+        var camBasis3 = _editor.Camera.Basis;
+        PushMouse(MouseButton.Right, true, airPt, shift: true, maskOverride: MouseButtonMask.Right);
+        PushMouse(MouseButton.Left, true, torsoScreen, shift: true, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        PushMotion(torsoScreen + new Vector2(-25f, 15f), MouseButtonMask.Left | MouseButtonMask.Right, relative: new Vector2(-25f, 15f));
+        PushMouse(MouseButton.Left, false, torsoScreen + new Vector2(-25f, 15f), shift: true, maskOverride: MouseButtonMask.Right);
+        PushMouse(MouseButton.Right, false, torsoScreen + new Vector2(-25f, 15f), shift: true, maskOverride: 0);
+        await Frames(1);
+        Check(_editor.Camera.Basis.IsEqualApprox(camBasis3), "Shift+RMB -> LMB chord pan changed camera Basis");
+        Check(_editor.Camera.Position.DistanceTo(camPos3) > 0.03f, "Shift+RMB -> LMB chord pan did not move camera");
+        Check(!_editor.Camera.IsDragging, "Shift+RMB -> LMB chord pan left Camera.IsDragging active");
+        Check(session.GetFellaState(fellaId)!.Value.Wounds == woundsBeforeChord,
+            "Shift+RMB -> LMB chord pan triggered stray Knife cut");
+
+        // Order 5: Active Weld source pick and SelectMove Fella drag clear markers immediately on ChordPan cancel
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        InvokeCmd(ui, "cmd.tool.weld");
+        PushClick(torsoScreen);
+        await Frames(1);
+        Check(_editor.Markers.WeldSourceVisible, "Weld source highlight did not appear before chord cancel check");
+        PushMouse(MouseButton.Left, true, airPt, maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Right, true, airPt, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        Check(!_editor.Markers.WeldSourceVisible, "ChordPan cancel did not clear WeldSourceVisible immediately");
+        PushMouse(MouseButton.Right, false, airPt, maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Left, false, airPt, maskOverride: 0);
+        await Frames(1);
+
+        InvokeCmd(ui, "cmd.tool.select");
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        PushMouse(MouseButton.Left, true, torsoScreen, maskOverride: MouseButtonMask.Left);
+        await Frames(1);
+        var selBeforeDrag = _editor.Markers.SelectionPosition;
+        PushMotion(torsoScreen + new Vector2(80f, 0f), MouseButtonMask.Left, relative: new Vector2(80f, 0f));
+        Check(_editor.Markers.SelectionPosition.DistanceTo(selBeforeDrag) > 0.05f, "SelectMove Fella drag did not move SelectionPosition");
+        PushMouse(MouseButton.Right, true, torsoScreen + new Vector2(80f, 0f), maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        Check(_editor.Markers.SelectionPosition.DistanceTo(selBeforeDrag) < 0.001f,
+            "ChordPan cancel did not clear stale Fella drag highlight immediately");
+        PushMouse(MouseButton.Right, false, torsoScreen + new Vector2(80f, 0f), maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Left, false, torsoScreen + new Vector2(80f, 0f), maskOverride: 0);
+        await Frames(1);
 
         // 3. Severed Palm.Left welds cleanly to Torso via EditorTool.Weld UI flow + part-local highlight
         InvokeCmd(ui, "cmd.transport.reset");
