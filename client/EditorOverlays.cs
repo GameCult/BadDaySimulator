@@ -159,17 +159,17 @@ public partial class EditorOverlays : CanvasLayer
         if (st.Consciousness <= 0.25) return "...";
         if (st.AirHunger >= 0.45) return "Can't... breathe!";
         if (st.GoalId == ChamberBrain.CowerId) return "Too much! Stop it!";
-        if (st.GoalId == OfficeBrain.CalmId) return "Finally... quiet.";
         if (st.GoalId == OfficeBrain.RageId) return "Enough of this!";
-        if (st.GoalId == ChamberBrain.WithdrawId) return "Keep the money. I'm out.";
-        if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
-            return "Make it stop!";
         if (st.Analgesia > 0.25 && (st.Wounds > 0 || st.BloodLoss > 0.05))
             return "Wait... I don't feel that?";
+        if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
+            return "Make it stop!";
         if (st.Pain >= 0.20) return "Ow!! That hurts!";
         if (st.Arousal >= 0.50) return "So loud... my head...";
         if (st.Horny >= 0.40) return "Whoa... what's happening to me?";
         if (st.BloodLoss >= 0.15) return "Feeling dizzy...";
+        if (st.GoalId == OfficeBrain.CalmId) return "Finally... quiet.";
+        if (st.GoalId == ChamberBrain.WithdrawId) return "Keep the money. I'm out.";
 
         return st.Brain switch
         {

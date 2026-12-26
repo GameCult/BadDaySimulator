@@ -319,6 +319,7 @@ internal static class BodyTouch
         Span<double> worstBlunt = stackalloc double[partCount];
         double worstHeadExternalBlunt = 0.0;
         double worstHeadExternalSpeed = 0.0;
+        double worstHeadExternalImpulse = 0.0;
         var hits = facts.Hit;
         for (int i = 0; i < hits.Length; i++)
         {
@@ -341,6 +342,7 @@ internal static class BodyTouch
                 {
                     if (blunt > worstHeadExternalBlunt) worstHeadExternalBlunt = blunt;
                     if (hit.ApproachSpeed > worstHeadExternalSpeed) worstHeadExternalSpeed = hit.ApproachSpeed;
+                    if (hit.Impulse > worstHeadExternalImpulse) worstHeadExternalImpulse = hit.Impulse;
                 }
             }
 
@@ -351,6 +353,7 @@ internal static class BodyTouch
                 {
                     if (blunt > worstHeadExternalBlunt) worstHeadExternalBlunt = blunt;
                     if (hit.ApproachSpeed > worstHeadExternalSpeed) worstHeadExternalSpeed = hit.ApproachSpeed;
+                    if (hit.Impulse > worstHeadExternalImpulse) worstHeadExternalImpulse = hit.Impulse;
                 }
             }
         }
@@ -374,7 +377,7 @@ internal static class BodyTouch
                 if (brainLayer >= 0)
                 {
                     double brainDmg = worstHeadExternalBlunt * p.HeadBrainBluntShare;
-                    if (worstHeadExternalSpeed >= p.HeadFatalSpeedThreshold)
+                    if (worstHeadExternalSpeed >= p.HeadFatalSpeedThreshold && worstHeadExternalImpulse >= 25.0)
                         brainDmg = Math.Max(brainDmg, p.HeadFatalBrainSeverity);
                     if (brainDmg > 0.0)
                         physiology.AfflictRecycling(bruiseIndex, part, brainLayer, brainDmg);
