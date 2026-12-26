@@ -841,16 +841,20 @@ public sealed class SandboxSession : IDisposable
             }
         }
 
-        if (Mode == SandboxMode.Edit && connectedRopes > 0 &&
+        if (connectedRopes > 0 &&
             (_world.FreeParticleSlots < connectedRopes * RopeParticles ||
              _world.FreeDistanceSlots < connectedRopes * (RopeParticles - 1) ||
              _world.FreeAttachmentSlots < connectedRopes * 2))
         {
-            var setupEntity = FindSetupEntity(id)!;
-            setupEntity.SizeX = size.X; setupEntity.SizeY = size.Y; setupEntity.SizeZ = size.Z;
-            ClearLiveWorld();
-            BuildFromSetup();
-            return;
+            if (Mode == SandboxMode.Edit)
+            {
+                var setupEntity = FindSetupEntity(id)!;
+                setupEntity.SizeX = size.X; setupEntity.SizeY = size.Y; setupEntity.SizeZ = size.Z;
+                ClearLiveWorld();
+                BuildFromSetup();
+                return;
+            }
+            throw new InvalidOperationException($"Cannot resize '{id}' while paused: insufficient non-tombstoned rope slots for {connectedRopes} attached rope(s) until the simulation steps.");
         }
 
         for (int i = 0; i < connected.Count; i++)
