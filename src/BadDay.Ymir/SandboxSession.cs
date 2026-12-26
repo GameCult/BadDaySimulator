@@ -70,6 +70,7 @@ public sealed class SandboxSession : IDisposable
     public const int DefaultMaxJoints = 512;
     public const int DefaultMaxSensors = 64;
     public const int MaxRopes = 32;
+    private const int MaxRopeSlots = MaxRopes * 4;
     public const int RopeParticles = 12;
     public const int RopeMaterial = 2;
     public const double TickSeconds = BodyPainBox.TickSeconds;
@@ -78,6 +79,8 @@ public sealed class SandboxSession : IDisposable
     private const float RopeParticleRadius = 0.018f;
     private const float RopeParticleMass = 0.12f;
     private const float RopeCompliance = 1e-5f;
+    private const int RopeBreakGraceTicks = 4;
+    private const float RopeTensionAlpha = 0.15f;
 
     public const float DefaultGrabStiffness = 24f;
     public const float DefaultGrabDamping = 0.95f;
@@ -140,6 +143,8 @@ public sealed class SandboxSession : IDisposable
         public required Box3DSoaParticleHandle[] Particles;
         public required Box3DSoaConstraintHandle[] Distances;
         public required Box3DSoaConstraintHandle[] Attachments;
+        public int AgeTicks;
+        public float SmoothedTension;
     }
 
     private sealed class UserJointState
@@ -223,11 +228,11 @@ public sealed class SandboxSession : IDisposable
             jointCapacity: maxJoints,
             factCapacity: factCapacity,
             particles: new Box3DSoaParticleCapacities(
-                Particles: _bloodParameters.LiveCap + MaxRopes * RopeParticles,
-                Distances: MaxRopes * (RopeParticles - 1),
+                Particles: _bloodParameters.LiveCap + MaxRopeSlots * RopeParticles,
+                Distances: MaxRopeSlots * (RopeParticles - 1),
                 Bends: 0,
-                Attachments: MaxRopes * 2,
-                Tethers: 1024,
+                Attachments: MaxRopeSlots * 2,
+                Tethers: Math.Max(1024, MaxRopeSlots * 32),
                 Materials: Math.Max(_bloodParameters.Material + 1, RopeMaterial + 1),
                 Fluid: _bloodParameters.LiveCap,
                 Wets: _bloodParameters.WetLanes,
@@ -825,15 +830,31 @@ public sealed class SandboxSession : IDisposable
 
         // Detach live user joints referencing this prop, rebuild body, then reattach.
         var connected = new List<SandboxJointDef>();
+        int connectedRopes = 0;
         for (int i = _jointOrder.Count - 1; i >= 0; i--)
         {
             string jid = _jointOrder[i];
             if (_joints.TryGetValue(jid, out var j) && (j.Def.EntityAId == id || j.Def.EntityBId == id))
             {
                 connected.Add(j.Def.Clone());
-                RemoveUserJointInternal(jid, updateSetup: false);
+                if (j.Rope is not null) connectedRopes++;
             }
         }
+
+        if (Mode == SandboxMode.Edit && connectedRopes > 0 &&
+            (_world.FreeParticleSlots < connectedRopes * RopeParticles ||
+             _world.FreeDistanceSlots < connectedRopes * (RopeParticles - 1) ||
+             _world.FreeAttachmentSlots < connectedRopes * 2))
+        {
+            var setupEntity = FindSetupEntity(id)!;
+            setupEntity.SizeX = size.X; setupEntity.SizeY = size.Y; setupEntity.SizeZ = size.Z;
+            ClearLiveWorld();
+            BuildFromSetup();
+            return;
+        }
+
+        for (int i = 0; i < connected.Count; i++)
+            RemoveUserJointInternal(connected[i].Id, updateSetup: false);
 
         bool frozen = prop.Def.Frozen;
         if (frozen) UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
@@ -1494,6 +1515,7 @@ public sealed class SandboxSession : IDisposable
         _blood.BeforeStep(ReadOnlySpan<double>.Empty, TickSeconds);
         _world.Step((float)TickSeconds, SeatedPuppet.Substeps);
         _blood.AfterStep();
+        _ropeSlotsDirty = false;
 
         var overloads = _world.Facts.Overloads;
         for (int i = 0; i < overloads.Length; i++)
@@ -1513,6 +1535,11 @@ public sealed class SandboxSession : IDisposable
         {
             string jid = _jointOrder[i];
             if (!_joints.TryGetValue(jid, out var uj) || uj.Rope is not { } rope) continue;
+            if (rope.AgeTicks < RopeBreakGraceTicks)
+            {
+                rope.AgeTicks++;
+                continue;
+            }
             if (!float.IsFinite(uj.Def.BreakForce)) continue;
             float maxTension = 0f;
             var dv = _world.View;
@@ -1526,7 +1553,8 @@ public sealed class SandboxSession : IDisposable
                     if (ten > maxTension) maxTension = ten;
                 }
             }
-            if (maxTension >= uj.Def.BreakForce)
+            rope.SmoothedTension += (maxTension - rope.SmoothedTension) * RopeTensionAlpha;
+            if (rope.SmoothedTension >= uj.Def.BreakForce)
             {
                 RemoveUserJointInternal(jid, updateSetup: false);
                 _events.Enqueue(new SandboxEvent(tick, jid, TickEvents.None, jid));
@@ -2075,18 +2103,37 @@ public sealed class SandboxSession : IDisposable
                 throw new ArgumentException($"Rope '{def.Id}' cannot attach '{def.EntityAId}' to the same body.");
         }
 
-        int laneA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
-        int? laneB = def.EntityBId is not null ? ResolveJointBodyLane(def.EntityBId, def.PartBIndex ?? -1) : null;
-        if (laneB is { } lb && lb == laneA)
-            throw new ArgumentException("Rope cannot attach a body to itself.");
+        int liveRopes = 0;
+        foreach (var j in _joints.Values)
+            if (j.Rope is not null) liveRopes++;
+        if (liveRopes >= MaxRopes)
+        {
+            throw new InvalidOperationException(
+                $"Rope capacity full (MaxRopes={MaxRopes}, live={liveRopes}).");
+        }
 
         if (_world.FreeParticleSlots < RopeParticles ||
             _world.FreeDistanceSlots < RopeParticles - 1 ||
             _world.FreeAttachmentSlots < 2)
         {
-            throw new InvalidOperationException(
-                $"Rope capacity full (MaxRopes={MaxRopes}, free particles={_world.FreeParticleSlots}, distances={_world.FreeDistanceSlots}, attachments={_world.FreeAttachmentSlots}).");
+            if (Mode == SandboxMode.Edit)
+            {
+                ClearLiveWorld();
+                BuildFromSetup();
+            }
+            if (_world.FreeParticleSlots < RopeParticles ||
+                _world.FreeDistanceSlots < RopeParticles - 1 ||
+                _world.FreeAttachmentSlots < 2)
+            {
+                throw new InvalidOperationException(
+                    $"Rope capacity full (MaxRopes={MaxRopes}, live={liveRopes}, free particles={_world.FreeParticleSlots}, distances={_world.FreeDistanceSlots}, attachments={_world.FreeAttachmentSlots}).");
+            }
         }
+
+        int laneA = ResolveJointBodyLane(def.EntityAId, def.PartAIndex);
+        int? laneB = def.EntityBId is not null ? ResolveJointBodyLane(def.EntityBId, def.PartBIndex ?? -1) : null;
+        if (laneB is { } lb && lb == laneA)
+            throw new ArgumentException("Rope cannot attach a body to itself.");
 
         var v = _world.View;
         var worldA = (X: def.AnchorX, Y: def.AnchorY, Z: def.AnchorZ);

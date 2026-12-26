@@ -4580,6 +4580,117 @@ public static class Program
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
             }
         }),
+
+        ("sandbox p9: Edit-mode delete+replace and SetPropSize at MaxRopes keep all 32 ropes live without tombstone exhaustion", () =>
+        {
+            using var s = new SandboxSession();
+            var prop = s.SpawnProp(SandboxPropShape.Box, (0f, 1.0f, 0f), (0.2f, 0.2f, 0.2f), frozen: true);
+            var ropeIds = new List<string>(SandboxSession.MaxRopes);
+            for (int r = 0; r < SandboxSession.MaxRopes; r++)
+                ropeIds.Add(s.CreateJoint(SandboxJointKind.Rope, prop, -1, null, null, (0f, 1.0f, 0f), anchorB: (0f, 2.0f, 0f)));
+
+            bool capThrew = false;
+            try { s.CreateJoint(SandboxJointKind.Rope, prop, -1, null, null, (0f, 1.0f, 0f), anchorB: (0f, 2.0f, 0f)); }
+            catch (InvalidOperationException) { capThrew = true; }
+            Check(capThrew, "33rd live rope did not throw InvalidOperationException");
+
+            // Delete 1 of 32 in Edit mode and add a replacement on the same step_count
+            Check(s.RemoveJoint(ropeIds[0]), "RemoveJoint failed in Edit mode");
+            string replacement = s.CreateJoint(SandboxJointKind.Rope, prop, -1, null, null, (0f, 1.0f, 0f), anchorB: (0f, 2.0f, 0f));
+            Check(!string.IsNullOrEmpty(replacement) && s.Joints.Count == SandboxSession.MaxRopes,
+                $"Edit-mode replacement failed (joints={s.Joints.Count})");
+
+            // SetPropSize on prop attached to 32 ropes reattaches all 32 cleanly across repeated Edit resizes and in Pause
+            for (int resize = 0; resize < 5; resize++)
+            {
+                float sz = 0.25f + 0.05f * resize;
+                s.SetPropSize(prop, (sz, sz, sz));
+                Check(s.Joints.Count == SandboxSession.MaxRopes && s.ExportScene().Joints.Count == SandboxSession.MaxRopes,
+                    $"SetPropSize resize {resize} lost ropes (live={s.Joints.Count}, setup={s.ExportScene().Joints.Count})");
+            }
+            s.Play();
+            s.Step();
+            s.Pause();
+            s.SetPropSize(prop, (0.4f, 0.4f, 0.4f));
+            Check(s.Joints.Count == SandboxSession.MaxRopes && s.ExportScene().Joints.Count == SandboxSession.MaxRopes,
+                $"SetPropSize in Pause lost ropes (live={s.Joints.Count}, setup={s.ExportScene().Joints.Count})");
+
+            Span<BodyPoint> pts = stackalloc BodyPoint[SandboxSession.RopeParticles];
+            foreach (var j in s.Joints)
+                Check(s.TryGetRopePoints(j.Id, pts, out int ptCount) && ptCount == SandboxSession.RopeParticles,
+                    $"TryGetRopePoints failed after SetPropSize for '{j.Id}'");
+        }),
+
+        ("sandbox p9: hanging Fella rope BreakForce=2000 survives tick-1 XPBD settle spike while BreakForce=500 snaps after grace window", () =>
+        {
+            // 1. BreakForce=2000 N survives initial settle and holds 70 kg Fella past tick 60 (Pelvis and Palm)
+            foreach (string partName in new[] { "Pelvis", "Palm" })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                int partIdx = partName == "Pelvis"
+                    ? SeatedPuppet.Plan.PartIndex("Pelvis")
+                    : SeatedPuppet.Plan.PartIndex(partName, Lodur.Side.Left);
+                var p0 = PartPose(s, fella, partIdx).Pos;
+                var anchorWorld = (p0.X, p0.Y + 1.0f, p0.Z);
+                s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    partIdx,
+                    null,
+                    null,
+                    (p0.X, p0.Y, p0.Z),
+                    anchorB: anchorWorld,
+                    breakForce: 2000f);
+
+                s.Play();
+                int snappedAt2k = -1;
+                var ev2k = new SandboxEvent[16];
+                for (int t = 1; t <= 120; t++)
+                {
+                    s.Step();
+                    int n = s.DrainEvents(ev2k);
+                    for (int i = 0; i < n; i++)
+                        if (ev2k[i].BrokenJointId is not null && snappedAt2k < 0) snappedAt2k = t;
+                }
+                var pEnd = PartPose(s, fella, partIdx).Pos;
+                Check(s.Joints.Count == 1 && pEnd.Y > 1.0f,
+                    $"BreakForce=2000 ({partName}) rope broke or dropped (snappedAt={snappedAt2k}, joints={s.Joints.Count}, y={pEnd.Y:F3})");
+            }
+
+            // 2. BreakForce=500 N holds during 4-tick settle window and snaps under sustained ~750-850 N load after grace
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+                var p0 = PartPose(s, fella, pelvis).Pos;
+                var anchorWorld = (p0.X, p0.Y + 1.0f, p0.Z);
+                string ropeId = s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    pelvis,
+                    null,
+                    null,
+                    (p0.X, p0.Y, p0.Z),
+                    anchorB: anchorWorld,
+                    breakForce: 500f);
+
+                s.Play();
+                int snappedAt = -1;
+                var evBuf = new SandboxEvent[16];
+                for (int t = 1; t <= 120 && snappedAt < 0; t++)
+                {
+                    s.Step();
+                    int n = s.DrainEvents(evBuf);
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (evBuf[i].BrokenJointId == ropeId) snappedAt = t;
+                    }
+                }
+                Check(snappedAt > 4 && s.Joints.Count == 0,
+                    $"BreakForce=500 rope expected to snap after 4-tick settle window (snappedAt={snappedAt}, joints={s.Joints.Count})");
+            }
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
