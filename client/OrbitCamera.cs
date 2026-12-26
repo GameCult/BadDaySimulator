@@ -94,7 +94,7 @@ public partial class OrbitCamera : Camera3D
 
     public override void _UnhandledInput(InputEvent e)
     {
-        if (RightButtonOrbit && _swallowButton is { } sb)
+        if (RightButtonOrbit && _drag is null && _swallowButton is { } sb)
         {
             if (e is InputEventMouseButton { Pressed: false } swallowedRel && swallowedRel.ButtonIndex == sb)
             {
@@ -124,16 +124,23 @@ public partial class OrbitCamera : Camera3D
                 break;
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } chordLeft
                 when RightButtonOrbit && !chordLeft.AltPressed && !chordLeft.CtrlPressed
-                     && _drag is { Gesture: Gesture.Orbit, Button: MouseButton.Right, ChordPan: false }:
+                     && (_drag is { Gesture: Gesture.Orbit or Gesture.Pan, Button: MouseButton.Right, ChordPan: false }
+                         || (_drag is null && _swallowButton == MouseButton.Right && (chordLeft.ButtonMask & MouseButtonMask.Right) != 0)):
+                _swallowButton = null;
                 OnChordPanStart?.Invoke();
-                _drag = new Drag(Gesture.Pan, MouseButton.Left, ViewCentre, _drag.Value.Reverse, ChordPan: true);
+                float reverse = _drag?.Reverse ?? (Basis.Y.Dot(Vector3.Up) < 0 ? -1f : 1f);
+                _drag = new Drag(Gesture.Pan, MouseButton.Left, ViewCentre, reverse, ChordPan: true);
                 Handle();
                 break;
             case InputEventMouseButton { Pressed: true } press when _drag is null || StaleDrag(press.ButtonMask):
                 if (RightButtonOrbit && press.ButtonIndex == MouseButton.Right && !press.AltPressed && !press.CtrlPressed)
                 {
                     bool chord = (press.ButtonMask & MouseButtonMask.Left) != 0;
-                    if (chord) OnChordPanStart?.Invoke();
+                    if (chord)
+                    {
+                        _swallowButton = null;
+                        OnChordPanStart?.Invoke();
+                    }
                     var gesture = chord || press.ShiftPressed ? Gesture.Pan : Gesture.Orbit;
                     var pivot = gesture == Gesture.Orbit ? Pivot?.Invoke() ?? ViewCentre : ViewCentre;
                     _drag = new Drag(gesture, MouseButton.Right, pivot, Basis.Y.Dot(Vector3.Up) < 0 ? -1f : 1f, ChordPan: chord);

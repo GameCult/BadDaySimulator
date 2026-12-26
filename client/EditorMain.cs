@@ -564,16 +564,7 @@ public partial class EditorMain : Node3D
 
     public void SetTool(EditorTool tool)
     {
-        if (_grabbing)
-        {
-            _session?.EndGrab();
-            _grabbing = false;
-        }
-        EndKnifeDrag();
-        _dragEntityId = null;
-        _fellaDragDelta = Vector3.Zero;
-        _weldSourceEntityId = null;
-        _weldSourcePartIndex = -1;
+        CancelInteractions();
 
         Tool = tool;
         if (tool == EditorTool.Knife)
@@ -581,7 +572,6 @@ public partial class EditorMain : Node3D
         else
             Input.SetCustomMouseCursor(null);
 
-        SyncMarkersOnly();
         _ui.Refresh();
         SetStatus($"Tool: {tool}");
     }
@@ -1660,6 +1650,7 @@ public partial class EditorMain : Node3D
         _fellaDragDelta = Vector3.Zero;
         _weldSourceEntityId = null;
         _weldSourcePartIndex = -1;
+        SyncMarkersOnly();
     }
 
     private void EnsureValidSelection()
