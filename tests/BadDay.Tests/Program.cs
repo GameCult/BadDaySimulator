@@ -2455,7 +2455,7 @@ public static class Program
                 new() { Id = "j-pain-a", EntityAId = "pain-1", PartAIndex = -1 },
                 new() { Id = "j-emit-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = emitterId, PartBIndex = -1 },
                 new() { Id = "j-self-prop", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "prop-1", PartBIndex = -1 },
-                new() { Id = "j-self-fella", EntityAId = "fella-1", PartAIndex = 0, EntityBId = "fella-1", PartBIndex = 2 },
+                new() { Id = "j-self-fella", EntityAId = "fella-1", PartAIndex = 0, EntityBId = "fella-1", PartBIndex = 0 },
                 new() { Id = "j-fella-neg-a", EntityAId = "fella-1", PartAIndex = -1 },
                 new() { Id = "j-fella-oob-a", EntityAId = "fella-1", PartAIndex = 19 },
                 new() { Id = "j-fella-null-b", EntityAId = "prop-1", PartAIndex = -1, EntityBId = "fella-1", PartBIndex = null },
@@ -4056,6 +4056,229 @@ public static class Program
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Console.WriteLine($"  p7 steady-state balance 1000 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"p7 steady-state balance allocated {allocated} bytes over 1000 ticks");
+        }),
+
+        ("sandbox p8: 320 repeated knife cuts succeed with 0 steady-state alloc", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            s.Play();
+            for (int t = 0; t < 10; t++) s.Step();
+
+            var pos = PartPose(s, fella, lowerArmL).Pos;
+            var hit = s.Raycast(new BodyPoint(pos.X + 0.5f, pos.Y, pos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(hit is { PartIndex: var pIdx } && pIdx == lowerArmL, "raycast missed LowerArm.Left");
+
+            for (int c = 0; c < 320; c++)
+            {
+                if (c == 20)
+                {
+                    long cutBefore = GC.GetAllocatedBytesForCurrentThread();
+                    for (; c < 320; c++)
+                    {
+                        if (!s.Wound(fella, lowerArmL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife))
+                            throw new InvalidOperationException($"cut {c} was refused");
+                    }
+                    long cutAlloc = GC.GetAllocatedBytesForCurrentThread() - cutBefore;
+                    Console.WriteLine($"  p8 cuts 20..319 allocated: {cutAlloc} bytes");
+                    Check(cutAlloc == 0, $"cuts 20..319 allocated {cutAlloc} bytes");
+                    break;
+                }
+                if (!s.Wound(fella, lowerArmL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife))
+                    throw new InvalidOperationException($"cut {c} was refused");
+            }
+            Check(s.GetFellaState(fella)!.Value.Wounds == 320,
+                $"expected Wounds == 320, got {s.GetFellaState(fella)!.Value.Wounds}");
+
+            for (int t = 0; t < 240; t++) s.Step();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 240; t++) s.Step();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"  p8 320 cuts steady-state 240 ticks allocated: {allocated} bytes");
+            Check(allocated == 0, $"steady-state after 320 cuts allocated {allocated} bytes");
+        }),
+
+        ("sandbox p8: Pain and Strain decay to exact 0.0 after PainBox turns off", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Chamber, restrained: true);
+            var pb = s.SpawnPainBox((0f, 1.15f, 0f), (0.6f, 0.8f, 0.6f), intensity: 1.0);
+            s.Play();
+            for (int t = 0; t < 360; t++) s.Step();
+            var hot = s.GetFellaState(fella)!.Value;
+            Check(hot.Pain > 0.1 && hot.Strain > 0.05,
+                $"expected Pain>0.1 & Strain>0.05 under PainBox, got Pain={hot.Pain:F4}, Strain={hot.Strain:F4}");
+
+            s.SetPainBoxIntensity(pb, 0.0);
+            for (int t = 0; t < 120 * 210; t++)
+            {
+                s.Step();
+                var cur = s.GetFellaState(fella)!.Value;
+                if (cur.Pain == 0.0 && cur.Strain == 0.0 && cur.Arousal == 0.0) break;
+            }
+            var quiet = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p8 quiet decay: Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}");
+            Check(quiet.Pain == 0.0 && quiet.Strain == 0.0 && quiet.Arousal == 0.0,
+                $"expected exact 0.0 after quiet decay, got Pain={quiet.Pain}, Strain={quiet.Strain}, Arousal={quiet.Arousal}");
+        }),
+
+        ("sandbox p8: BloodLoss death zeroes all non-BloodLoss bars while BloodLoss >= 1.0", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            var pb = s.SpawnPainBox((0f, 1.15f, 0f), (0.6f, 0.8f, 0.6f), intensity: 0.9);
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+            s.Play();
+            for (int t = 0; t < 10; t++) s.Step();
+
+            foreach (int part in new[] { head, torso, thighL })
+            {
+                var pt = PartPose(s, fella, part).Pos;
+                var hit = s.Raycast(new BodyPoint(pt.X, pt.Y, pt.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hit is { PartIndex: var pi } && pi == part)
+                {
+                    for (int c = 0; c < 4; c++)
+                        s.Wound(fella, part, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                }
+            }
+
+            bool died = false;
+            for (int t = 0; t < 120 * 240; t++)
+            {
+                s.Step();
+                if (s.GetFellaState(fella)!.Value.Dead)
+                {
+                    s.SetPainBoxIntensity(pb, 0.0);
+                    s.Step();
+                    died = true;
+                    break;
+                }
+            }
+            var st = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p8 death state: Dead={st.Dead}, Cause={st.DeathCause}, BloodLoss={st.BloodLoss:F3}, Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
+            Check(died && st.Dead && st.DeathCause == Lodur.DeathCause.BloodLoss,
+                $"expected BloodLoss death, got Dead={st.Dead}, Cause={st.DeathCause}");
+            Check(st.BloodLoss >= 1.0, $"expected BloodLoss >= 1.0, got {st.BloodLoss}");
+            Check(st.Pain == 0.0 && st.Strain == 0.0 && st.Arousal == 0.0 && st.Will == 0.0 &&
+                  st.Resolve == 0.0 && st.AirHunger == 0.0 && st.Consciousness == 0.0,
+                $"death left non-zero bar: Pain={st.Pain}, Strain={st.Strain}, Arousal={st.Arousal}, Will={st.Will}, Resolve={st.Resolve}, AirHunger={st.AirHunger}, Consc={st.Consciousness}");
+        }),
+
+        ("sandbox p8: severed Head and LowerArm stop rolling (|w| < 0.05 rad/s) within 3 s on ground", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            int elbowL = SeatedPuppet.Plan.JointIndex("Elbow", Lodur.Side.Left);
+            s.Play();
+            for (int t = 0; t < 20; t++) s.Step();
+
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << neckJoint)) == 0u; k++)
+            {
+                var hp = PartPose(s, fella, head).Pos;
+                var hit = s.Raycast(new BodyPoint(hp.X, hp.Y - 0.04f, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hit is { PartIndex: var pi } && pi == head)
+                    s.Wound(fella, head, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << elbowL)) == 0u; k++)
+            {
+                var ap = PartPose(s, fella, lowerArmL).Pos;
+                var hit = s.Raycast(new BodyPoint(ap.X + 0.5f, ap.Y, ap.Z), new BodyPoint(-1f, 0f, 0f));
+                if (hit is { PartIndex: var pi } && pi == lowerArmL)
+                    s.Wound(fella, lowerArmL, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            uint mask = s.SeveredJointMask(fella);
+            Check((mask & (1u << neckJoint)) != 0u && (mask & (1u << elbowL)) != 0u,
+                $"expected Neck & Elbow.Left severed (mask=0x{mask:X})");
+
+            // Let severed parts settle onto the ground, then spin them tangentially and verify damping settles |w| < 0.05 within 3 s.
+            for (int t = 0; t < 240; t++) s.Step();
+            var headPos = PartPose(s, fella, head).Pos;
+            var armPos = PartPose(s, fella, lowerArmL).Pos;
+            s.Poke(fella, head, new BodyPoint(headPos.X, headPos.Y + 0.06f, headPos.Z), new BodyPoint(8f, 0f, 0f));
+            s.Poke(fella, lowerArmL, new BodyPoint(armPos.X, armPos.Y + 0.04f, armPos.Z), new BodyPoint(0f, 0f, 6f));
+
+            for (int t = 0; t < 360; t++) s.Step();
+            var v = s.View;
+            int headLane = PartLane(s, fella, head);
+            int armLane = PartLane(s, fella, lowerArmL);
+            float hw = MathF.Sqrt(v.AngularVelocityX[headLane] * v.AngularVelocityX[headLane] + v.AngularVelocityY[headLane] * v.AngularVelocityY[headLane] + v.AngularVelocityZ[headLane] * v.AngularVelocityZ[headLane]);
+            float aw = MathF.Sqrt(v.AngularVelocityX[armLane] * v.AngularVelocityX[armLane] + v.AngularVelocityY[armLane] * v.AngularVelocityY[armLane] + v.AngularVelocityZ[armLane] * v.AngularVelocityZ[armLane]);
+            Console.WriteLine($"  p8 severed ground angular speeds after 3s: Head={hw:F4}, LowerArm.L={aw:F4}");
+            Check(hw < 0.05f && aw < 0.05f, $"severed parts kept rolling: Head={hw:F4}, LowerArm.L={aw:F4}");
+        }),
+
+        ("sandbox p8: intact same-Fella weld throws while severed Palm.Left <-> Torso and Head <-> Crate welds succeed", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+            var crate = s.SpawnProp(SandboxPropShape.Box, (0.6f, 0.5f, 0f), (0.2f, 0.2f, 0.2f));
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+            int wristL = SeatedPuppet.Plan.JointIndex("Wrist", Lodur.Side.Left);
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+
+            bool threwIntact = false;
+            try
+            {
+                s.CreateJoint(SandboxJointKind.Weld, fella, palmL, fella, torso, (0f, 1f, 0f));
+            }
+            catch (ArgumentException)
+            {
+                threwIntact = true;
+            }
+            Check(threwIntact, "intact same-Fella Palm.Left <-> Torso weld did not throw");
+
+            s.Play();
+            for (int t = 0; t < 15; t++) s.Step();
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << wristL)) == 0u; k++)
+            {
+                var pp = PartPose(s, fella, palmL).Pos;
+                var hit = s.Raycast(new BodyPoint(pp.X + 0.4f, pp.Y, pp.Z), new BodyPoint(-1f, 0f, 0f));
+                if (hit is { PartIndex: var pi } && pi == palmL)
+                    s.Wound(fella, palmL, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << neckJoint)) == 0u; k++)
+            {
+                var hp = PartPose(s, fella, head).Pos;
+                var hit = s.Raycast(new BodyPoint(hp.X, hp.Y - 0.04f, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hit is { PartIndex: var pi } && pi == head)
+                    s.Wound(fella, head, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            uint mask = s.SeveredJointMask(fella);
+            Check((mask & (1u << wristL)) != 0u && (mask & (1u << neckJoint)) != 0u,
+                $"expected Wrist.Left & Neck severed (mask=0x{mask:X})");
+
+            // Connected parts in the same limb component must still reject self-weld.
+            bool threwConnected = false;
+            try
+            {
+                s.CreateJoint(SandboxJointKind.Weld, fella, lowerArmL, fella, upperArmL, (0f, 1f, 0f));
+            }
+            catch (ArgumentException)
+            {
+                threwConnected = true;
+            }
+            Check(threwConnected, "connected LowerArm.Left <-> UpperArm.Left weld did not throw");
+
+            var palmPos = PartPose(s, fella, palmL).Pos;
+            string jSelf = s.CreateJoint(SandboxJointKind.Weld, fella, palmL, fella, torso, (palmPos.X, palmPos.Y, palmPos.Z));
+            var headPos = PartPose(s, fella, head).Pos;
+            string jCrate = s.CreateJoint(SandboxJointKind.Weld, fella, head, crate, null, (headPos.X, headPos.Y, headPos.Z));
+            Check(!string.IsNullOrEmpty(jSelf) && !string.IsNullOrEmpty(jCrate),
+                "severed Palm.Left <-> Torso or Head <-> Crate weld returned empty joint id");
         }),
     };
 

@@ -1068,6 +1068,203 @@ public partial class EditorSmoke : Godot.Node
         Check(audio.AmbientSlotCount == 0, $"Final Reset left {audio.AmbientSlotCount} ambient slots");
         CheckZeroGodotControls(ui);
         Check(Count(_editor, n => n is Light3D) == 0, "P4 checks left a Light3D in Editor scene");
+
+        await CheckP8InboxPolishAsync(ui);
+    }
+
+    private async Task CheckP8InboxPolishAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+        var audio = _editor.Audio;
+
+        // 1. Visual emitter: 0 audio, Audio->Visual stops audio, particles + ps1_spot_* strobe aimed at Fella head, 0 Light3D
+        InvokeCmd(ui, "cmd.scene.preset", captures: new[] { new CapturedInput(ui.PresetSelectHandle.Id, new ChoiceValue("preset:chamber")) });
+        await Frames(2);
+        var fellaId = session.Entities.First(e => e.Kind == SandboxEntityKind.Fella).Id;
+        var visId = _editor.SpawnEmitterAsset(Channel.Visual)!;
+        _editor.SetEntityTransform(visId, new Vector3(0f, 1.9f, 1.2f));
+        _editor.SetEmitterIntensity(visId, 0.8);
+        var audId = _editor.SpawnEmitterAsset(Channel.Audio)!;
+        _editor.SetEntityTransform(audId, new Vector3(-1.0f, 1.4f, 0.5f));
+        _editor.SetEmitterIntensity(audId, 0.5);
+        await Frames(2);
+        Check(_editor.Markers.HasVisualFixture(visId), "Visual emitter missing hooded directional fixture");
+        Check(_editor.Markers.SpotEnergy == 0f, $"Visual emitter SpotEnergy should be 0 in Edit, got {_editor.Markers.SpotEnergy}");
+        Check(_editor.Markers.VisualParticleCount(visId) == 0, "Visual emitter particles should be 0 in Edit");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(4);
+        await Frames(2);
+        Check(audio.IsAmbientPlaying(audId), "Audio emitter did not play in Play mode");
+        Check(!audio.IsAmbientPlaying(visId), "Visual emitter spawned an ambient audio slot");
+        Check(_editor.Markers.VisualParticleCount(visId) == 16,
+            $"Visual emitter particle count={_editor.Markers.VisualParticleCount(visId)}, expected 16");
+        Check(_editor.Markers.SpotEnergy > 0f, $"Visual emitter SpotEnergy should be > 0 in Play, got {_editor.Markers.SpotEnergy}");
+        var headPos = session.GetFellaState(fellaId)!.Value.Head;
+        var expectedAim = (new Vector3(headPos.X, headPos.Y, headPos.Z) - new Vector3(0f, 1.9f, 1.2f)).Normalized();
+        Check(_editor.Markers.SpotDirection.Dot(expectedAim) > 0.99f,
+            $"Visual emitter SpotDirection={_editor.Markers.SpotDirection} not aimed at Fella head ({expectedAim})");
+        Check(Count(_editor, n => n is Light3D) == 0, "Visual emitter added a Light3D node");
+
+        // Audio -> Visual switch stops audio immediately and builds hooded fixture
+        _editor.SetEmitterChannel(audId, Channel.Visual);
+        await Frames(2);
+        Check(!audio.IsAmbientPlaying(audId), "Audio->Visual switch did not stop ambient audio immediately");
+        Check(_editor.Markers.HasVisualFixture(audId), "Audio->Visual switch did not build hooded visual fixture");
+
+        // Pause zeroes strobe energy and particles
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await Frames(2);
+        Check(_editor.Markers.SpotEnergy == 0f, $"Visual emitter SpotEnergy should be 0 when paused, got {_editor.Markers.SpotEnergy}");
+        Check(_editor.Markers.VisualParticleCount(visId) == 0, "Visual emitter particles should be 0 when paused");
+
+        // Resume Play then silence both Visual emitters
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(2);
+        await Frames(2);
+        Check(_editor.Markers.SpotEnergy > 0f, "Visual emitter SpotEnergy did not resume on Play");
+        session.SetEmitterIntensity(visId, 0.0);
+        session.SetEmitterIntensity(audId, 0.0);
+        await Frames(2);
+        Check(_editor.Markers.SpotEnergy == 0f && _editor.Markers.VisualParticleCount(visId) == 0,
+            "Silenced Visual emitter still driving strobe or particles");
+
+        // 2. LMB+RMB chord pan in both arrival orders without triggering Knife cuts or Grab, and swallowing trailing release
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        InvokeCmd(ui, "cmd.tool.knife");
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        var airPt = new Vector2(260f, 360f);
+        int woundsBeforeChord = session.GetFellaState(fellaId)!.Value.Wounds;
+
+        // Order 1: LMB down -> RMB down -> drag across torso -> RMB up -> LMB up
+        var camPos0 = _editor.Camera.Position;
+        var camBasis0 = _editor.Camera.Basis;
+        PushMouse(MouseButton.Left, true, airPt, maskOverride: MouseButtonMask.Left);
+        PushMouse(MouseButton.Right, true, airPt, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        PushMotion(torsoScreen, MouseButtonMask.Left | MouseButtonMask.Right, relative: new Vector2(45f, -25f));
+        PushMouse(MouseButton.Right, false, torsoScreen, maskOverride: MouseButtonMask.Left);
+        PushMotion(torsoScreen + new Vector2(10f, 0f), MouseButtonMask.Left, relative: new Vector2(10f, 0f));
+        PushMouse(MouseButton.Left, false, torsoScreen + new Vector2(10f, 0f), maskOverride: 0);
+        await Frames(1);
+        Check(_editor.Camera.Basis.IsEqualApprox(camBasis0), "LMB-first chord pan changed camera Basis");
+        Check(_editor.Camera.Position.DistanceTo(camPos0) > 0.05f, "LMB-first chord pan did not move camera");
+        Check(session.GetFellaState(fellaId)!.Value.Wounds == woundsBeforeChord,
+            $"LMB-first chord pan triggered stray Knife cut ({woundsBeforeChord} -> {session.GetFellaState(fellaId)!.Value.Wounds})");
+
+        // Order 2: RMB down -> LMB down -> drag -> LMB up -> RMB up
+        var camPos1 = _editor.Camera.Position;
+        var camBasis1 = _editor.Camera.Basis;
+        PushMouse(MouseButton.Right, true, airPt, maskOverride: MouseButtonMask.Right);
+        PushMouse(MouseButton.Left, true, airPt, maskOverride: MouseButtonMask.Left | MouseButtonMask.Right);
+        PushMotion(airPt + new Vector2(-40f, 20f), MouseButtonMask.Left | MouseButtonMask.Right, relative: new Vector2(-40f, 20f));
+        PushMouse(MouseButton.Left, false, airPt + new Vector2(-40f, 20f), maskOverride: MouseButtonMask.Right);
+        PushMouse(MouseButton.Right, false, airPt + new Vector2(-40f, 20f), maskOverride: 0);
+        await Frames(1);
+        Check(_editor.Camera.Basis.IsEqualApprox(camBasis1), "RMB-first chord pan changed camera Basis");
+        Check(_editor.Camera.Position.DistanceTo(camPos1) > 0.05f, "RMB-first chord pan did not move camera");
+        Check(session.GetFellaState(fellaId)!.Value.Wounds == woundsBeforeChord,
+            $"RMB-first chord pan triggered stray Knife cut");
+
+        // 3. Severed Palm.Left welds cleanly to Torso via EditorTool.Weld UI flow + part-local highlight
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+        int wristL = SeatedPuppet.Plan.JointIndex("Wrist", Lodur.Side.Left);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(2);
+        for (int k = 0; k < 10 && (session.SeveredJointMask(fellaId) & (1u << wristL)) == 0u; k++)
+        {
+            var pp = _editor.Bodies.EntityPoseOf(fellaId, palmL)!.Value.Origin;
+            var ray = session.Raycast(new BodyPoint(pp.X + 0.4f, pp.Y, pp.Z), new BodyPoint(-1f, 0f, 0f));
+            if (ray is { PartIndex: var pi } && pi == palmL)
+                session.Wound(fellaId, palmL, ray.Value.Point, ray.Value.Normal, WoundTool.Knife);
+            await PhysicsFrames(2);
+        }
+        Check((session.SeveredJointMask(fellaId) & (1u << wristL)) != 0u, "Wrist.Left did not sever for Weld UI check");
+
+        // Pause so limbs hold still for screen projection + click
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await Frames(2);
+        InvokeCmd(ui, "cmd.tool.weld");
+        var palmPose = _editor.Bodies.EntityPoseOf(fellaId, palmL)!.Value;
+        var palmScreen = _editor.Camera.UnprojectPosition(palmPose * new Vector3(0.014f, 0f, -0.02f));
+        torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
+        int jointsBeforeWeld = session.Joints.Count;
+        PushClick(palmScreen);
+        await Frames(1);
+        Check(_editor.Markers.WeldSourceVisible, "Weld source highlight not visible after picking severed Palm.Left");
+        Check(_editor.Markers.WeldSourcePosition.DistanceTo(palmPose.Origin) < 0.12f,
+            $"Weld source highlight {_editor.Markers.WeldSourcePosition} did not center on Palm.Left {palmPose.Origin}");
+        Check(_editor.Markers.WeldSourceScale.X < 0.30f,
+            $"Weld source highlight scale {_editor.Markers.WeldSourceScale} is whole-Fella sized instead of part-sized");
+
+        PushClick(torsoScreen);
+        await Frames(2);
+        Check(session.Joints.Count == jointsBeforeWeld + 1,
+            $"Severed Palm.Left <-> Torso Weld UI click did not create joint ({jointsBeforeWeld} -> {session.Joints.Count})");
+        var createdJoint = session.Joints[^1];
+        Check(createdJoint.EntityAId == fellaId && createdJoint.EntityBId == fellaId &&
+              ((createdJoint.PartAIndex == palmL && createdJoint.PartBIndex == torso) ||
+               (createdJoint.PartAIndex == torso && createdJoint.PartBIndex == palmL)),
+            $"Created weld joint has unexpected endpoints: {createdJoint.EntityAId}[{createdJoint.PartAIndex}] <-> {createdJoint.EntityBId}[{createdJoint.PartBIndex}]");
+
+        // 4. Stacked wet lane with body < 0 produces 0 drawn floating pancakes in BloodRenderer
+        using (var w = new Box3DSoaWorld(
+            capacity: 4,
+            jointCapacity: 1,
+            factCapacity: 32,
+            particles: new Box3DSoaParticleCapacities(
+                Particles: 8,
+                Distances: 0,
+                Bends: 0,
+                Attachments: 0,
+                Tethers: 0,
+                Materials: 2,
+                Fluid: 8,
+                Wets: 16,
+                Sensors: 0)))
+        {
+            w.SetMaterial(1, 0.30f, viscosity: 0.01f, wetFriction: 0.1f);
+            w.AddStaticBox(101, (0f, -0.5f, 0f), (5f, 0.5f, 5f));
+            var pHandles = new Box3DSoaParticleHandle[2];
+            uint fluidPhase = Box3DSoaPhase.Of(1, fluid: true);
+            w.CreateParticles(new Box3DSoaParticleDesc[]
+            {
+                new((0f, 0.0126f, 0f), 0.016f, 0.0125f, fluidPhase, 1),
+                new((0f, 0.0380f, 0f), 0.016f, 0.0125f, fluidPhase, 1),
+            }, pHandles);
+            for (int t = 0; t < 30; t++) w.Step(1f / 120f, 4);
+            // Settle bottom drop onto floor first, then step and settle top drop stacked onto bottom drop (SupportBody = -1, SupportParticle >= 0)
+            w.Settle(pHandles.AsSpan(0, 1));
+            for (int t = 0; t < 15; t++) w.Step(1f / 120f, 4);
+            w.Settle(pHandles.AsSpan(1, 1));
+
+            var wv = w.View;
+            int negBodyWet = 0, posBodyWet = 0;
+            for (int i = 0; i < wv.WetCount; i++)
+            {
+                if (wv.WetLive[i] == 0) continue;
+                if (wv.WetBody[i] < 0) negBodyWet++;
+                else posBodyWet++;
+            }
+            _editor.Blood.Sync(wv);
+            Check(_editor.Blood.PatchCount == posBodyWet,
+                $"BloodRenderer drew {_editor.Blood.PatchCount} patches, expected {posBodyWet} (negBodyWet={negBodyWet})");
+            Check(_editor.Blood.ExcludedWetCount >= negBodyWet,
+                $"BloodRenderer ExcludedWetCount={_editor.Blood.ExcludedWetCount} < negBodyWet={negBodyWet}");
+            foreach (var patch in _editor.Blood.Patches)
+                Check(patch.Origin.Y < 0.05f, $"BloodRenderer drew floating stacked patch at Y={patch.Origin.Y:F3}");
+        }
+
+        // Clean final reset
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(audio.AmbientSlotCount == 0, $"P8 Final Reset left {audio.AmbientSlotCount} ambient slots");
+        Check(_editor.Markers.SpotEnergy == 0f, "P8 Final Reset left SpotEnergy > 0");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P8 checks left a Light3D in Editor scene");
     }
 
     private static int PeakPcm16(byte[] data)
@@ -1432,22 +1629,22 @@ public partial class EditorSmoke : Godot.Node
         Check(_editor.Bodies.BodyCount == live, $"{when}: BodyCount={_editor.Bodies.BodyCount} != live lanes={live}");
     }
 
-    private void PushMouse(MouseButton button, bool pressed, Vector2 pos, bool shift = false, float factor = 1f)
+    private void PushMouse(MouseButton button, bool pressed, Vector2 pos, bool shift = false, float factor = 1f, MouseButtonMask? maskOverride = null)
     {
-        MouseButtonMask mask = button switch
+        MouseButtonMask mask = maskOverride ?? (pressed ? button switch
         {
             MouseButton.Left => MouseButtonMask.Left,
             MouseButton.Right => MouseButtonMask.Right,
             MouseButton.Middle => MouseButtonMask.Middle,
             _ => 0,
-        };
+        } : 0);
         GetViewport().PushInput(new InputEventMouseButton
         {
             ButtonIndex = button,
             Pressed = pressed,
             Position = pos,
             GlobalPosition = pos,
-            ButtonMask = pressed ? mask : 0,
+            ButtonMask = mask,
             ShiftPressed = shift,
             Factor = factor,
         }, inLocalCoords: true);
