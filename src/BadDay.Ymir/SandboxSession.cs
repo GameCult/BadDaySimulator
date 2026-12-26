@@ -75,20 +75,6 @@ public sealed class SandboxSession : IDisposable
     public const float MinGrabForce = 2000f;
     public const float MaxGrabForce = 2000000f;
 
-    private const float StandPelvisY = 1.11f;
-    private const float AssistFadeStartY = 1.25f;
-    private const float AssistFadeEndY = 1.45f;
-    private const float PelvisVerticalKp = 6500f;
-    private const float PelvisVerticalKd = 250f;
-    private const float PelvisVerticalMaxForce = 1500f;
-    private const float PelvisHorizontalKd = 25f;
-    private const float PelvisUprightKp = 45f;
-    private const float PelvisUprightKd = 2.5f;
-    private const float PelvisUprightMaxTorque = 40f;
-    private const float TorsoUprightKp = 140f;
-    private const float TorsoUprightKd = 10f;
-    private const float TorsoUprightMaxTorque = 120f;
-
     private static readonly Quat[][] PassiveBreathingKeys = BuildPassiveBreathingKeys(SeatedPuppet.Plan);
 
     private const ulong GroundStableId = 1;
@@ -109,6 +95,7 @@ public sealed class SandboxSession : IDisposable
         public required Physiology Physiology;
         public required Actor Actor;
         public required FellaTouchState Touch;
+        public required FellaBalanceState Balance;
         public bool LiveRestrained;
         public double Owed;
         public int WoundCount;
@@ -153,8 +140,8 @@ public sealed class SandboxSession : IDisposable
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
     private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex;
-    private readonly int _pelvisPart, _torsoPart, _headPart, _headSense, _handLSense, _handRSense;
-    private readonly int _spineJoint, _hipLJoint, _hipRJoint, _kneeLJoint, _kneeRJoint;
+    private readonly int _pelvisPart, _headPart, _headSense, _handLSense, _handRSense;
+    private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
     private readonly int[] _severScratch;
     private readonly float[] _senseX, _senseY, _senseZ;
@@ -182,6 +169,8 @@ public sealed class SandboxSession : IDisposable
     private BoxStimulus[] _fellaBoxScratch = Array.Empty<BoxStimulus>();
     private Emitter[] _emitterScratch = Array.Empty<Emitter>();
     private Emitter[] _fellaEmitterScratch = Array.Empty<Emitter>();
+    private string[] _grabQueueScratch = Array.Empty<string>();
+    private bool[] _grabJointVisited = Array.Empty<bool>();
 
     private SandboxSceneDef _setup = SandboxPresets.EmptyFloor();
     private ulong _nextStableId = FirstEntityStableId;
@@ -241,13 +230,8 @@ public sealed class SandboxSession : IDisposable
             _concussionIndex = _physiologyPlan.AfflictionIndex("Concussion");
             _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
             _pelvisPart = plan.PartIndex("Pelvis");
-            _torsoPart = plan.PartIndex("Torso");
             _headPart = plan.PartIndex("Head");
-            _spineJoint = plan.JointIndex("Spine");
-            _hipLJoint = plan.JointIndex("Hip", Side.Left);
-            _hipRJoint = plan.JointIndex("Hip", Side.Right);
-            _kneeLJoint = plan.JointIndex("Knee", Side.Left);
-            _kneeRJoint = plan.JointIndex("Knee", Side.Right);
+            _balanceRig = new BalanceRig(plan);
             _severScratch = new int[plan.Joints.Count];
             _headSense = plan.SenseIndex("Head");
             _handLSense = plan.SenseIndex("Hand", Side.Left);
@@ -1020,6 +1004,7 @@ public sealed class SandboxSession : IDisposable
             fella.WoundCount = 0;
             _blood.ClearWounds(fella.Ragdoll);
             fella.Touch.Reset(_tickIndex, _world.View, fella.Ragdoll);
+            fella.Balance.Reset();
         }
 
         if (Mode == SandboxMode.Edit)
@@ -1042,6 +1027,7 @@ public sealed class SandboxSession : IDisposable
         ReleaseStoolRestraint(fella);
         fella.LiveRestrained = false;
         fella.Def.Restrained = false;
+        fella.Balance.Reset();
 
         if (Mode == SandboxMode.Edit)
         {
@@ -1198,9 +1184,24 @@ public sealed class SandboxSession : IDisposable
             !fella.Def.Frozen &&
             !fella.Physiology.Dead)
         {
-            fella.Touch.ArousalStimulus = Math.Min(
-                _touchParameters.MaxArousalStimulus,
-                fella.Touch.ArousalStimulus + _touchParameters.PelvisPokeArousalBump);
+            var v = _world.View;
+            var inv = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]).Conjugate();
+            inv.Rotate(
+                worldPoint.X - v.PositionX[lane],
+                worldPoint.Y - v.PositionY[lane],
+                worldPoint.Z - v.PositionZ[lane],
+                out float lx, out float ly, out float lz);
+
+            if (MathF.Abs(lx) <= (float)_touchParameters.CrotchHalfWidth &&
+                ly >= (float)_touchParameters.CrotchMinY &&
+                ly <= (float)_touchParameters.CrotchMaxY &&
+                lz >= (float)_touchParameters.CrotchMinZ &&
+                lz <= (float)_touchParameters.CrotchMaxZ)
+            {
+                fella.Touch.ArousalStimulus = Math.Min(
+                    _touchParameters.MaxArousalStimulus,
+                    fella.Touch.ArousalStimulus + _touchParameters.PelvisPokeArousalBump);
+            }
         }
     }
 
@@ -1384,9 +1385,23 @@ public sealed class SandboxSession : IDisposable
 
             for (int p = 0; p < _bleeds.Length; p++) _bleeds[p] = fella.Physiology.Bleed(p);
             _blood.Accumulate(fella.Ragdoll, _bleeds, TickSeconds);
+            GroundedBalance.Apply(
+                fella.Balance,
+                in _balanceRig,
+                fella.Ragdoll,
+                fella.Physiology,
+                fella.Actor,
+                _world.View,
+                _world.Facts,
+                _world.Gravity,
+                fella.FirstStableId,
+                _touchParameters,
+                fella.LiveRestrained,
+                fella.Def.Frozen,
+                IsFellaGrabbed(fella),
+                _strengths,
+                _targets);
             fella.Ragdoll.Drive(_strengths, _targets);
-            if (!fella.LiveRestrained && !fella.Def.Frozen && _grabEntityId != fella.Def.Id)
-                ApplyUprightAssist(fella);
         }
 
         _blood.BeforeStep(ReadOnlySpan<double>.Empty, TickSeconds);
@@ -1596,6 +1611,7 @@ public sealed class SandboxSession : IDisposable
             Physiology = phys,
             Actor = actor,
             Touch = new FellaTouchState(SeatedPuppet.Plan.Parts.Count, SeatedPuppet.Plan.Joints.Count, _tickIndex, _world.View, ragdoll),
+            Balance = new FellaBalanceState(),
             LiveRestrained = def.Restrained,
             TraitSeed = traitSeed,
         };
@@ -2092,59 +2108,64 @@ public sealed class SandboxSession : IDisposable
         }
     }
 
-    private void ApplyUprightAssist(FellaState fella)
+    private bool IsFellaGrabbed(FellaState fella)
     {
-        if (fella.Physiology.Dead || fella.Physiology.Consciousness <= _touchParameters.UnconsciousConsciousnessThreshold)
-            return;
-        if (fella.Ragdoll.IsSevered(_spineJoint)
-            || fella.Ragdoll.IsSevered(_hipLJoint) || fella.Ragdoll.IsSevered(_hipRJoint)
-            || fella.Ragdoll.IsSevered(_kneeLJoint) || fella.Ragdoll.IsSevered(_kneeRJoint))
-            return;
+        if (_grabEntityId is null) return false;
+        if (string.Equals(_grabEntityId, fella.Def.Id, StringComparison.Ordinal)) return true;
 
-        double w = Math.Clamp(fella.Physiology.Consciousness * fella.Actor.Drive.Will, 0.0, 1.0);
-        if (w <= 1e-6) return;
+        int jointCount = _jointOrder.Count;
+        if (jointCount == 0) return false;
 
-        var v = _world.View;
-        int pelvisLane = fella.PartBodies[_pelvisPart].Lane;
-        float pelvisY = v.PositionY[pelvisLane];
-        float heightFade = Math.Clamp((AssistFadeEndY - pelvisY) / (AssistFadeEndY - AssistFadeStartY), 0f, 1f);
-        float scale = (float)w * heightFade;
-        if (scale <= 1e-6f) return;
+        if (_grabJointVisited.Length < jointCount)
+            _grabJointVisited = new bool[Math.Max(jointCount, 8)];
+        Array.Clear(_grabJointVisited, 0, jointCount);
 
-        float rawUp = PelvisVerticalKp * (StandPelvisY - pelvisY) - PelvisVerticalKd * v.VelocityY[pelvisLane];
-        if (rawUp > 0f)
-            v.ForceY[pelvisLane] += MathF.Min(rawUp * scale, PelvisVerticalMaxForce * scale);
+        int maxQueue = jointCount + 1;
+        if (_grabQueueScratch.Length < maxQueue)
+            _grabQueueScratch = new string[Math.Max(maxQueue, 8)];
 
-        v.ForceX[pelvisLane] += -PelvisHorizontalKd * v.VelocityX[pelvisLane] * scale;
-        v.ForceZ[pelvisLane] += -PelvisHorizontalKd * v.VelocityZ[pelvisLane] * scale;
+        int qHead = 0;
+        int qTail = 0;
+        _grabQueueScratch[qTail++] = _grabEntityId;
 
-        ApplyBodyUprightTorque(v, pelvisLane, PelvisUprightKp, PelvisUprightKd, PelvisUprightMaxTorque, scale);
-        int torsoLane = fella.PartBodies[_torsoPart].Lane;
-        ApplyBodyUprightTorque(v, torsoLane, TorsoUprightKp, TorsoUprightKd, TorsoUprightMaxTorque, scale);
-    }
-
-    private static void ApplyBodyUprightTorque(Box3DSoaView v, int lane, float kp, float kd, float maxTorque, float scale)
-    {
-        var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
-        q.Rotate(0f, 1f, 0f, out float upX, out _, out float upZ);
-
-        // localUp x WorldUp(0, 1, 0) = (-upZ, 0, upX)
-        float tx = (kp * -upZ - kd * v.AngularVelocityX[lane]) * scale;
-        float ty = (-kd * 0.25f * v.AngularVelocityY[lane]) * scale;
-        float tz = (kp * upX - kd * v.AngularVelocityZ[lane]) * scale;
-
-        float mag2 = tx * tx + ty * ty + tz * tz;
-        float cap = maxTorque * scale;
-        if (mag2 > cap * cap && mag2 > 1e-12f)
+        try
         {
-            float s = cap / MathF.Sqrt(mag2);
-            tx *= s;
-            ty *= s;
-            tz *= s;
+            while (qHead < qTail)
+            {
+                string cur = _grabQueueScratch[qHead++];
+                for (int i = 0; i < jointCount; i++)
+                {
+                    if (_grabJointVisited[i]) continue;
+                    if (!_joints.TryGetValue(_jointOrder[i], out var uj)) continue;
+                    var def = uj.Def;
+                    if (def.EntityBId is null) continue;
+
+                    string? next = null;
+                    if (string.Equals(def.EntityAId, cur, StringComparison.Ordinal)) next = def.EntityBId;
+                    else if (string.Equals(def.EntityBId, cur, StringComparison.Ordinal)) next = def.EntityAId;
+                    if (next is null) continue;
+
+                    _grabJointVisited[i] = true;
+                    if (string.Equals(next, fella.Def.Id, StringComparison.Ordinal)) return true;
+
+                    bool seen = false;
+                    for (int q = 0; q < qTail; q++)
+                    {
+                        if (string.Equals(_grabQueueScratch[q], next, StringComparison.Ordinal))
+                        {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) _grabQueueScratch[qTail++] = next;
+                }
+            }
+            return false;
         }
-        v.TorqueX[lane] += tx;
-        v.TorqueY[lane] += ty;
-        v.TorqueZ[lane] += tz;
+        finally
+        {
+            Array.Clear(_grabQueueScratch, 0, qTail);
+        }
     }
 
     private static Quat[][] BuildPassiveBreathingKeys(BodyPlan plan)

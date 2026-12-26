@@ -43,11 +43,19 @@ public sealed record TouchParameters
     public double MaxArousalStimulus { get; init; } = 1.25;
     public double ArousalStimulusDecaySeconds { get; init; } = 1.2;
 
+    // Pelvis-local crotch bounds (metres; facing +Z, left +X, up +Y).
+    public double CrotchHalfWidth { get; init; } = 0.07;
+    public double CrotchMinY { get; init; } = -0.22;
+    public double CrotchMaxY { get; init; } = -0.02;
+    public double CrotchMinZ { get; init; } = 0.01;
+    public double CrotchMaxZ { get; init; } = 0.20;
+
     public double PainThrashThreshold { get; init; } = 0.35;
     public double ChamberThrashTissuePain { get; init; } = 0.30;
     public double ThrashKeySeconds { get; init; } = 0.2;
     public double CutTouchStimulusBump { get; init; } = 0.25;
     public double UnconsciousConsciousnessThreshold { get; init; } = 0.25;
+    public double MinBalanceWill { get; init; } = 0.05;
 
     public double JointTearMultiplier(string label) => label switch
     {
