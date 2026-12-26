@@ -146,6 +146,49 @@ public static class Look
         return image;
     }
 
+    public static Image SyringeCursor(Color fluid)
+    {
+        const int size = 32;
+        var image = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
+        image.Fill(new Color(0, 0, 0, 0));
+        var steel = Color.Color8(0xd0, 0xd8, 0xe0);
+        var outline = Color.Color8(0x20, 0x24, 0x2a);
+        var glass = Color.Color8(0xc4, 0xd4, 0xdc);
+        var plunger = Color.Color8(0x88, 0x92, 0x9e);
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float along = (x + y) / 2f;
+                float across = Math.Abs(x - y) / 1.4142135f;
+                if (along > 29f) continue;
+
+                if (along <= 8f)
+                {
+                    // Needle tip at (0, 0) hotspot
+                    if (across <= 0.85f)
+                        image.SetPixel(x, y, across > 0.45f ? outline : steel);
+                }
+                else if (along <= 21f)
+                {
+                    // Glass barrel filled with fluid
+                    float half = along < 10f ? 2.2f : 3.4f;
+                    if (across <= half)
+                    {
+                        bool border = across > half - 1.0f || along < 9f || along > 20f;
+                        image.SetPixel(x, y, border ? outline : (along > 11f && along < 18.5f ? fluid : glass));
+                    }
+                }
+                else
+                {
+                    // Plunger shaft and thumb cap
+                    float half = along > 26.5f ? 3.8f : 1.5f;
+                    if (across <= half)
+                        image.SetPixel(x, y, across > half - 0.9f ? outline : plunger);
+                }
+            }
+        return image;
+    }
+
     private static ImageTexture RadialTissue(bool hasFat, ulong seed)
     {
         const int size = 32;

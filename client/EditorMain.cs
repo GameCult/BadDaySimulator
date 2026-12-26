@@ -16,6 +16,9 @@ public enum EditorTool
     Poke = 2,
     Knife = 3,
     Weld = 4,
+    Rope = 5,
+    PainkillerSyringe = 6,
+    HornySyringe = 7,
 }
 
 /// <summary>
@@ -69,9 +72,9 @@ public partial class EditorMain : Node3D
     private bool _grabbing;
     private Vector3 _grabPlanePoint;
 
-    private string? _weldSourceEntityId;
-    private int _weldSourcePartIndex = -1;
-    private Vector3 _weldSourcePoint;
+    private string? _linkSourceEntityId;
+    private int _linkSourcePartIndex = -1;
+    private Vector3 _linkSourcePoint;
 
     private bool _knifeDragging;
     private Vector2 _knifeLastScreenPos;
@@ -97,7 +100,7 @@ public partial class EditorMain : Node3D
     public EditorTool Tool { get; private set; } = EditorTool.SelectMove;
     public string? SelectedEntityId { get; private set; }
     public string? SelectedJointId { get; private set; }
-    public string? WeldSourceEntityId => _weldSourceEntityId;
+    public string? WeldSourceEntityId => _linkSourceEntityId;
     public double TimeScale { get; private set; } = 1.0;
     public Vector2 SnapRes { get; private set; }
     public string StatusMessage { get; private set; } = "Ready";
@@ -567,10 +570,21 @@ public partial class EditorMain : Node3D
         CancelInteractions();
 
         Tool = tool;
-        if (tool == EditorTool.Knife)
-            Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.KnifeCursor()), Input.CursorShape.Arrow, Vector2.Zero);
-        else
-            Input.SetCustomMouseCursor(null);
+        switch (tool)
+        {
+            case EditorTool.Knife:
+                Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.KnifeCursor()), Input.CursorShape.Arrow, Vector2.Zero);
+                break;
+            case EditorTool.PainkillerSyringe:
+                Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.SyringeCursor(Color.Color8(0x52, 0xe0, 0xa8))), Input.CursorShape.Arrow, Vector2.Zero);
+                break;
+            case EditorTool.HornySyringe:
+                Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.SyringeCursor(Color.Color8(0xe0, 0x58, 0xa8))), Input.CursorShape.Arrow, Vector2.Zero);
+                break;
+            default:
+                Input.SetCustomMouseCursor(null);
+                break;
+        }
 
         _ui.Refresh();
         SetStatus($"Tool: {tool}");
@@ -627,10 +641,10 @@ public partial class EditorMain : Node3D
         {
             if (SelectedEntityId is { } eid)
             {
-                if (_weldSourceEntityId == eid)
+                if (_linkSourceEntityId == eid)
                 {
-                    _weldSourceEntityId = null;
-                    _weldSourcePartIndex = -1;
+                    _linkSourceEntityId = null;
+                    _linkSourcePartIndex = -1;
                 }
                 bool ok = _session.RemoveEntity(eid);
                 if (ok)
@@ -1127,6 +1141,18 @@ public partial class EditorMain : Node3D
                     SetTool(EditorTool.Weld);
                     GetViewport().SetInputAsHandled();
                     return;
+                case Key.Key6:
+                    SetTool(EditorTool.Rope);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key7:
+                    SetTool(EditorTool.PainkillerSyringe);
+                    GetViewport().SetInputAsHandled();
+                    return;
+                case Key.Key8:
+                    SetTool(EditorTool.HornySyringe);
+                    GetViewport().SetInputAsHandled();
+                    return;
                 case Key.Delete:
                     DeleteSelected();
                     GetViewport().SetInputAsHandled();
@@ -1281,71 +1307,144 @@ public partial class EditorMain : Node3D
             }
 
             case EditorTool.Weld:
-            {
-                var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: true);
-                if (_weldSourceEntityId is null)
-                {
-                    if (!hit.Hit || hit.IsGround || hit.EntityId is null)
-                    {
-                        SetStatus("Weld: click first Fella or Prop");
-                        return;
-                    }
-                    _weldSourceEntityId = hit.EntityId;
-                    _weldSourcePartIndex = hit.PartIndex;
-                    _weldSourcePoint = hit.Point;
-                    SyncMarkersOnly();
-                    SetStatus($"Weld source: {hit.EntityId} — click target entity or ground");
-                }
-                else
-                {
-                    if (!hit.Hit)
-                    {
-                        _weldSourceEntityId = null;
-                        _weldSourcePartIndex = -1;
-                        SyncMarkersOnly();
-                        SetStatus("Weld cancelled");
-                        return;
-                    }
-                    if (!hit.IsGround && hit.EntityId == _weldSourceEntityId && hit.PartIndex == _weldSourcePartIndex)
-                    {
-                        _weldSourceEntityId = null;
-                        _weldSourcePartIndex = -1;
-                        SyncMarkersOnly();
-                        SetStatus("Weld cancelled (same part)");
-                        return;
-                    }
-                    string src = _weldSourceEntityId;
-                    string? entityBId = hit.IsGround ? null : hit.EntityId;
-                    int? partBIndex = hit.IsGround ? null : (hit.PartIndex >= 0 ? hit.PartIndex : null);
-                    var anchor = hit.IsGround ? _weldSourcePoint : (_weldSourcePoint + hit.Point) * 0.5f;
-                    try
-                    {
-                        string jid = _session.CreateJoint(
-                            SandboxJointKind.Weld,
-                            src,
-                            _weldSourcePartIndex,
-                            entityBId,
-                            partBIndex,
-                            (anchor.X, anchor.Y, anchor.Z));
-                        _weldSourceEntityId = null;
-                        _weldSourcePartIndex = -1;
-                        SelectedEntityId = null;
-                        SelectedJointId = jid;
-                        _audio.PlayOneShot(OneShotSoundKind.WeldClink, anchor);
-                        Present(teleport: false);
-                        SetStatus(entityBId is null ? $"Pinned {src} to Ground -> {jid}" : $"Welded {src} <-> {entityBId} -> {jid}");
-                    }
-                    catch (Exception ex)
-                    {
-                        _weldSourceEntityId = null;
-                        _weldSourcePartIndex = -1;
-                        SyncMarkersOnly();
-                        SetStatus($"Weld failed: {ex.Message}");
-                    }
-                }
+                HandleLinkToolPress(screenPos, SandboxJointKind.Weld);
                 break;
-            }
+
+            case EditorTool.Rope:
+                HandleLinkToolPress(screenPos, SandboxJointKind.Rope);
+                break;
+
+            case EditorTool.PainkillerSyringe:
+                HandleSyringePress(screenPos, isPainkiller: true);
+                break;
+
+            case EditorTool.HornySyringe:
+                HandleSyringePress(screenPos, isPainkiller: false);
+                break;
         }
+    }
+
+    private void HandleLinkToolPress(Vector2 screenPos, SandboxJointKind kind)
+    {
+        if (_session is null) return;
+        string label = kind == SandboxJointKind.Rope ? "Rope" : "Weld";
+        var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: true);
+        if (_linkSourceEntityId is null)
+        {
+            if (!hit.Hit || hit.IsGround || hit.EntityId is null)
+            {
+                SetStatus($"{label}: click first Fella or Prop");
+                return;
+            }
+            _linkSourceEntityId = hit.EntityId;
+            _linkSourcePartIndex = hit.PartIndex;
+            _linkSourcePoint = hit.Point;
+            SyncMarkersOnly();
+            SetStatus($"{label} source: {hit.EntityId} — click target entity or ground");
+            return;
+        }
+
+        if (!hit.Hit)
+        {
+            _linkSourceEntityId = null;
+            _linkSourcePartIndex = -1;
+            SyncMarkersOnly();
+            SetStatus($"{label} cancelled");
+            return;
+        }
+        if (!hit.IsGround && hit.EntityId == _linkSourceEntityId && hit.PartIndex == _linkSourcePartIndex)
+        {
+            _linkSourceEntityId = null;
+            _linkSourcePartIndex = -1;
+            SyncMarkersOnly();
+            SetStatus($"{label} cancelled (same part)");
+            return;
+        }
+
+        string src = _linkSourceEntityId;
+        string? entityBId = hit.IsGround ? null : hit.EntityId;
+        int? partBIndex = hit.IsGround ? null : (hit.PartIndex >= 0 ? hit.PartIndex : null);
+        try
+        {
+            string jid;
+            if (kind == SandboxJointKind.Rope)
+            {
+                jid = _session.CreateJoint(
+                    SandboxJointKind.Rope,
+                    src,
+                    _linkSourcePartIndex,
+                    entityBId,
+                    partBIndex,
+                    (_linkSourcePoint.X, _linkSourcePoint.Y, _linkSourcePoint.Z),
+                    anchorB: (hit.Point.X, hit.Point.Y, hit.Point.Z));
+                _audio.PlayOneShot(OneShotSoundKind.PokeTap, (_linkSourcePoint + hit.Point) * 0.5f, pitch: 0.75f);
+            }
+            else
+            {
+                var anchor = hit.IsGround ? _linkSourcePoint : (_linkSourcePoint + hit.Point) * 0.5f;
+                jid = _session.CreateJoint(
+                    SandboxJointKind.Weld,
+                    src,
+                    _linkSourcePartIndex,
+                    entityBId,
+                    partBIndex,
+                    (anchor.X, anchor.Y, anchor.Z));
+                _audio.PlayOneShot(OneShotSoundKind.WeldClink, anchor);
+            }
+            _linkSourceEntityId = null;
+            _linkSourcePartIndex = -1;
+            SelectedEntityId = null;
+            SelectedJointId = jid;
+            Present(teleport: false);
+            if (kind == SandboxJointKind.Rope)
+                SetStatus(entityBId is null ? $"Roped {src} to Ground -> {jid}" : $"Roped {src} <-> {entityBId} -> {jid}");
+            else
+                SetStatus(entityBId is null ? $"Pinned {src} to Ground -> {jid}" : $"Welded {src} <-> {entityBId} -> {jid}");
+        }
+        catch (Exception ex)
+        {
+            _linkSourceEntityId = null;
+            _linkSourcePartIndex = -1;
+            SyncMarkersOnly();
+            SetStatus($"{label} failed: {ex.Message}");
+        }
+    }
+
+    private void HandleSyringePress(Vector2 screenPos, bool isPainkiller)
+    {
+        if (_session is null) return;
+        var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: false);
+        if (!hit.Hit || hit.IsGround || hit.EntityId is null) return;
+        SelectedEntityId = hit.EntityId;
+        SelectedJointId = null;
+
+        if (GetEntityLiveDef(hit.EntityId) is not { Kind: SandboxEntityKind.Fella })
+        {
+            SyncMarkersOnly();
+            _ui.Refresh();
+            SetStatus("Syringe: click a Fella");
+            return;
+        }
+        if (_session.Mode != SandboxMode.Play)
+        {
+            SyncMarkersOnly();
+            _ui.Refresh();
+            SetStatus("Syringe requires Play mode (press Space to Play)");
+            return;
+        }
+
+        bool ok = isPainkiller ? _session.InjectPainkiller(hit.EntityId) : _session.InjectHorny(hit.EntityId);
+        if (!ok)
+        {
+            SyncMarkersOnly();
+            _ui.Refresh();
+            SetStatus($"{hit.EntityId} is Dead — syringe refused");
+            return;
+        }
+
+        _audio.PlayOneShot(OneShotSoundKind.SyringeInject, hit.Point, pitch: isPainkiller ? 0.95f : 1.12f);
+        Present(teleport: false);
+        SetStatus(isPainkiller ? $"Injected Painkiller into {hit.EntityId}" : $"Injected Horny into {hit.EntityId}");
     }
 
     private void HandleMouseMove(Vector2 screenPos, bool shiftPressed, MouseButtonMask buttonMask)
@@ -1648,8 +1747,8 @@ public partial class EditorMain : Node3D
         EndKnifeDrag();
         _dragEntityId = null;
         _fellaDragDelta = Vector3.Zero;
-        _weldSourceEntityId = null;
-        _weldSourcePartIndex = -1;
+        _linkSourceEntityId = null;
+        _linkSourcePartIndex = -1;
         SyncMarkersOnly();
     }
 
@@ -1665,7 +1764,7 @@ public partial class EditorMain : Node3D
     private void SyncMarkersOnly()
     {
         if (_session is null) return;
-        _markers.Sync(_session, _bodies, SelectedEntityId, SelectedJointId, _weldSourceEntityId, _fellaDragDelta, _weldSourcePartIndex);
+        _markers.Sync(_session, _bodies, SelectedEntityId, SelectedJointId, _linkSourceEntityId, _fellaDragDelta, _linkSourcePartIndex);
     }
 
     private void Present(bool teleport)

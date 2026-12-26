@@ -24,20 +24,34 @@ public partial class EditorMarkers : Node3D
         public MultiMeshInstance3D? Particles;
     }
 
+    private sealed class RopeMarker
+    {
+        public required MeshInstance3D AnchorA;
+        public required MeshInstance3D AnchorB;
+        public required MeshInstance3D[] Segments;
+        public Vector3 Midpoint;
+    }
+
     private const int VisualParticleSparkCount = 16;
 
     private readonly Dictionary<string, MeshInstance3D> _painBoxes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EmitterMarker> _emitters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (MeshInstance3D Anchor, MeshInstance3D Beam)> _joints = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RopeMarker> _ropes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenRopes = new(StringComparer.Ordinal);
+    private readonly BodyPoint[] _ropePointsScratch = new BodyPoint[SandboxSession.RopeParticles];
 
     private MeshInstance3D _selectionBox = null!;
     private MeshInstance3D _weldSourceBox = null!;
 
     public int PainBoxCount => _painBoxes.Count;
     public int EmitterCount => _emitters.Count;
-    public int JointMarkerCount => _joints.Count;
-    public Vector3? JointPositionOf(string jointId) => _joints.TryGetValue(jointId, out var pair) ? pair.Anchor.Position : null;
+    public int JointMarkerCount => _joints.Count + _ropes.Count;
+    public Vector3? JointPositionOf(string jointId) =>
+        _joints.TryGetValue(jointId, out var pair)
+            ? pair.Anchor.Position
+            : (_ropes.TryGetValue(jointId, out var rope) ? rope.Midpoint : null);
     public bool SelectionVisible => _selectionBox.Visible;
     public Vector3 SelectionPosition => _selectionBox.Position;
     public Vector3 SelectionScale => _selectionBox.Scale;
@@ -233,10 +247,104 @@ public partial class EditorMarkers : Node3D
         Look.Set("ps1_spot_color", new Vector3(0.4f, 0.9f, 1f));
         Look.Set("ps1_spot_energy", spotEnergy);
 
-        // 3. User Joints
+        // 3. User Joints & Ropes
         _seen.Clear();
+        _seenRopes.Clear();
         foreach (var j in joints)
         {
+            bool isSelected = j.Id == selectedJointId;
+            Color jc = isSelected ? Color.Color8(0xff, 0xe0, 0x60) : JointColor(j.Kind);
+
+            if (j.Kind == SandboxJointKind.Rope)
+            {
+                _seenRopes.Add(j.Id);
+                if (!_ropes.TryGetValue(j.Id, out var rope))
+                {
+                    var ropeColor = JointColor(SandboxJointKind.Rope);
+                    var anchorA = new MeshInstance3D
+                    {
+                        Name = $"JointAnchor_{j.Id}",
+                        Mesh = new BoxMesh { Size = new Vector3(0.055f, 0.055f, 0.055f) },
+                        MaterialOverride = Look.Ps1(null, ropeColor, alpha: 0.9f, emissive: true),
+                    };
+                    var anchorB = new MeshInstance3D
+                    {
+                        Name = $"JointAnchorB_{j.Id}",
+                        Mesh = new BoxMesh { Size = new Vector3(0.055f, 0.055f, 0.055f) },
+                        MaterialOverride = Look.Ps1(null, ropeColor, alpha: 0.9f, emissive: true),
+                    };
+                    AddChild(anchorA);
+                    AddChild(anchorB);
+
+                    var segs = new MeshInstance3D[SandboxSession.RopeParticles - 1];
+                    for (int s = 0; s < segs.Length; s++)
+                    {
+                        var seg = new MeshInstance3D
+                        {
+                            Name = $"RopeSeg_{j.Id}_{s}",
+                            Mesh = new BoxMesh { Size = new Vector3(0.028f, 0.028f, 1f) },
+                            MaterialOverride = Look.Ps1(null, ropeColor, alpha: 1f, emissive: false),
+                        };
+                        AddChild(seg);
+                        segs[s] = seg;
+                    }
+                    rope = new RopeMarker { AnchorA = anchorA, AnchorB = anchorB, Segments = segs };
+                    _ropes[j.Id] = rope;
+                }
+
+                ((ShaderMaterial)rope.AnchorA.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
+                ((ShaderMaterial)rope.AnchorB.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
+                rope.AnchorA.Scale = isSelected ? Vector3.One * 1.4f : Vector3.One;
+                rope.AnchorB.Scale = isSelected ? Vector3.One * 1.4f : Vector3.One;
+
+                if (session.TryGetRopePoints(j.Id, _ropePointsScratch, out int count) && count >= 2)
+                {
+                    var pFirst = new Vector3(_ropePointsScratch[0].X, _ropePointsScratch[0].Y, _ropePointsScratch[0].Z);
+                    var pLast = new Vector3(_ropePointsScratch[count - 1].X, _ropePointsScratch[count - 1].Y, _ropePointsScratch[count - 1].Z);
+                    rope.AnchorA.Position = pFirst;
+                    rope.AnchorB.Position = pLast;
+                    rope.AnchorA.Visible = true;
+                    rope.AnchorB.Visible = true;
+                    rope.Midpoint = session.JointOrigin(j.Id) is { } jo
+                        ? new Vector3(jo.X, jo.Y, jo.Z)
+                        : pFirst.Lerp(pLast, 0.5f);
+
+                    for (int s = 0; s < rope.Segments.Length; s++)
+                    {
+                        var seg = rope.Segments[s];
+                        ((ShaderMaterial)seg.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
+                        if (s + 1 >= count)
+                        {
+                            seg.Visible = false;
+                            continue;
+                        }
+                        var p0 = new Vector3(_ropePointsScratch[s].X, _ropePointsScratch[s].Y, _ropePointsScratch[s].Z);
+                        var p1 = new Vector3(_ropePointsScratch[s + 1].X, _ropePointsScratch[s + 1].Y, _ropePointsScratch[s + 1].Z);
+                        var segDelta = p1 - p0;
+                        float segLen = segDelta.Length();
+                        if (segLen > 1e-4f)
+                        {
+                            seg.Visible = true;
+                            var dir = segDelta / segLen;
+                            var up = Math.Abs(dir.Y) < 0.95f ? Vector3.Up : Vector3.Right;
+                            seg.Transform = new Transform3D(Basis.LookingAt(dir, up), (p0 + p1) * 0.5f);
+                            seg.Scale = new Vector3(1f, 1f, segLen);
+                        }
+                        else
+                        {
+                            seg.Visible = false;
+                        }
+                    }
+                }
+                else
+                {
+                    rope.AnchorA.Visible = false;
+                    rope.AnchorB.Visible = false;
+                    foreach (var seg in rope.Segments) seg.Visible = false;
+                }
+                continue;
+            }
+
             _seen.Add(j.Id);
             if (!_joints.TryGetValue(j.Id, out var pair))
             {
@@ -259,13 +367,11 @@ public partial class EditorMarkers : Node3D
                 _joints[j.Id] = pair;
             }
 
-            bool isSelected = j.Id == selectedJointId;
-            Color jc = isSelected ? Color.Color8(0xff, 0xe0, 0x60) : JointColor(j.Kind);
             ((ShaderMaterial)pair.Anchor.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
             ((ShaderMaterial)pair.Beam.MaterialOverride).SetShaderParameter("tint", Look.Rgb(jc));
 
-            var anchorPos = session.JointOrigin(j.Id) is { } jo
-                ? new Vector3(jo.X, jo.Y, jo.Z)
+            var anchorPos = session.JointOrigin(j.Id) is { } jOrigin
+                ? new Vector3(jOrigin.X, jOrigin.Y, jOrigin.Z)
                 : new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
             var posA = bodies.EntityPoseOf(j.EntityAId, j.PartAIndex)?.Origin ?? anchorPos;
             var posB = j.EntityBId is not null
@@ -299,16 +405,26 @@ public partial class EditorMarkers : Node3D
             _joints[key].Beam.QueueFree();
             _joints.Remove(key);
         }
+        foreach (var key in new List<string>(_ropes.Keys))
+        {
+            if (_seenRopes.Contains(key)) continue;
+            var rope = _ropes[key];
+            rope.AnchorA.QueueFree();
+            rope.AnchorB.QueueFree();
+            foreach (var seg in rope.Segments) seg.QueueFree();
+            _ropes.Remove(key);
+        }
 
         // 4. Selection highlight box
-        UpdateHighlightBox(_selectionBox, entities, joints, bodies, selectedEntityId, selectedJointId, dragPreviewDelta);
+        UpdateHighlightBox(_selectionBox, session, entities, joints, bodies, selectedEntityId, selectedJointId, dragPreviewDelta);
 
-        // 5. Weld source highlight box
-        UpdateHighlightBox(_weldSourceBox, entities, joints, bodies, weldSourceEntityId, null, Vector3.Zero, weldSourcePartIndex);
+        // 5. Weld/Rope source highlight box
+        UpdateHighlightBox(_weldSourceBox, session, entities, joints, bodies, weldSourceEntityId, null, Vector3.Zero, weldSourcePartIndex);
     }
 
     private static void UpdateHighlightBox(
         MeshInstance3D box,
+        SandboxSession session,
         IReadOnlyList<SandboxEntityDef> entities,
         IReadOnlyList<SandboxJointDef> joints,
         BodyRenderer bodies,
@@ -376,7 +492,10 @@ public partial class EditorMarkers : Node3D
             foreach (var j in joints)
             {
                 if (j.Id != jointId) continue;
-                box.Transform = new Transform3D(Basis.Identity, new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ));
+                var pos = session.JointOrigin(j.Id) is { } jo
+                    ? new Vector3(jo.X, jo.Y, jo.Z)
+                    : new Vector3(j.AnchorX, j.AnchorY, j.AnchorZ);
+                box.Transform = new Transform3D(Basis.Identity, pos);
                 box.Scale = new Vector3(0.14f, 0.14f, 0.14f);
                 box.Visible = true;
                 return;
@@ -391,6 +510,7 @@ public partial class EditorMarkers : Node3D
         SandboxJointKind.Weld => Color.Color8(0xe8, 0xb8, 0x40),
         SandboxJointKind.Revolute => Color.Color8(0x40, 0xd8, 0x90),
         SandboxJointKind.Pin => Color.Color8(0xd8, 0x58, 0xb8),
+        SandboxJointKind.Rope => Color.Color8(0xc8, 0xa0, 0x60),
         _ => Colors.White,
     };
 

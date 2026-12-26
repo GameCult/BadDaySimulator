@@ -21,6 +21,7 @@ public enum OneShotSoundKind
     SeverSnap = 2,
     PokeTap = 3,
     WeldClink = 4,
+    SyringeInject = 5,
 }
 
 /// <summary>
@@ -32,7 +33,7 @@ public static class SoundBank
     public const int SampleRate = 22050;
 
     private static readonly AudioStreamWav?[] _ambient = new AudioStreamWav?[5];
-    private static readonly AudioStreamWav?[] _oneShots = new AudioStreamWav?[5];
+    private static readonly AudioStreamWav?[] _oneShots = new AudioStreamWav?[6];
 
     public static AudioStreamWav GetAmbient(AmbientSoundKind kind)
     {
@@ -67,6 +68,7 @@ public static class SoundBank
         OneShotSoundKind.SeverSnap => MakeWav(SynthSeverSnap(), loop: false),
         OneShotSoundKind.PokeTap => MakeWav(SynthPokeTap(), loop: false),
         OneShotSoundKind.WeldClink => MakeWav(SynthWeldClink(), loop: false),
+        OneShotSoundKind.SyringeInject => MakeWav(SynthSyringeInject(), loop: false),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -341,6 +343,28 @@ public static class SoundBank
                 0.14 * Math.Sin(2.0 * Math.PI * 3120.0 * t) * Math.Exp(-t * 36.0);
             double fadeOut = i > n - 80 ? (double)(n - i) / 80.0 : 1.0;
             double s = ring * Math.Min(1.0, t / 0.0015) * fadeOut * 0.74;
+            pcm[i] = ToPcm16(s);
+        }
+        return pcm;
+    }
+
+    /// <summary>0.16 s syringe plunge click + soft high-pass fluid hiss.</summary>
+    private static short[] SynthSyringeInject()
+    {
+        int n = (int)(SampleRate * 0.16);
+        var pcm = new short[n];
+        var rng = new SplitMix64(0x535952494E474501UL);
+        double lp = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / SampleRate;
+            double click = (0.55 * Math.Sin(2.0 * Math.PI * 1650.0 * t) + 0.30 * Math.Sin(2.0 * Math.PI * 2900.0 * t)) * Math.Exp(-t * 140.0);
+            double noise = rng.NextSigned();
+            lp += 0.28 * (noise - lp);
+            double hp = noise - lp;
+            double hissEnv = t >= 0.012 ? Math.Min(1.0, (t - 0.012) / 0.010) * Math.Exp(-(t - 0.012) * 24.0) : 0.0;
+            double fadeOut = i > n - 64 ? (double)(n - i) / 64.0 : 1.0;
+            double s = (click * 0.7 + hp * hissEnv * 0.45) * Math.Min(1.0, t / 0.001) * fadeOut * 0.72;
             pcm[i] = ToPcm16(s);
         }
         return pcm;

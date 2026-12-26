@@ -181,6 +181,11 @@ public sealed class EditorUiState
     [Key(89)] public bool ShowDevices { get; set; } = true;
     [Key(90)] public string StatusText { get; set; } = "Ready";
     [Key(91)] public bool NoSavedScenes { get; set; } = true;
+    [Key(92)] public PipItem[] HornyPips { get; set; } = Array.Empty<PipItem>();
+    [Key(93)] public string HornyValue { get; set; } = "0.00";
+    [Key(94)] public bool ToolRopeActive { get; set; }
+    [Key(95)] public bool ToolPainkillerActive { get; set; }
+    [Key(96)] public bool ToolHornyActive { get; set; }
 
     public ulong ComputeFingerprint()
     {
@@ -197,6 +202,9 @@ public sealed class EditorUiState
         fp.Add(ToolPokeActive);
         fp.Add(ToolKnifeActive);
         fp.Add(ToolWeldActive);
+        fp.Add(ToolRopeActive);
+        fp.Add(ToolPainkillerActive);
+        fp.Add(ToolHornyActive);
         fp.Add(ModeAndStatusBadge);
         fp.Add(PresetKey);
         fp.Add(SceneName);
@@ -274,6 +282,8 @@ public sealed class EditorUiState
         fp.Add(StrainValue);
         fp.Add(ArousalPips.Length);
         fp.Add(ArousalValue);
+        fp.Add(HornyPips.Length);
+        fp.Add(HornyValue);
         fp.Add(WillPips.Length);
         fp.Add(WillValue);
         fp.Add(ResolvePips.Length);

@@ -4,7 +4,7 @@ namespace BadDay.Client;
 
 /// <summary>
 /// Pre-expanded filled <see cref="PathOp"/> vector icons for Thing 2.1 <c>hb-gpu</c> (<c>stroke: null</c> only).
-/// Every distinct <see cref="PathOp"/> shape owns a unique <c>CacheKey</c> in <c>1001..1022</c> per <c>gpu_frame.rs</c>.
+/// Every distinct <see cref="PathOp"/> shape owns a unique <c>CacheKey</c> in <c>1001..1025</c> per <c>gpu_frame.rs</c>.
 /// </summary>
 internal static class EditorIcons
 {
@@ -32,6 +32,9 @@ internal static class EditorIcons
     public const long KeyDel = 1020;
     public const long KeyFocus = 1021;
     public const long KeyChevron = 1022;
+    public const long KeyRope = 1023;
+    public const long KeyPainkiller = 1024;
+    public const long KeyHorny = 1025;
 
     public static readonly PathOp[] Play =
     {
@@ -209,5 +212,37 @@ internal static class EditorIcons
     {
         new PathLine(3.0, 5.0, 1.6, 7.0, 9.0, 1.6, new StrokeCapSquare()),
         new PathLine(7.0, 9.0, 1.6, 11.0, 5.0, 1.6, new StrokeCapSquare()),
+    };
+
+    public static readonly PathOp[] Rope =
+    {
+        new PathCircle(3.0, 11.0, 1.7, null),
+        new PathCircle(11.0, 3.0, 1.7, null),
+        new PathLine(3.8, 10.2, 1.6, 6.2, 7.8, 1.6, new StrokeCapButt()),
+        new PathArc(7.0, 7.0, 2.0, -2.4, 0.8, 1.6),
+        new PathLine(7.8, 6.2, 1.6, 10.2, 3.8, 1.6, new StrokeCapButt()),
+    };
+
+    public static readonly PathOp[] Painkiller =
+    {
+        new PathLine(10.0, 1.8, 1.4, 12.2, 4.0, 1.4, new StrokeCapSquare()),
+        new PathLine(9.5, 4.5, 1.2, 11.1, 2.9, 1.2, new StrokeCapButt()),
+        new PathLine(7.4, 3.4, 1.4, 10.6, 6.6, 1.4, new StrokeCapButt()),
+        new PathMoveTo(4.6, 7.6),
+        new PathLineTo(8.0, 4.2),
+        new PathLineTo(9.8, 6.0),
+        new PathLineTo(6.4, 9.4),
+        new PathOpClose(),
+        new PathLine(5.5, 8.5, 1.1, 2.0, 12.0, 1.1, new StrokeCapButt()),
+    };
+
+    public static readonly PathOp[] Horny =
+    {
+        new PathCircle(4.8, 4.8, 2.6, null),
+        new PathCircle(9.2, 4.8, 2.6, null),
+        new PathMoveTo(2.4, 5.9),
+        new PathLineTo(7.0, 12.2),
+        new PathLineTo(11.6, 5.9),
+        new PathOpClose(),
     };
 }

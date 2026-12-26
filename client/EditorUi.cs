@@ -225,6 +225,9 @@ public partial class EditorUi : ThingV2Canvas
         _state.ToolPokeActive = _main.Tool == EditorTool.Poke;
         _state.ToolKnifeActive = _main.Tool == EditorTool.Knife;
         _state.ToolWeldActive = _main.Tool == EditorTool.Weld;
+        _state.ToolRopeActive = _main.Tool == EditorTool.Rope;
+        _state.ToolPainkillerActive = _main.Tool == EditorTool.PainkillerSyringe;
+        _state.ToolHornyActive = _main.Tool == EditorTool.HornySyringe;
 
         _state.PresetKey = _currentPresetKey;
         _state.SceneName = _currentSceneName;
@@ -362,7 +365,14 @@ public partial class EditorUi : ThingV2Canvas
         {
             string partA = selJoint.PartAIndex >= 0 ? $"#{selJoint.PartAIndex}" : "Body";
             string partB = selJoint.EntityBId is null ? "World Ground" : (selJoint.PartBIndex is { } pb && pb >= 0 ? $"{selJoint.EntityBId}#{pb}" : selJoint.EntityBId);
-            _state.JointInfo = $"Joint: {selJoint.Id}\nKind: {selJoint.Kind}\nA: {selJoint.EntityAId} ({partA})\nB: {partB}\nAnchor: ({Fmt2(selJoint.AnchorX)}, {Fmt2(selJoint.AnchorY)}, {Fmt2(selJoint.AnchorZ)})\nBreakForce: {selJoint.BreakForce}";
+            if (selJoint.Kind == SandboxJointKind.Rope)
+            {
+                _state.JointInfo = $"Joint: {selJoint.Id}\nKind: {selJoint.Kind}\nA: {selJoint.EntityAId} ({partA})\nB: {partB}\nEnd A: ({Fmt2(selJoint.AnchorX)}, {Fmt2(selJoint.AnchorY)}, {Fmt2(selJoint.AnchorZ)})\nEnd B: ({Fmt2(selJoint.AnchorBX)}, {Fmt2(selJoint.AnchorBY)}, {Fmt2(selJoint.AnchorBZ)})\nRestLen: {Fmt2(selJoint.RestLength)} | BreakForce: {selJoint.BreakForce}";
+            }
+            else
+            {
+                _state.JointInfo = $"Joint: {selJoint.Id}\nKind: {selJoint.Kind}\nA: {selJoint.EntityAId} ({partA})\nB: {partB}\nAnchor: ({Fmt2(selJoint.AnchorX)}, {Fmt2(selJoint.AnchorY)}, {Fmt2(selJoint.AnchorZ)})\nBreakForce: {selJoint.BreakForce}";
+            }
         }
 
         ProjectLiveReadouts(admit: false);
@@ -393,6 +403,8 @@ public partial class EditorUi : ThingV2Canvas
                     _state.StrainValue = Fmt2(st.Strain);
                     _state.ArousalPips = EditorUiState.PipsFor(st.Arousal);
                     _state.ArousalValue = Fmt2(st.Arousal);
+                    _state.HornyPips = EditorUiState.PipsFor(st.Horny);
+                    _state.HornyValue = Fmt2(st.Horny);
                     _state.WillPips = EditorUiState.PipsFor(st.Will);
                     _state.WillValue = Fmt2(st.Will);
                     _state.ResolvePips = EditorUiState.PipsFor(st.Resolve);
@@ -405,7 +417,8 @@ public partial class EditorUi : ThingV2Canvas
                     _state.BloodLossValue = Fmt2(st.BloodLoss);
 
                     string status = st.Dead ? $"DEAD ({st.DeathCause})" : (st.WillBroken ? "BROKEN" : "Intact");
-                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}";
+                    string analgesiaText = st.Analgesia > 0.01 ? $" | Analgesia: {Fmt2(st.Analgesia)}" : string.Empty;
+                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}";
                     _state.CanReleaseRestraints = st.Restrained;
 
                     if (session.Mode != SandboxMode.Edit)
@@ -536,11 +549,14 @@ public partial class EditorUi : ThingV2Canvas
 
                 ToolbarDivider(row1);
 
-                ToolButton(row1, EditorIcons.Select, EditorIcons.KeySelect, "Select (1)", "cmd.tool.select", "btn-tool-select", st.Bind(s => s.ToolSelectActive), EditorTool.SelectMove);
-                ToolButton(row1, EditorIcons.Grab, EditorIcons.KeyGrab, "Grab (2)", "cmd.tool.grab", "btn-tool-grab", st.Bind(s => s.ToolGrabActive), EditorTool.Grab);
-                ToolButton(row1, EditorIcons.Poke, EditorIcons.KeyPoke, "Poke (3)", "cmd.tool.poke", "btn-tool-poke", st.Bind(s => s.ToolPokeActive), EditorTool.Poke);
-                ToolButton(row1, EditorIcons.Knife, EditorIcons.KeyKnife, "Knife (4)", "cmd.tool.knife", "btn-tool-knife", st.Bind(s => s.ToolKnifeActive), EditorTool.Knife);
-                ToolButton(row1, EditorIcons.Weld, EditorIcons.KeyWeld, "Weld (5)", "cmd.tool.weld", "btn-tool-weld", st.Bind(s => s.ToolWeldActive), EditorTool.Weld);
+                ToolButton(row1, EditorIcons.Select, EditorIcons.KeySelect, "Select", "cmd.tool.select", "btn-tool-select", st.Bind(s => s.ToolSelectActive), EditorTool.SelectMove);
+                ToolButton(row1, EditorIcons.Grab, EditorIcons.KeyGrab, "Grab", "cmd.tool.grab", "btn-tool-grab", st.Bind(s => s.ToolGrabActive), EditorTool.Grab);
+                ToolButton(row1, EditorIcons.Poke, EditorIcons.KeyPoke, "Poke", "cmd.tool.poke", "btn-tool-poke", st.Bind(s => s.ToolPokeActive), EditorTool.Poke);
+                ToolButton(row1, EditorIcons.Knife, EditorIcons.KeyKnife, "Knife", "cmd.tool.knife", "btn-tool-knife", st.Bind(s => s.ToolKnifeActive), EditorTool.Knife);
+                ToolButton(row1, EditorIcons.Weld, EditorIcons.KeyWeld, "Weld", "cmd.tool.weld", "btn-tool-weld", st.Bind(s => s.ToolWeldActive), EditorTool.Weld);
+                ToolButton(row1, EditorIcons.Rope, EditorIcons.KeyRope, "Rope", "cmd.tool.rope", "btn-tool-rope", st.Bind(s => s.ToolRopeActive), EditorTool.Rope, ColorToken.FromRgba(0xc8, 0xa0, 0x60));
+                ToolButton(row1, EditorIcons.Painkiller, EditorIcons.KeyPainkiller, "Painkiller", "cmd.tool.painkiller", "btn-tool-painkiller", st.Bind(s => s.ToolPainkillerActive), EditorTool.PainkillerSyringe, ColorToken.FromRgba(0x52, 0xe0, 0xa8));
+                ToolButton(row1, EditorIcons.Horny, EditorIcons.KeyHorny, "Horny", "cmd.tool.horny", "btn-tool-horny", st.Bind(s => s.ToolHornyActive), EditorTool.HornySyringe, ColorToken.FromRgba(0xe0, 0x58, 0xa8));
 
                 row1.Spacer(grow: 1.0);
 
@@ -1054,7 +1070,8 @@ public partial class EditorUi : ThingV2Canvas
 
                     PhysMeterRow(fella, "Pain", st.Collection(s => s.PainPips), st.Bind(s => s.PainValue), ColorToken.FromRgba(0xd8, 0x44, 0x3c));
                     PhysMeterRow(fella, "Strain", st.Collection(s => s.StrainPips), st.Bind(s => s.StrainValue), ColorToken.FromRgba(0xd8, 0x74, 0x2c));
-                    PhysMeterRow(fella, "Arousal", st.Collection(s => s.ArousalPips), st.Bind(s => s.ArousalValue), ColorToken.FromRgba(0xd8, 0x9c, 0x2c));
+                    PhysMeterRow(fella, "Sensory Overload", st.Collection(s => s.ArousalPips), st.Bind(s => s.ArousalValue), ColorToken.FromRgba(0xd8, 0x9c, 0x2c));
+                    PhysMeterRow(fella, "Horny", st.Collection(s => s.HornyPips), st.Bind(s => s.HornyValue), ColorToken.FromRgba(0xe0, 0x58, 0xa8));
                     PhysMeterRow(fella, "Will", st.Collection(s => s.WillPips), st.Bind(s => s.WillValue), ColorToken.FromRgba(0x4c, 0x9a, 0xd8));
                     PhysMeterRow(fella, "Resolve", st.Collection(s => s.ResolvePips), st.Bind(s => s.ResolveValue), ColorToken.FromRgba(0x5c, 0x80, 0xd0));
                     PhysMeterRow(fella, "AirHunger", st.Collection(s => s.AirHungerPips), st.Bind(s => s.AirHungerValue), ColorToken.FromRgba(0x8c, 0x64, 0xc8));
@@ -1106,7 +1123,7 @@ public partial class EditorUi : ThingV2Canvas
                             },
                             step: 0.05,
                             id: "slider-painbox-intensity");
-                    }, grow: 0.0, width: 244);
+                    }, grow: 0.0, width: 264);
                     PainBoxIntensitySliderHandle = pbSlider;
                     pb.Command("cmd.inspector.painbox_intensity", (self, call) =>
                     {
@@ -1165,7 +1182,7 @@ public partial class EditorUi : ThingV2Canvas
                             },
                             step: 0.05,
                             id: "slider-emitter-intensity");
-                    }, grow: 0.0, width: 244);
+                    }, grow: 0.0, width: 264);
                     EmitterIntensitySliderHandle = emSlider;
                     em.Command("cmd.inspector.emitter_intensity", (self, call) =>
                     {
@@ -1225,7 +1242,7 @@ public partial class EditorUi : ThingV2Canvas
                 .Visible(st.Bind(s => s.ShowJoint));
         }, new LayoutStyle
         {
-            Width = Dim.Px(264),
+            Width = Dim.Px(284),
             Height = Dim.Percent(100),
             Background = new SolidFill(PanelBg),
             Border = new Border(new SolidFill(PanelBorder), 1.0),
@@ -1300,7 +1317,7 @@ public partial class EditorUi : ThingV2Canvas
                 legend.Box(legendBox =>
                 {
                     legendBox.Text(
-                        "RMB/MMB Orbit \u00b7 LMB+RMB Pan \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-5 Tools",
+                        "RMB/MMB Orbit \u00b7 LMB+RMB Pan \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-8 Tools",
                         DimFont,
                         wrap: false,
                         id: "controls-legend-text");
@@ -1450,8 +1467,10 @@ public partial class EditorUi : ThingV2Canvas
         string commandId,
         string buttonId,
         UiBool active,
-        EditorTool tool)
+        EditorTool tool,
+        ColorToken? iconColor = null)
     {
+        var fillColor = iconColor ?? InkColor;
         parent.Command(commandId, (self, _) =>
         {
             self._main.SetTool(tool);
@@ -1464,7 +1483,7 @@ public partial class EditorUi : ThingV2Canvas
             {
                 content.Row(r =>
                 {
-                    r.Path(EditorIcons.Size, EditorIcons.Size, iconOps, cacheKey, new SolidFill(InkColor), stroke: null);
+                    r.Path(EditorIcons.Size, EditorIcons.Size, iconOps, cacheKey, new SolidFill(fillColor), stroke: null);
                     r.Text(label, ValueFont, wrap: false);
                 }, new LayoutStyle
                 {
@@ -1617,7 +1636,7 @@ public partial class EditorUi : ThingV2Canvas
     {
         parent.Row(row =>
         {
-            row.Box(lbl => lbl.Text(label, LabelFont, wrap: false), new LayoutStyle { Width = Dim.Px(62) });
+            row.Box(lbl => lbl.Text(label, LabelFont, wrap: false), new LayoutStyle { Width = Dim.Px(100) });
 
             row.Row(track =>
             {
