@@ -5,12 +5,14 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
   1. verify the pinned MakeHuman files by size and SHA-256;
   2. take the base mesh at the macro values (only MakeHuman's neutral ones: see MACROS), keep the body group, scale
      the whole body so its crown meets the plan's crown, soles on y = 0;
-  3. Blender voxel remesh (0.007 m), keep largest connected component, symmetric Collapse decimate, beautify_fill (ANGLE),
-     and normal recalculation on the scaled unposed MakeHuman A-pose, run headless with private user folders; each surviving
-     vertex takes the part weights and UV of the nearest unposed vertex;
-  4. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose: the part's
-     joint-to-joint segment is rotated and stretched along its axis onto the plan's segment (girth kept); every decimated
-     vertex is linearly blended over the parts by its transferred weights (the LBS pose into the creation pose);
+  3. Blender pre-remesh hand/foot shaping (finger convex-hull mittens +3 mm, thumb +4 mm, barefoot toe-bridges),
+     voxel remesh (0.007 m), keep largest connected component, SMOOTH (0.5 x 4), symmetric Collapse decimate,
+     beautify_fill (ANGLE), and normal recalculation on the scaled unposed MakeHuman A-pose, run headless with private
+     user folders; each surviving vertex takes k=6 inverse-distance part weights and nearest-vertex UV;
+  4. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose using chain-composed
+     twist-free swing rotations on the limbs (UpperArm->LowerArm->Palm->{Thumb,Fingers} and Thigh->Shin) and length
+     stretch along each axis (girth kept); weights get 2 Laplacian smoothing passes (alpha=0.35), and every decimated
+     vertex is posed by Dual-Quaternion Skinning (DQS) into the creation pose;
   5. every face goes to the part with the most weight; a vertex on faces of two or more parts is a joint-ring vertex,
      emitted once per part with weight 0.5/0.5 on its two heaviest parts and one shared normal;
   6. one glTF primitive per part, JOINTS_0/WEIGHTS_0, one skin whose joints are the plan's parts, inverse binds from
@@ -52,7 +54,7 @@ MAKEHUMAN_COMMIT = "a8bc2d54ff0ac92e78ff71431b1023eda42bf482"
 # until the follow-up fella-body-variety pins the macrodetails targets and ports their weighting.
 MACROS = {"gender": 0.5, "age": 0.5, "muscle": 0.5, "weight": 0.5, "height": 0.5, "proportions": 0.5}
 
-TARGET_VERTICES = 550  # about the whole body after decimation, before joint rings are copied per part
+TARGET_VERTICES = 750  # about the whole body after decimation, before joint rings are copied per part
 RING_PASSES = 8  # rounds of moving faces off a third part at a vertex; a vertex where three still meet is weighted to its two heaviest
 RING = 0.5  # a joint-ring vertex's weight on each of its two parts
 
@@ -136,24 +138,42 @@ def frame(axis, across):
     return np.column_stack([d, a, np.cross(d, a)])
 
 
-def segment_map(p, q, across, p2, q2, across2, keep_length=False):
-    """The affine map taking MakeHuman's segment p->q onto the plan's p2->q2: the axis rotated onto the axis with the
-    across reference kept, stretched along the axis by the length ratio; perpendicular extent untouched."""
+def swing_rot(u, v):
+    """Minimal-angle rotation matrix R in SO(3) taking unit(u) to unit(v)."""
+    a, b = unit(u), unit(v)
+    c = float(np.dot(a, b))
+    if c < -1.0 + 1e-12:
+        ortho = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        axis = unit(np.cross(a, ortho))
+        return -np.eye(3) + 2.0 * np.outer(axis, axis)
+    k = np.cross(a, b)
+    skew = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + skew + (skew @ skew) / (1.0 + c)
+
+
+def affine_with_rot(p, q, p2, q2, r, keep_length=False):
+    """Affine map using an explicit rotation matrix r, stretched along d = unit(q - p)."""
     d = unit(q - p)
     s = 1.0 if keep_length else np.linalg.norm(q2 - p2) / np.linalg.norm(q - p)
-    r = frame(q2 - p2, across2) @ frame(d, across).T
     a = r @ (np.eye(3) + (s - 1.0) * np.outer(d, d))
     return a, p2 - a @ p
 
 
+def segment_map(p, q, across, p2, q2, across2, keep_length=False):
+    """The affine map taking MakeHuman's segment p->q onto the plan's p2->q2: the axis rotated onto the axis with the
+    across reference kept, stretched along the axis by the length ratio; perpendicular extent untouched."""
+    r = frame(q2 - p2, across2) @ frame(unit(q - p), across).T
+    return affine_with_rot(p, q, p2, q2, r, keep_length=keep_length)
+
+
 def part_table(plan, joint):
-    """(part ordinal) -> (MakeHuman bone names, segment p, q, across, plan p2, q2, across2, keep_length).
+    """(part ordinal) -> (MakeHuman bone names, (a, t) affine map).
     MakeHuman points are bone heads or tails; plan points are joint anchors, or the part's far end where the plan gives
-    only a centre (a part's joint sits at its near end, so the far end is twice the centre minus the anchor)."""
+    only a centre (a part's joint sits at its near end, so the far end is twice the centre minus the anchor).
+    Pelvis, Torso, Head, and Foot use segment_map; limbs use chain-composed minimal-rotation swing maps."""
     h = lambda bone: joint[bone + "____head"]
     t = lambda bone: joint[bone + "____tail"]
     x_axis = np.array([1.0, 0.0, 0.0])
-    z_axis = np.array([0.0, 0.0, 1.0])
     rows = {}
 
     def far(label, side, anchor_label, anchor_side=None):
@@ -161,43 +181,67 @@ def part_table(plan, joint):
 
     hips = (plan.anchor("Hip", "Left") + plan.anchor("Hip", "Right")) / 2.0
     crown = 2.0 * plan.center("Head", "Center") - plan.anchor("Neck", "Center")  # the plan's head rests on its neck joint
+    spine_seam = h("spine03") + 0.28 * (t("spine03") - h("spine03"))  # MakeHuman's Pelvis/Torso 50/50 weight contour sits ~2.9 cm above spine03 head
+
+    p_pelvis, q_pelvis = (h("upperleg01.L") + h("upperleg01.R")) / 2.0, spine_seam
+    p2_pelvis, q2_pelvis = hips, plan.anchor("Spine", "Center")
+    r_pelvis = frame(q2_pelvis - p2_pelvis, x_axis) @ frame(unit(q_pelvis - p_pelvis), x_axis).T
     rows[plan.index[("Pelvis", "Center")]] = (
         ["root", "pelvis.L", "pelvis.R", "spine05", "spine04"],
-        (h("upperleg01.L") + h("upperleg01.R")) / 2.0, h("spine03"), x_axis, hips, plan.anchor("Spine", "Center"), x_axis, False)
+        affine_with_rot(p_pelvis, q_pelvis, p2_pelvis, q2_pelvis, r_pelvis))
+
+    p_torso, q_torso = spine_seam, h("neck02")
+    p2_torso, q2_torso = plan.anchor("Spine", "Center"), plan.anchor("Neck", "Center")
+    r_torso = frame(q2_torso - p2_torso, x_axis) @ frame(unit(q_torso - p_torso), x_axis).T
     rows[plan.index[("Torso", "Center")]] = (
-        ["spine03", "spine02", "spine01", "neck01", "clavicle.L", "clavicle.R", "shoulder01.L", "shoulder01.R", "breast.L", "breast.R"],
-        h("spine03"), h("neck02"), x_axis, plan.anchor("Spine", "Center"), plan.anchor("Neck", "Center"), x_axis, False)
+        ["spine03", "spine02", "spine01", "neck01", "clavicle.L", "clavicle.R", "breast.L", "breast.R"],
+        affine_with_rot(p_torso, q_torso, p2_torso, q2_torso, r_torso))
+
     rows[plan.index[("Head", "Center")]] = (
         None,  # every bone not listed by another part: the neck's upper bones, the skull, jaw, face and tongue
-        h("neck02"), np.array([t("head")[0], joint["__crown"][1], t("head")[2]]), x_axis, plan.anchor("Neck", "Center"), crown, x_axis, False)
+        segment_map(h("neck02"), np.array([t("head")[0], joint["__crown"][1], t("head")[2]]), x_axis,
+                    plan.anchor("Neck", "Center"), crown, x_axis))
+
+    def chain(r_prev, p, q, p2, q2):
+        r = swing_rot(r_prev @ (q - p), q2 - p2) @ r_prev
+        return r, affine_with_rot(p, q, p2, q2, r)
+
     for side, sx in (("Left", ".L"), ("Right", ".R")):
-        across = h("finger2-1" + sx) - h("finger5-1" + sx)  # pinky to index: toward the thumb, the plan's +z
         hand = lambda bone: bone + sx
-        rows[plan.index[("UpperArm", side)]] = (
-            [hand("upperarm01"), hand("upperarm02")], h(hand("upperarm01")), h(hand("lowerarm01")), across,
-            plan.anchor("Shoulder", side), plan.anchor("Elbow", side), z_axis, False)
-        rows[plan.index[("LowerArm", side)]] = (
-            [hand("lowerarm01"), hand("lowerarm02")], h(hand("lowerarm01")), h(hand("wrist")), across,
-            plan.anchor("Elbow", side), plan.anchor("Wrist", side), z_axis, False)
-        rows[plan.index[("Palm", side)]] = (
-            [hand("wrist")] + [f"metacarpal{i}{sx}" for i in range(1, 5)], h(hand("wrist")), h("finger3-1" + sx), across,
-            plan.anchor("Wrist", side), far("Palm", side, "Wrist"), z_axis, False)
-        rows[plan.index[("Thumb", side)]] = (
-            [f"finger1-{i}{sx}" for i in (1, 2, 3)], h("finger1-1" + sx), t("finger1-3" + sx), across,
-            plan.anchor("Thumb", side), far("Thumb", side, "Thumb"), z_axis, False)
-        rows[plan.index[("Fingers", side)]] = (
-            [f"finger{n}-{i}{sx}" for n in (2, 3, 4, 5) for i in (1, 2, 3)], h("finger3-1" + sx), t("finger3-3" + sx), across,
-            plan.anchor("Fingers", side), far("Fingers", side, "Fingers"), z_axis, False)
-        rows[plan.index[("Thigh", side)]] = (
-            [hand("upperleg01"), hand("upperleg02")], h(hand("upperleg01")), h(hand("lowerleg01")), x_axis,
-            plan.anchor("Hip", side), plan.anchor("Knee", side), x_axis, False)
-        rows[plan.index[("Shin", side)]] = (
-            [hand("lowerleg01"), hand("lowerleg02")], h(hand("lowerleg01")), t(hand("lowerleg02")), x_axis,
-            plan.anchor("Knee", side), plan.anchor("Ankle", side), x_axis, False)
+        r_upper, m_upper = chain(r_torso, h(hand("upperarm01")), h(hand("lowerarm01")),
+                                 plan.anchor("Shoulder", side), plan.anchor("Elbow", side))
+        rows[plan.index[("UpperArm", side)]] = ([hand("shoulder01"), hand("upperarm01"), hand("upperarm02")], m_upper)
+
+        r_lower, m_lower = chain(r_upper, h(hand("lowerarm01")), h(hand("wrist")),
+                                 plan.anchor("Elbow", side), plan.anchor("Wrist", side))
+        rows[plan.index[("LowerArm", side)]] = ([hand("lowerarm01"), hand("lowerarm02")], m_lower)
+
+        r_palm, m_palm = chain(r_lower, h(hand("wrist")), h("finger3-1" + sx),
+                               plan.anchor("Wrist", side), far("Palm", side, "Wrist"))
+        rows[plan.index[("Palm", side)]] = ([hand("wrist")] + [f"metacarpal{i}{sx}" for i in range(1, 5)], m_palm)
+
+        _, m_thumb = chain(r_palm, h("finger1-1" + sx), t("finger1-3" + sx),
+                           plan.anchor("Thumb", side), far("Thumb", side, "Thumb"))
+        rows[plan.index[("Thumb", side)]] = ([f"finger1-{i}{sx}" for i in (1, 2, 3)], m_thumb)
+
+        _, m_fingers = chain(r_palm, h("finger3-1" + sx), t("finger3-3" + sx),
+                             plan.anchor("Fingers", side), far("Fingers", side, "Fingers"))
+        rows[plan.index[("Fingers", side)]] = ([f"finger{n}-{i}{sx}" for n in (2, 3, 4, 5) for i in (1, 2, 3)], m_fingers)
+
+        r_thigh, m_thigh = chain(r_pelvis, h(hand("upperleg01")), h(hand("lowerleg01")),
+                                 plan.anchor("Hip", side), plan.anchor("Knee", side))
+        rows[plan.index[("Thigh", side)]] = ([hand("upperleg01"), hand("upperleg02")], m_thigh)
+
+        _, m_shin = chain(r_thigh, h(hand("lowerleg01")), t(hand("lowerleg02")),
+                          plan.anchor("Knee", side), plan.anchor("Ankle", side))
+        rows[plan.index[("Shin", side)]] = ([hand("lowerleg01"), hand("lowerleg02")], m_shin)
+
         toes = [f"toe{n}-{i}{sx}" for n in range(1, 6) for i in (1, 2, 3) if not (n == 1 and i == 3)]
         rows[plan.index[("Foot", side)]] = (
-            [hand("foot")] + toes, h(hand("foot")), t(hand("foot")), x_axis,
-            plan.anchor("Ankle", side), plan.anchor("Ankle", side) + t(hand("foot")) - h(hand("foot")), x_axis, True)  # the foot keeps MakeHuman's pitch and length
+            [hand("foot")] + toes,
+            segment_map(h(hand("foot")), t(hand("foot")), x_axis,
+                        plan.anchor("Ankle", side), plan.anchor("Ankle", side) + t(hand("foot")) - h(hand("foot")), x_axis,
+                        keep_length=True))  # the foot keeps MakeHuman's sole pitch and length
     return rows
 
 
@@ -243,20 +287,39 @@ def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
         fail("a body vertex has no skin weight")
     w /= total[:, None]
 
-    maps = {part: segment_map(*row[1:4], *row[4:7], keep_length=row[7]) for part, row in rows.items()}
+    maps = {part: row[1] for part, row in rows.items()}
     return pos, np.array(tris), w, tri_uv, maps
 
 
 # ---------------------------------------------------------------- decimation
 
-def decimate(pos, tris, w, uv, target):
-    """Blender voxel remesh (0.007 m), keep largest component, symmetric Collapse decimate to about `target` vertices,
-    beautify_fill (ANGLE), and normal recalculation on the unposed body; each surviving vertex takes the part weights and UV
-    of the nearest vertex of the full unposed mesh. Returns the Blender version used."""
+def knn_weights(src_pos, src_w, dst_pos, k=6):
+    """k-nearest inverse-distance weighted part-weight transfer from unposed source vertices to decimated vertices."""
+    out = np.empty((len(dst_pos), src_w.shape[1]), dtype=np.float64)
+    for i, p in enumerate(dst_pos):
+        d2 = ((src_pos - p) ** 2).sum(axis=1)
+        idx = np.argpartition(d2, k)[:k]
+        inv_d = 1.0 / np.maximum(np.sqrt(d2[idx]), 1e-6)
+        weights = (inv_d[:, None] * src_w[idx]).sum(axis=0)
+        out[i] = weights / weights.sum()
+    return out
+
+
+def decimate(plan, pos, tris, w, uv, target):
+    """Blender pre-remesh hand/foot shaping, voxel remesh (0.007 m), largest component, SMOOTH (0.5 x 4), symmetric Collapse
+    decimate to about `target` vertices, beautify_fill (ANGLE), and normal recalculation on the unposed body; each surviving
+    vertex takes k=6 inverse-distance part weights and nearest-vertex UV. Returns the Blender version used."""
+    finger_mask = (w[:, plan.index[("Fingers", "Left")]] > 0.35) | (w[:, plan.index[("Fingers", "Right")]] > 0.35)
+    thumb_mask = (w[:, plan.index[("Thumb", "Left")]] > 0.45) | (w[:, plan.index[("Thumb", "Right")]] > 0.45)
+    toe_mask = (((w[:, plan.index[("Foot", "Left")]] > 0.5) | (w[:, plan.index[("Foot", "Right")]] > 0.5))
+                & (pos[:, 2] > 0.075) & (pos[:, 1] < 0.055))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.save(tmp / "pos.npy", pos)
         np.save(tmp / "tris.npy", tris)
+        np.save(tmp / "finger_mask.npy", finger_mask)
+        np.save(tmp / "thumb_mask.npy", thumb_mask)
+        np.save(tmp / "toe_mask.npy", toe_mask)
         env = dict(os.environ)
         for name in ("CONFIG", "EXTENSIONS", "SCRIPTS"):  # Blender never reads or writes the operator's user folders
             (tmp / name).mkdir()
@@ -269,7 +332,7 @@ def decimate(pos, tris, w, uv, target):
         version = line.split()[1]
         out_pos, out_tris = np.load(tmp / "out_pos.npy"), np.load(tmp / "out_tris.npy")
     nearest = np.array([int(np.argmin(((pos - p) ** 2).sum(axis=1))) for p in out_pos])
-    return out_pos, out_tris, w[nearest], uv[nearest], version
+    return out_pos, out_tris, knn_weights(pos, w, out_pos, k=6), uv[nearest], version
 
 
 # ---------------------------------------------------------------- partition
@@ -375,6 +438,29 @@ def verify_topology(plan, pos, tris, per_part, joints, weights):
             p0, p1 = int(joints[v, 0]), int(joints[v, 1])
             if p0 == p1 or (plan.parent.get(p0) != p1 and plan.parent.get(p1) != p0):
                 fail(f"cross-limb joint ring at vertex {v} between {plan.name(p0)} and {plan.name(p1)}")
+
+    p0, p1, p2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+    e0, e1, e2 = p1 - p0, p2 - p1, p0 - p2
+    u0 = e0 / np.maximum(np.linalg.norm(e0, axis=1, keepdims=True), 1e-12)
+    u1 = e1 / np.maximum(np.linalg.norm(e1, axis=1, keepdims=True), 1e-12)
+    u2 = e2 / np.maximum(np.linalg.norm(e2, axis=1, keepdims=True), 1e-12)
+    angles = np.degrees(np.arccos(np.clip(np.column_stack([
+        np.einsum("ij,ij->i", u0, -u2),
+        np.einsum("ij,ij->i", u1, -u0),
+        np.einsum("ij,ij->i", u2, -u1),
+    ]), -1.0, 1.0)))
+    min_angle = float(angles.min())
+    needles = int((angles.min(axis=1) < 5.0).sum())
+    if needles:
+        fail(f"decimated mesh has {needles} needle triangles with min angle < 5.0 deg (worst {min_angle:.2f} deg)")
+
+    mirrored = pos.copy()
+    mirrored[:, 0] = -mirrored[:, 0]
+    mirror_gap_mm = float(np.sqrt(((mirrored[:, None, :] - pos[None, :, :]) ** 2).sum(axis=2)).min(axis=1).max() * 1000.0)
+    emitted_verts = sum(len(ids) for ids, _ in per_part)
+    part_summary = ", ".join(f"{plan.name(p)}:{len(ids)}v/{len(faces)}t" for p, (ids, faces) in enumerate(per_part))
+    print(f"topology: {len(pos)} welded verts ({emitted_verts} emitted), {len(tris)} tris, min_angle={min_angle:.2f} deg, mirror_gap={mirror_gap_mm:.1f} mm")
+    print(f"parts: {part_summary}")
 
 
 # ---------------------------------------------------------------- glTF
@@ -482,6 +568,85 @@ def write_glb(plan, per_part, joints, weights, normals, pos, uv, provenance):
 
 # ---------------------------------------------------------------- main
 
+def mat_to_quat(r):
+    """Rotation matrix in SO(3) to unit quaternion (x, y, z, w)."""
+    tr = r[0, 0] + r[1, 1] + r[2, 2]
+    if tr > 0.0:
+        s = np.sqrt(tr + 1.0) * 2.0
+        w = 0.25 * s
+        x = (r[2, 1] - r[1, 2]) / s
+        y = (r[0, 2] - r[2, 0]) / s
+        z = (r[1, 0] - r[0, 1]) / s
+    elif r[0, 0] > r[1, 1] and r[0, 0] > r[2, 2]:
+        s = np.sqrt(1.0 + r[0, 0] - r[1, 1] - r[2, 2]) * 2.0
+        w = (r[2, 1] - r[1, 2]) / s
+        x = 0.25 * s
+        y = (r[0, 1] + r[1, 0]) / s
+        z = (r[0, 2] + r[2, 0]) / s
+    elif r[1, 1] > r[2, 2]:
+        s = np.sqrt(1.0 + r[1, 1] - r[0, 0] - r[2, 2]) * 2.0
+        w = (r[0, 2] - r[2, 0]) / s
+        x = (r[0, 1] + r[1, 0]) / s
+        y = 0.25 * s
+        z = (r[1, 2] + r[2, 1]) / s
+    else:
+        s = np.sqrt(1.0 + r[2, 2] - r[0, 0] - r[1, 1]) * 2.0
+        w = (r[1, 0] - r[0, 1]) / s
+        x = (r[0, 2] + r[2, 0]) / s
+        y = (r[1, 2] + r[2, 1]) / s
+        z = 0.25 * s
+    q = np.array([x, y, z, w], dtype=np.float64)
+    return q / np.linalg.norm(q)
+
+
+def smooth_weights(tris, w, passes=2, alpha=0.35):
+    """Laplacian weight smoothing over decimated mesh connectivity, renormalized per vertex."""
+    nbrs = [set() for _ in range(len(w))]
+    for a, b, c in tris:
+        ia, ib, ic = int(a), int(b), int(c)
+        nbrs[ia].update((ib, ic))
+        nbrs[ib].update((ia, ic))
+        nbrs[ic].update((ia, ib))
+    out = w.copy()
+    for _ in range(passes):
+        nxt = out.copy()
+        for v, ns in enumerate(nbrs):
+            if ns:
+                nxt[v] = (1.0 - alpha) * out[v] + alpha * out[list(ns)].mean(axis=0)
+        out = nxt / nxt.sum(axis=1, keepdims=True)
+    return out
+
+
+def dual_quaternion_skin(pos, w, maps):
+    """Volume-preserving Dual-Quaternion Skinning (DQS) using polar R + residual affine translation dp = (a @ p + t) - R @ p."""
+    n, p_count = len(pos), w.shape[1]
+    q_r = np.zeros((p_count, 4), dtype=np.float64)
+    q_d = np.zeros((n, p_count, 4), dtype=np.float64)
+    for part, (a, t) in maps.items():
+        u, _, vt = np.linalg.svd(a)
+        r = u @ vt
+        if np.linalg.det(r) < 0:
+            u[:, -1] *= -1
+            r = u @ vt
+        q = mat_to_quat(r)
+        q_r[part] = q
+        dp = (pos @ a.T + t) - (pos @ r.T)
+        vr, wr = q[:3], q[3]
+        q_d[:, part, :3] = 0.5 * (wr * dp + np.cross(dp, vr))
+        q_d[:, part, 3] = -0.5 * (dp @ vr)
+    ref = np.argmax(w, axis=1)
+    signs = np.where(np.einsum("ij,pj->ip", q_r[ref], q_r) < 0.0, -1.0, 1.0)
+    sw = signs * w
+    br = sw @ q_r
+    bd = np.einsum("ip,ipj->ij", sw, q_d)
+    norm = np.linalg.norm(br, axis=1, keepdims=True)
+    qr_b, qd_b = br / norm, bd / norm
+    v_r, w_r = qr_b[:, :3], qr_b[:, 3:4]
+    v_d, w_d = qd_b[:, :3], qd_b[:, 3:4]
+    t_eff = 2.0 * (w_r * v_d - w_d * v_r + np.cross(v_r, v_d))
+    return pos + 2.0 * np.cross(v_r, np.cross(v_r, pos) + w_r * pos) + t_eff
+
+
 def build(args):
     for name, value in MACROS.items():
         if getattr(args, name) != value:
@@ -495,11 +660,9 @@ def build(args):
         for v, c in zip(t, tu):
             if not uv[v].any():
                 uv[v] = mh_vt[c]
-    pos, tris, w, uv, blender = decimate(pos, tris, w, uv, TARGET_VERTICES)
-    posed = np.zeros_like(pos)
-    for part, (a, t) in maps.items():
-        posed += w[:, part, None] * (pos @ a.T + t)
-    pos = posed
+    pos, tris, w, uv, blender = decimate(plan, pos, tris, w, uv, TARGET_VERTICES)
+    w = smooth_weights(tris, w, passes=2, alpha=0.35)
+    pos = dual_quaternion_skin(pos, w, maps)
     per_part, joints, weights, normals = partition(pos, tris, w)
     verify_topology(plan, pos, tris, per_part, joints, weights)
     provenance = {"source": "makehumancommunity/makehuman", "commit": MAKEHUMAN_COMMIT, "license": "CC0 1.0",

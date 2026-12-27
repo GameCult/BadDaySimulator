@@ -1,7 +1,10 @@
-"""Runs inside Blender (headless): voxel-remeshes the scaled unposed body, keeps the largest connected component, reduces to about N vertices
-with the Decimate modifier (Collapse, symmetry on X, triangulate), and runs beautify_fill + normal recalculation.
+"""Runs inside Blender (headless): adds pre-remesh convex-hull mittens (fingers +3 mm), thumb thickening (+4 mm), and
+barefoot toe-bridges on the scaled unposed body, voxel-remeshes (0.007 m), keeps the largest connected component,
+applies SMOOTH (factor=0.5, iterations=4), reduces to about N vertices with the Decimate modifier (Collapse, symmetry on X,
+triangulate), and runs beautify_fill + normal recalculation.
 blender --background --factory-startup --python decimate_blender.py -- <dir> <target vertices>
-Reads <dir>/pos.npy and <dir>/tris.npy; writes <dir>/out_pos.npy, <dir>/out_tris.npy and prints BLENDER <version>."""
+Reads <dir>/pos.npy, <dir>/tris.npy, <dir>/finger_mask.npy, <dir>/thumb_mask.npy, <dir>/toe_mask.npy;
+writes <dir>/out_pos.npy, <dir>/out_tris.npy and prints BLENDER <version>."""
 from collections import deque
 import sys
 
@@ -12,11 +15,55 @@ import numpy as np
 directory, target = sys.argv[sys.argv.index("--") + 1], int(sys.argv[-1])
 pos = np.load(directory + "/pos.npy")
 tris = np.load(directory + "/tris.npy")
+finger_mask = np.load(directory + "/finger_mask.npy")
+thumb_mask = np.load(directory + "/thumb_mask.npy")
+toe_mask = np.load(directory + "/toe_mask.npy")
+
 mesh = bpy.data.meshes.new("body")
 mesh.from_pydata(pos.tolist(), [], tris.tolist())
 obj = bpy.data.objects.new("body", mesh)
 bpy.context.scene.collection.objects.link(obj)
 bpy.context.view_layer.objects.active = obj
+
+
+def add_convex_hull(target_bm, pts, inflate):
+    if len(pts) < 4:
+        return
+    hb = bmesh.new()
+    hverts = [hb.verts.new(tuple(p)) for p in pts]
+    bmesh.ops.convex_hull(hb, input=hverts, use_existing_faces=False)
+    unused = [v for v in hb.verts if not v.link_faces]
+    if unused:
+        bmesh.ops.delete(hb, geom=unused, context="VERTS")
+    bmesh.ops.recalc_face_normals(hb, faces=hb.faces)
+    if inflate != 0.0:
+        hb.normal_update()
+        for v in hb.verts:
+            v.co += v.normal * inflate
+    hb.verts.ensure_lookup_table()
+    vmap = {v.index: target_bm.verts.new(v.co) for v in hb.verts}
+    for f in hb.faces:
+        try:
+            target_bm.faces.new([vmap[v.index] for v in f.verts])
+        except ValueError:
+            pass
+    hb.free()
+
+
+bm = bmesh.new()
+bm.from_mesh(mesh)
+bm.verts.ensure_lookup_table()
+bm.normal_update()
+for i, v in enumerate(bm.verts):
+    if thumb_mask[i]:
+        v.co += v.normal * 0.003
+for side_mask in (pos[:, 0] > 0.0, pos[:, 0] < 0.0):
+    add_convex_hull(bm, pos[finger_mask & side_mask], 0.003)
+    add_convex_hull(bm, pos[toe_mask & side_mask], 0.0)
+bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+bm.to_mesh(mesh)
+bm.free()
+mesh.update()
 
 remesh = obj.modifiers.new("r", "REMESH")
 remesh.mode = "VOXEL"
@@ -52,6 +99,11 @@ bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 bm.to_mesh(mesh)
 bm.free()
 mesh.update()
+
+smooth = obj.modifiers.new("s", "SMOOTH")
+smooth.factor = 0.5
+smooth.iterations = 4
+bpy.ops.object.modifier_apply(modifier="s")
 
 mod = obj.modifiers.new("d", "DECIMATE")
 mod.decimate_type = "COLLAPSE"
