@@ -16,7 +16,8 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
      part ownership intact), and length stretch along each axis (girth kept); weights get 2 Laplacian smoothing passes
      (alpha=0.35), and every decimated vertex is posed by Dual-Quaternion Skinning (DQS) into the creation pose;
   5. every face goes to the part with the most weight; a vertex on faces of two or more parts is a joint-ring vertex,
-     emitted once per part with weight 0.5/0.5 on its two heaviest parts and one shared normal;
+     emitted once per part with shared weights (0.5/0.5 on limb/trunk rings, and smooth MakeHuman `w_skin` weights with
+     `clavicle`+`shoulder01` on the Torso side across the `Torso <-> UpperArm` shoulder transition) and one shared normal;
   6. one glTF primitive per part, JOINTS_0/WEIGHTS_0, one skin whose joints are the plan's parts, inverse binds from
      the plan's creation frames.
 
@@ -340,7 +341,7 @@ def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
         p2_sh = a_cl @ p_sh + t_cl
         skin_maps[extra_idx["shoulder01" + sx]] = (r_cl, p2_sh - r_cl @ p_sh)
 
-    return pos, np.array(tris), w, w_skin, tri_uv, skin_maps
+    return pos, np.array(tris), w, w_skin, tri_uv, skin_maps, extra_idx
 
 
 # ---------------------------------------------------------------- decimation
@@ -445,6 +446,38 @@ def partition(pos, tris, w):
         ids = sorted({int(v) for t in faces for v in t})
         per_part.append((ids, faces))
     return per_part, joints, weights, normals
+
+
+def smooth_shoulder_weights(plan, per_part, joints, weights, w_skin, extra_idx, min_blend=0.02):
+    """Extends the Torso <-> UpperArm runtime skinning transition across the deltoid/pectoral shoulder region using
+    smoothed MakeHuman skin weights (with clavicle and shoulder01 on the Torso side of the glenohumeral pivot),
+    keeping per-part face ownership and closed joint-ring pairs intact."""
+    torso_i = plan.index[("Torso", "Center")]
+    touching = [set() for _ in range(len(weights))]
+    for p, (_, faces) in enumerate(per_part):
+        for f in faces:
+            for v in f:
+                touching[int(v)].add(p)
+    for side, sx in (("Left", ".L"), ("Right", ".R")):
+        ua_i = plan.index[("UpperArm", side)]
+        cl_i = extra_idx["clavicle" + sx]
+        sh_i = extra_idx["shoulder01" + sx]
+        for v in range(len(weights)):
+            if not (touching[v] <= {torso_i, ua_i}):
+                continue
+            t_eff = float(w_skin[v, torso_i] + w_skin[v, cl_i] + w_skin[v, sh_i])
+            ua_eff = float(w_skin[v, ua_i])
+            tot = t_eff + ua_eff
+            if tot <= 1e-8:
+                continue
+            t_w, ua_w = t_eff / tot, ua_eff / tot
+            if touching[v] == {torso_i, ua_i} or min(t_w, ua_w) >= min_blend:
+                if t_w >= ua_w:
+                    joints[v] = [torso_i, ua_i]
+                    weights[v] = [t_w, ua_w]
+                else:
+                    joints[v] = [ua_i, torso_i]
+                    weights[v] = [ua_w, t_w]
 
 
 def verify_topology(plan, pos, tris, per_part, joints, weights):
@@ -713,7 +746,7 @@ def build(args):
                  "other bodies wait for follow-up fella-body-variety, which pins the macrodetails targets")
     mh_v, mh_vt, faces, skeleton, mh_weights = load_pinned()
     plan = Plan(load_plan(args.plan))
-    pos, tris, w, w_skin, tri_uv, skin_maps = fit(plan, mh_v, faces, skeleton, mh_weights)
+    pos, tris, w, w_skin, tri_uv, skin_maps, extra_idx = fit(plan, mh_v, faces, skeleton, mh_weights)
     uv = np.zeros((len(pos), 2))
     for t, tu in zip(tris, tri_uv):  # a vertex takes the UV of the first corner that names it (seams keep one island's)
         for v, c in zip(t, tu):
@@ -724,6 +757,7 @@ def build(args):
     w_skin = smooth_weights(tris, w_skin, passes=2, alpha=0.35)
     pos = dual_quaternion_skin(pos, w_skin, skin_maps)
     per_part, joints, weights, normals = partition(pos, tris, w)
+    smooth_shoulder_weights(plan, per_part, joints, weights, w_skin, extra_idx)
     verify_topology(plan, pos, tris, per_part, joints, weights)
     provenance = {"source": "makehumancommunity/makehuman", "commit": MAKEHUMAN_COMMIT, "license": "CC0 1.0",
                   "inputs": {k: v[1] for k, v in PINS.items()}, "macros": MACROS, "blender": blender}
