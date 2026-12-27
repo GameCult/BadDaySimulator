@@ -58,7 +58,8 @@ public readonly record struct SandboxFellaState(
     BodyPoint HandR,
     int Wounds = 0,
     double Horny = 0.0,
-    double Analgesia = 0.0);
+    double Analgesia = 0.0,
+    double Clotting = 0.0);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -145,6 +146,8 @@ public sealed class SandboxSession : IDisposable
         public required Box3DSoaConstraintHandle[] Attachments;
         public int AgeTicks;
         public float SmoothedTension;
+        public float SmoothedForceA;
+        public float SmoothedForceB;
     }
 
     private sealed class UserJointState
@@ -162,7 +165,7 @@ public sealed class SandboxSession : IDisposable
     private readonly Box3DSoaBodyHandle _grabAnchor;
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
-    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex;
+    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex, _clottingIndex;
     private readonly int _pelvisPart, _torsoPart, _headPart, _neckJoint, _headSense, _handLSense, _handRSense;
     private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
@@ -254,6 +257,7 @@ public sealed class SandboxSession : IDisposable
             _concussionIndex = _physiologyPlan.AfflictionIndex("Concussion");
             _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
             _analgesiaIndex = _physiologyPlan.AfflictionIndex("Analgesia");
+            _clottingIndex = _physiologyPlan.AfflictionIndex("Clotting");
             _pelvisPart = plan.PartIndex("Pelvis");
             _torsoPart = plan.PartIndex("Torso");
             _headPart = plan.PartIndex("Head");
@@ -1308,6 +1312,15 @@ public sealed class SandboxSession : IDisposable
         return fella.Physiology.AfflictRecycling(_analgesiaIndex, _pelvisPart, 0, 1.0);
     }
 
+    public bool InjectClotting(string entityId)
+    {
+        Live();
+        if (Mode != SandboxMode.Play) return false;
+        if (!_fellas.TryGetValue(entityId, out var fella)) return false;
+        if (fella.Physiology.Dead) return false;
+        return fella.Physiology.AfflictRecycling(_clottingIndex, _pelvisPart, 0, 1.0);
+    }
+
     public bool InjectHorny(string entityId)
     {
         Live();
@@ -1316,6 +1329,15 @@ public sealed class SandboxSession : IDisposable
         if (fella.Physiology.Dead) return false;
         fella.Touch.Horny = Math.Min(1.0, fella.Touch.Horny + _touchParameters.HornySyringeBump);
         return true;
+    }
+
+    private bool IsNeckRegion(int partIndex, float localX, float localY)
+    {
+        if (partIndex == _torsoPart)
+            return localY >= _touchParameters.NeckTorsoMinLocalY && MathF.Abs(localX) <= _touchParameters.NeckTorsoHalfWidth;
+        if (partIndex == _headPart)
+            return localY <= _touchParameters.NeckRopeHeadMaxLocalY;
+        return false;
     }
 
     public int ResolveWoundPart(string entityId, int partIndex, BodyPoint worldPoint)
@@ -1330,7 +1352,7 @@ public sealed class SandboxSession : IDisposable
         var inv = new Quat(v.RotationX[torsoLane], v.RotationY[torsoLane], v.RotationZ[torsoLane], v.RotationW[torsoLane]).Conjugate();
         inv.Rotate(worldPoint.X - v.PositionX[torsoLane], worldPoint.Y - v.PositionY[torsoLane], worldPoint.Z - v.PositionZ[torsoLane],
             out float px, out float py, out _);
-        return py >= 0.13f && MathF.Abs(px) <= 0.08f ? _headPart : partIndex;
+        return IsNeckRegion(_torsoPart, px, py) ? _headPart : partIndex;
     }
 
     public bool Wound(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint worldNormal, WoundTool? tool = null)
@@ -1398,7 +1420,8 @@ public sealed class SandboxSession : IDisposable
             HandR: new BodyPoint(_senseX[_handRSense], _senseY[_handRSense], _senseZ[_handRSense]),
             Wounds: fella.WoundCount,
             Horny: p.Dead ? 0.0 : fella.Touch.Horny,
-            Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0));
+            Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0),
+            Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0));
     }
 
     internal int FellaPhysiologyRefused(string id)
@@ -1489,14 +1512,18 @@ public sealed class SandboxSession : IDisposable
 
             var fellaBoxes = BodyTouch.PrepareBoxes(
                 fella.Touch,
+                fella.Ragdoll,
+                fella.Physiology,
+                _world.View,
                 boxSpan,
                 _senseX[_headSense],
                 _senseY[_headSense],
                 _senseZ[_headSense],
-                _touchParameters.MaxTouchStimulus,
+                _touchParameters,
                 ref _fellaBoxScratch);
 
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway);
+            double extOcclusion = ComputeNeckRopeOcclusion(fella);
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway, externalOcclusion: extOcclusion);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
 
             int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
@@ -1563,9 +1590,34 @@ public sealed class SandboxSession : IDisposable
                 rope.AgeTicks++;
                 continue;
             }
+            var dv = _world.View;
+            if (rope.Attachments.Length >= 2)
+            {
+                var att0 = rope.Attachments[0];
+                if ((uint)att0.Lane < (uint)dv.AttachmentCount &&
+                    dv.AttachmentGeneration[att0.Lane] == att0.Generation &&
+                    dv.AttachmentKind[att0.Lane] == (uint)Box3DSoaAttachKind.Body)
+                {
+                    float fx = dv.AttachmentForceX[att0.Lane];
+                    float fy = dv.AttachmentForceY[att0.Lane];
+                    float fz = dv.AttachmentForceZ[att0.Lane];
+                    float mag = MathF.Sqrt(fx * fx + fy * fy + fz * fz);
+                    rope.SmoothedForceA += (mag - rope.SmoothedForceA) * RopeTensionAlpha;
+                }
+                var att1 = rope.Attachments[1];
+                if ((uint)att1.Lane < (uint)dv.AttachmentCount &&
+                    dv.AttachmentGeneration[att1.Lane] == att1.Generation &&
+                    dv.AttachmentKind[att1.Lane] == (uint)Box3DSoaAttachKind.Body)
+                {
+                    float fx = dv.AttachmentForceX[att1.Lane];
+                    float fy = dv.AttachmentForceY[att1.Lane];
+                    float fz = dv.AttachmentForceZ[att1.Lane];
+                    float mag = MathF.Sqrt(fx * fx + fy * fy + fz * fz);
+                    rope.SmoothedForceB += (mag - rope.SmoothedForceB) * RopeTensionAlpha;
+                }
+            }
             if (!float.IsFinite(uj.Def.BreakForce)) continue;
             float maxTension = 0f;
-            var dv = _world.View;
             foreach (var d in rope.Distances)
             {
                 if ((uint)d.Lane < (uint)dv.DistanceCount &&
@@ -1671,6 +1723,60 @@ public sealed class SandboxSession : IDisposable
             double rise = ramp > 0 ? Math.Min(1.0, (double)t / ramp) : 1.0;
             return Math.Max(0.0, em.Def.Intensity * rise * (1.0 + em.Def.Jitter * draw));
         }
+    }
+
+    private double ComputeNeckRopeOcclusion(FellaState fella)
+    {
+        if (fella.Physiology.Dead || fella.Ragdoll.IsSevered(_neckJoint)) return 0.0;
+        if (_joints.Count == 0) return 0.0;
+
+        string fellaId = fella.Def.Id;
+        var dv = _world.View;
+        double maxForce = 0.0;
+
+        for (int i = 0; i < _jointOrder.Count; i++)
+        {
+            if (!_joints.TryGetValue(_jointOrder[i], out var uj) || uj.Rope is not { } rope) continue;
+            if (rope.AgeTicks < RopeBreakGraceTicks || rope.Attachments.Length < 2) continue;
+
+            if (string.Equals(uj.Def.EntityAId, fellaId, StringComparison.Ordinal))
+            {
+                int partA = uj.Def.PartAIndex;
+                if (partA == _torsoPart || partA == _headPart)
+                {
+                    var att0 = rope.Attachments[0];
+                    if ((uint)att0.Lane < (uint)dv.AttachmentCount &&
+                        dv.AttachmentGeneration[att0.Lane] == att0.Generation &&
+                        dv.AttachmentKind[att0.Lane] == (uint)Box3DSoaAttachKind.Body &&
+                        dv.AttachmentBody[att0.Lane] == fella.Ragdoll.BodyLane(partA) &&
+                        IsNeckRegion(partA, dv.AttachmentPointX[att0.Lane], dv.AttachmentPointY[att0.Lane]))
+                    {
+                        if (rope.SmoothedForceA > maxForce) maxForce = rope.SmoothedForceA;
+                    }
+                }
+            }
+
+            if (uj.Def.EntityBId is { } bId &&
+                string.Equals(bId, fellaId, StringComparison.Ordinal) &&
+                uj.Def.PartBIndex is { } partB &&
+                (partB == _torsoPart || partB == _headPart))
+            {
+                var att1 = rope.Attachments[1];
+                if ((uint)att1.Lane < (uint)dv.AttachmentCount &&
+                    dv.AttachmentGeneration[att1.Lane] == att1.Generation &&
+                    dv.AttachmentKind[att1.Lane] == (uint)Box3DSoaAttachKind.Body &&
+                    dv.AttachmentBody[att1.Lane] == fella.Ragdoll.BodyLane(partB) &&
+                    IsNeckRegion(partB, dv.AttachmentPointX[att1.Lane], dv.AttachmentPointY[att1.Lane]))
+                {
+                    if (rope.SmoothedForceB > maxForce) maxForce = rope.SmoothedForceB;
+                }
+            }
+        }
+
+        double start = _touchParameters.NeckRopeStrangleForceStart;
+        double full = _touchParameters.NeckRopeStrangleForceFull;
+        if (full <= start) return maxForce >= full ? 1.0 : 0.0;
+        return Math.Clamp((maxForce - start) / (full - start), 0.0, 1.0);
     }
 
     private void BuildFromSetup()
@@ -1847,7 +1953,9 @@ public sealed class SandboxSession : IDisposable
                         _touchParameters.ThrashKeySeconds,
                         _touchParameters.ChamberThrashTissuePain,
                         cowerPose: OfficeBody.Poses.Cower,
-                        cowerArousalThreshold: _touchParameters.CowerArousalThreshold),
+                        cowerArousalThreshold: _touchParameters.CowerArousalThreshold,
+                        clutchPose: OfficeBody.Poses.Clutch,
+                        clutchAirHunger: new StressParameters().ClutchAirHunger),
                     senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
                     senseRegion: _headSense,
                     physiology: phys,
@@ -1898,6 +2006,39 @@ public sealed class SandboxSession : IDisposable
                             Priority = 1.0,
                             Pull = 0.0,
                             When = new[] { new Condition(DriveQuantity.Pain, ConditionOp.AtLeast, _touchParameters.PainThrashThreshold) },
+                            InvoluntarySeconds = double.PositiveInfinity,
+                            Behaviour = new PoseBehaviour
+                            {
+                                Keys = OfficeBody.Poses.ThrashKeys,
+                                SecondsPerKey = _touchParameters.ThrashKeySeconds,
+                                FlinchPose = OfficeBody.Poses.ThrashKeys[0],
+                                Hold = sp.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
+                            },
+                        },
+                        new GoalSpec
+                        {
+                            Id = OfficeBrain.ClutchId,
+                            Priority = 1.5,
+                            Pull = 0.0,
+                            When = new[] { new Condition(DriveQuantity.AirHunger, ConditionOp.AtLeast, sp.ClutchAirHunger) },
+                            InvoluntarySeconds = double.PositiveInfinity,
+                            Behaviour = new PoseBehaviour
+                            {
+                                Keys = new[] { OfficeBody.Poses.Clutch },
+                                FlinchPose = OfficeBody.Poses.Clutch,
+                                Hold = sp.Hold with { FlinchGain = 0.0 },
+                            },
+                        },
+                        new GoalSpec
+                        {
+                            Id = "air-thrash",
+                            Priority = 2.0,
+                            Pull = 0.0,
+                            When = new[]
+                            {
+                                new Condition(DriveQuantity.WillBroken, ConditionOp.AtLeast, 1.0),
+                                new Condition(DriveQuantity.AirHunger, ConditionOp.AtLeast, sp.ClutchAirHunger),
+                            },
                             InvoluntarySeconds = double.PositiveInfinity,
                             Behaviour = new PoseBehaviour
                             {

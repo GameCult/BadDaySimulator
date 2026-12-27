@@ -252,27 +252,246 @@ internal static class BodyTouch
 
     public static ReadOnlySpan<BoxStimulus> PrepareBoxes(
         FellaTouchState touch,
+        Ragdoll ragdoll,
+        Physiology physiology,
+        in Box3DSoaView view,
         ReadOnlySpan<BoxStimulus> worldBoxes,
         float headX,
         float headY,
         float headZ,
-        double maxTouchStimulus,
+        TouchParameters p,
         ref BoxStimulus[] scratch)
     {
-        if (touch.TouchStimulus <= 1e-6) return worldBoxes;
+        if (physiology.Dead) return ReadOnlySpan<BoxStimulus>.Empty;
 
-        int need = worldBoxes.Length + 1;
-        if (scratch.Length < need) scratch = new BoxStimulus[Math.Max(need, 4)];
-        worldBoxes.CopyTo(scratch);
-        scratch[worldBoxes.Length] = new BoxStimulus(
-            headX,
-            headY,
-            headZ,
-            0.01f,
-            0.01f,
-            0.01f,
-            Math.Min(touch.TouchStimulus, maxTouchStimulus));
-        return scratch.AsSpan(0, need);
+        double painBoxStimulus = EvaluatePainBoxes(ragdoll, physiology, view, worldBoxes, p.PainBoxOverlapBonusScale);
+        double touchStimulus = Math.Min(touch.TouchStimulus, p.MaxTouchStimulus);
+        double combined = Math.Max(touchStimulus, painBoxStimulus);
+        if (combined <= 1e-6) return ReadOnlySpan<BoxStimulus>.Empty;
+
+        if (scratch.Length < 1) scratch = new BoxStimulus[4];
+        scratch[0] = new BoxStimulus(headX, headY, headZ, 0.01f, 0.01f, 0.01f, combined);
+        return scratch.AsSpan(0, 1);
+    }
+
+    internal static double EvaluatePainBoxes(
+        Ragdoll ragdoll,
+        Physiology physiology,
+        in Box3DSoaView view,
+        ReadOnlySpan<BoxStimulus> worldBoxes,
+        double overlapBonusScale)
+    {
+        if (worldBoxes.IsEmpty) return 0.0;
+
+        bool anyActiveBox = false;
+        for (int b = 0; b < worldBoxes.Length; b++)
+        {
+            if (worldBoxes[b].Intensity > 0.0) { anyActiveBox = true; break; }
+        }
+        if (!anyActiveBox) return 0.0;
+
+        var parts = ragdoll.Plan.Parts;
+        int partCount = parts.Count;
+        double totalUnseveredMass = 0.0;
+        double overlappingMass = 0.0;
+        double strongestIntensity = 0.0;
+        double strongestPartMass = 0.0;
+
+        for (int p = 0; p < partCount; p++)
+        {
+            if (physiology.IsPartSevered(p)) continue;
+            int lane = ragdoll.BodyLane(p);
+            double mass = view.Mass[lane];
+            totalUnseveredMass += mass;
+
+            double partIntensity = 0.0;
+            for (int b = 0; b < worldBoxes.Length; b++)
+            {
+                ref readonly var box = ref worldBoxes[b];
+                if (box.Intensity <= partIntensity) continue;
+                if (PartOverlapsAabb(parts[p].Shape, lane, view, box))
+                    partIntensity = box.Intensity;
+            }
+
+            if (partIntensity > 0.0)
+            {
+                overlappingMass += mass;
+                if (partIntensity > strongestIntensity || (partIntensity == strongestIntensity && mass > strongestPartMass))
+                {
+                    strongestIntensity = partIntensity;
+                    strongestPartMass = mass;
+                }
+            }
+        }
+
+        if (strongestIntensity <= 0.0 || totalUnseveredMass <= 0.0) return 0.0;
+        double extraMass = Math.Max(0.0, overlappingMass - strongestPartMass);
+        return strongestIntensity * (1.0 + overlapBonusScale * (extraMass / totalUnseveredMass));
+    }
+
+    private static bool PartOverlapsAabb(PartShape shape, int lane, in Box3DSoaView view, in BoxStimulus box)
+    {
+        float cx = view.PositionX[lane];
+        float cy = view.PositionY[lane];
+        float cz = view.PositionZ[lane];
+        float minX = box.CenterX - box.HalfX, maxX = box.CenterX + box.HalfX;
+        float minY = box.CenterY - box.HalfY, maxY = box.CenterY + box.HalfY;
+        float minZ = box.CenterZ - box.HalfZ, maxZ = box.CenterZ + box.HalfZ;
+
+        switch (shape)
+        {
+            case PartShape.Sphere:
+            {
+                float r = view.Size0[lane];
+                float dx = cx < minX ? minX - cx : cx > maxX ? cx - maxX : 0f;
+                float dy = cy < minY ? minY - cy : cy > maxY ? cy - maxY : 0f;
+                float dz = cz < minZ ? minZ - cz : cz > maxZ ? cz - maxZ : 0f;
+                return dx * dx + dy * dy + dz * dz <= r * r;
+            }
+            case PartShape.Box:
+            {
+                var q = new Quat(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                q.Rotate(1f, 0f, 0f, out float u0x, out float u0y, out float u0z);
+                q.Rotate(0f, 1f, 0f, out float u1x, out float u1y, out float u1z);
+                q.Rotate(0f, 0f, 1f, out float u2x, out float u2y, out float u2z);
+
+                float ex = view.Size0[lane], ey = view.Size1[lane], ez = view.Size2[lane];
+                float hx = box.HalfX, hy = box.HalfY, hz = box.HalfZ;
+                float tx = cx - box.CenterX, ty = cy - box.CenterY, tz = cz - box.CenterZ;
+
+                float a00 = MathF.Abs(u0x), a01 = MathF.Abs(u0y), a02 = MathF.Abs(u0z);
+                float a10 = MathF.Abs(u1x), a11 = MathF.Abs(u1y), a12 = MathF.Abs(u1z);
+                float a20 = MathF.Abs(u2x), a21 = MathF.Abs(u2y), a22 = MathF.Abs(u2z);
+
+                // 3 AABB face axes
+                if (MathF.Abs(tx) > hx + ex * a00 + ey * a10 + ez * a20) return false;
+                if (MathF.Abs(ty) > hy + ex * a01 + ey * a11 + ez * a21) return false;
+                if (MathF.Abs(tz) > hz + ex * a02 + ey * a12 + ez * a22) return false;
+
+                // 3 OBB face axes
+                if (MathF.Abs(tx * u0x + ty * u0y + tz * u0z) > ex + hx * a00 + hy * a01 + hz * a02) return false;
+                if (MathF.Abs(tx * u1x + ty * u1y + tz * u1z) > ey + hx * a10 + hy * a11 + hz * a12) return false;
+                if (MathF.Abs(tx * u2x + ty * u2y + tz * u2z) > ez + hx * a20 + hy * a21 + hz * a22) return false;
+
+                // 9 cross-product axes L = u_i x a_j
+                if (!CrossAxesOverlap(tx, ty, tz, u0x, u0y, u0z, ey, a20, a21, a22, ez, a10, a11, a12, hx, hy, hz)) return false;
+                if (!CrossAxesOverlap(tx, ty, tz, u1x, u1y, u1z, ez, a00, a01, a02, ex, a20, a21, a22, hx, hy, hz)) return false;
+                if (!CrossAxesOverlap(tx, ty, tz, u2x, u2y, u2z, ex, a10, a11, a12, ey, a00, a01, a02, hx, hy, hz)) return false;
+
+                return true;
+            }
+            case PartShape.Capsule:
+            default:
+            {
+                float r = view.Size0[lane];
+                float halfLen = view.Size1[lane];
+                var q = new Quat(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                q.Rotate(0f, 1f, 0f, out float ax, out float ay, out float az);
+
+                float p0x = cx - ax * halfLen, p0y = cy - ay * halfLen, p0z = cz - az * halfLen;
+                float dx = 2f * halfLen * ax, dy = 2f * halfLen * ay, dz = 2f * halfLen * az;
+                float r2 = r * r;
+
+                if (PointAabbDistSq(p0x, p0y, p0z, minX, maxX, minY, maxY, minZ, maxZ) <= r2) return true;
+                if (PointAabbDistSq(p0x + dx, p0y + dy, p0z + dz, minX, maxX, minY, maxY, minZ, maxZ) <= r2) return true;
+
+                Span<float> cuts = stackalloc float[8];
+                int n = 0;
+                cuts[n++] = 0f;
+                cuts[n++] = 1f;
+                AddAxisCuts(p0x, dx, minX, maxX, cuts, ref n);
+                AddAxisCuts(p0y, dy, minY, maxY, cuts, ref n);
+                AddAxisCuts(p0z, dz, minZ, maxZ, cuts, ref n);
+
+                for (int i = 1; i < n; i++)
+                {
+                    float key = cuts[i];
+                    int j = i - 1;
+                    while (j >= 0 && cuts[j] > key)
+                    {
+                        cuts[j + 1] = cuts[j];
+                        j--;
+                    }
+                    cuts[j + 1] = key;
+                }
+
+                for (int i = 0; i < n - 1; i++)
+                {
+                    float a = cuts[i], b = cuts[i + 1];
+                    if (b - a <= 1e-6f) continue;
+                    float m = 0.5f * (a + b);
+                    float quadA = 0f, quadB = 0f;
+
+                    AccumAxisQuad(p0x, dx, m, minX, maxX, ref quadA, ref quadB);
+                    AccumAxisQuad(p0y, dy, m, minY, maxY, ref quadA, ref quadB);
+                    AccumAxisQuad(p0z, dz, m, minZ, maxZ, ref quadA, ref quadB);
+
+                    float sStar = quadA > 1e-12f ? Math.Clamp(-quadB / (2f * quadA), a, b) : a;
+                    float distSq = PointAabbDistSq(p0x + sStar * dx, p0y + sStar * dy, p0z + sStar * dz, minX, maxX, minY, maxY, minZ, maxZ);
+                    if (distSq <= r2) return true;
+                }
+
+                return false;
+            }
+        }
+    }
+
+    private static bool CrossAxesOverlap(
+        float tx, float ty, float tz,
+        float uix, float uiy, float uiz,
+        float ek1, float uk2x, float uk2y, float uk2z,
+        float ek2, float uk1x, float uk1y, float uk1z,
+        float hx, float hy, float hz)
+    {
+        float auix = MathF.Abs(uix), auiy = MathF.Abs(uiy), auiz = MathF.Abs(uiz);
+        // j = 0: L = (0, uiz, -uiy)
+        if (auiz * auiz + auiy * auiy > 1e-10f)
+        {
+            if (MathF.Abs(ty * uiz - tz * uiy) > hy * auiz + hz * auiy + ek1 * uk2x + ek2 * uk1x) return false;
+        }
+        // j = 1: L = (-uiz, 0, uix)
+        if (auiz * auiz + auix * auix > 1e-10f)
+        {
+            if (MathF.Abs(tz * uix - tx * uiz) > hx * auiz + hz * auix + ek1 * uk2y + ek2 * uk1y) return false;
+        }
+        // j = 2: L = (uiy, -uix, 0)
+        if (auiy * auiy + auix * auix > 1e-10f)
+        {
+            if (MathF.Abs(tx * uiy - ty * uix) > hx * auiy + hy * auix + ek1 * uk2z + ek2 * uk1z) return false;
+        }
+        return true;
+    }
+
+    private static void AddAxisCuts(float p0, float d, float minV, float maxV, Span<float> cuts, ref int n)
+    {
+        if (MathF.Abs(d) <= 1e-8f) return;
+        float s0 = (minV - p0) / d;
+        float s1 = (maxV - p0) / d;
+        if (s0 > 0f && s0 < 1f) cuts[n++] = s0;
+        if (s1 > 0f && s1 < 1f) cuts[n++] = s1;
+    }
+
+    private static void AccumAxisQuad(float p0, float d, float m, float minV, float maxV, ref float quadA, ref float quadB)
+    {
+        float vm = p0 + m * d;
+        if (vm < minV)
+        {
+            quadA += d * d;
+            quadB += 2f * d * (p0 - minV);
+        }
+        else if (vm > maxV)
+        {
+            quadA += d * d;
+            quadB += 2f * d * (p0 - maxV);
+        }
+    }
+
+    private static float PointAabbDistSq(float x, float y, float z, float minX, float maxX, float minY, float maxY, float minZ, float maxZ)
+    {
+        float dx = x < minX ? minX - x : x > maxX ? x - maxX : 0f;
+        float dy = y < minY ? minY - y : y > maxY ? y - maxY : 0f;
+        float dz = z < minZ ? minZ - z : z > maxZ ? z - maxZ : 0f;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     public static void IngestStep(

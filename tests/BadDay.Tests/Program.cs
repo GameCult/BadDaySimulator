@@ -5345,6 +5345,260 @@ public static class Program
             Console.WriteLine($"  p11 stand+bump+knockdown+standup 1000 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"p11 stand+bump+knockdown+standup allocated {allocated} bytes over 1000 ticks");
         }),
+
+        ("sandbox p12: full-body Pain Box reacts on all unsevered parts with mass scaling and stays silent on severed limbs", () =>
+        {
+            // 1. Individual unsevered parts across Foot.Left, Shin.Right, Thigh.Left, Torso, UpperArm.Left, Pelvis, Head all raise Pain
+            var testParts = new (string Label, Lodur.Side Side)[]
+            {
+                ("Foot", Lodur.Side.Left),
+                ("Shin", Lodur.Side.Right),
+                ("Thigh", Lodur.Side.Left),
+                ("Torso", Lodur.Side.Center),
+                ("UpperArm", Lodur.Side.Left),
+                ("Pelvis", Lodur.Side.Center),
+                ("Head", Lodur.Side.Center),
+            };
+            double singleFootPain = 0.0;
+            foreach (var (label, side) in testParts)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                int partIdx = SeatedPuppet.Plan.PartIndex(label, side);
+                var pos = PartPose(s, fella, partIdx).Pos;
+                s.SpawnPainBox((pos.X, pos.Y, pos.Z), (0.04f, 0.04f, 0.04f), intensity: 0.7, rampSeconds: 0.0);
+                s.Play();
+                for (int t = 0; t < 180; t++) s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                Check(st.Pain > 0.20, $"Pain Box on {label}.{side} did not raise Pain (Pain={st.Pain:F4})");
+                if (label == "Foot") singleFootPain = st.Pain;
+            }
+
+            // 2. Multi-part overlap scales higher than single-part overlap at the same intensity
+            using (var sMulti = new SandboxSession())
+            {
+                var fella = sMulti.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                sMulti.SpawnPainBox((0f, 1.0f, 0f), (1.0f, 1.2f, 1.0f), intensity: 0.7, rampSeconds: 0.0);
+                sMulti.Play();
+                for (int t = 0; t < 180; t++) sMulti.Step();
+                var stMulti = sMulti.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p12 PainBox singleFoot={singleFootPain:F4}, multi={stMulti.Pain:F4}");
+                Check(stMulti.Pain > singleFootPain + 0.05,
+                    $"Multi-part Pain Box ({stMulti.Pain:F4}) did not exceed single-part ({singleFootPain:F4})");
+            }
+
+            // 3. Severed Palm.Left and Foot.Left inside a Pain Box yield 0 PainBox stimulus (no Pain jump above baseline)
+            foreach (var (label, side, boxHalf) in new[]
+            {
+                ("Palm", Lodur.Side.Left, 0.03f),
+                ("Foot", Lodur.Side.Left, 0.05f),
+            })
+            {
+                static (double BasePain, double WithBoxPain) RunSeveredCase(string partLabel, Lodur.Side sSide, float half, bool withBox)
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                    int partIdx = SeatedPuppet.Plan.PartIndex(partLabel, sSide);
+                    var pt = PartPose(s, fella, partIdx).Pos;
+                    s.Play();
+                    for (int t = 0; t < 5; t++) s.Step();
+                    // Sever part cleanly, move detached part clear of parent stump, and wait for wound TouchStimulus to decay
+                    s.Wound(fella, partIdx, pt, new BodyPoint(1f, 0f, 0f), new WoundTool(0.01, 140.0));
+                    s.Step();
+                    s.Poke(fella, partIdx, PartPose(s, fella, partIdx).Pos, new BodyPoint(partLabel == "Palm" ? 8f : 15f, 0f, 0f));
+                    for (int t = 0; t < 600; t++) s.Step();
+                    Check((s.SeveredJointMask(fella) & (1u << SeatedPuppet.Plan.JointIndex(partLabel == "Palm" ? "Wrist" : "Ankle", sSide))) != 0u,
+                        $"{partLabel}.{sSide} did not sever");
+                    double beforePain = s.GetFellaState(fella)!.Value.Pain;
+                    if (withBox)
+                    {
+                        var sevPt = PartPose(s, fella, partIdx).Pos;
+                        s.SpawnPainBox((sevPt.X, sevPt.Y, sevPt.Z), (half, half, half), intensity: 4.0, rampSeconds: 0.0);
+                    }
+                    for (int t = 0; t < 240; t++) s.Step();
+                    double afterPain = s.GetFellaState(fella)!.Value.Pain;
+                    return (beforePain, afterPain);
+                }
+
+                var noBox = RunSeveredCase(label, side, boxHalf, withBox: false);
+                var withBox = RunSeveredCase(label, side, boxHalf, withBox: true);
+                Console.WriteLine($"  p12 severed {label}.{side}: noBox={noBox.WithBoxPain:F4}, withBox={withBox.WithBoxPain:F4}");
+                Check(Math.Abs(withBox.WithBoxPain - noBox.WithBoxPain) < 1e-6,
+                    $"Severed {label}.{side} leaked PainBox stimulus (noBox={noBox.WithBoxPain:F6}, withBox={withBox.WithBoxPain:F6})");
+            }
+        }),
+
+        ("sandbox p12: neck rope strangulation drives AirHunger->Clutch->Thrash->hypoxia KO/death while slack and crown ropes stay calm", () =>
+        {
+            // 1. Slack neck rope (~7 N) stays AirHunger == 0 and calm
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                int head = SeatedPuppet.Plan.PartIndex("Head");
+                var headPos = PartPose(s, fella, head).Pos;
+                // Attach to lower neck of head (localY = -0.05) with plenty of slack (restLength = 2.0)
+                s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    head,
+                    null,
+                    null,
+                    (headPos.X, headPos.Y - 0.05f, headPos.Z),
+                    anchorB: (headPos.X, headPos.Y + 0.5f, headPos.Z),
+                    restLength: 2.0f);
+                s.Play();
+                for (int t = 0; t < 600; t++) s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                Check(st.AirHunger == 0.0 && st.Occlusion == 0.0 && st.GoalId == "passive",
+                    $"Slack neck rope caused air hunger or occlusion (AirHunger={st.AirHunger:F4}, Occ={st.Occlusion:F4}, Goal={st.GoalId})");
+            }
+
+            // 2. Crown-of-head rope (localY = +0.09) pulled > 250 N stays Occlusion == 0 and AirHunger == 0
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                int head = SeatedPuppet.Plan.PartIndex("Head");
+                var headPos = PartPose(s, fella, head).Pos;
+                s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    head,
+                    null,
+                    null,
+                    (headPos.X, headPos.Y + 0.09f, headPos.Z),
+                    anchorB: (headPos.X, headPos.Y + 1.09f, headPos.Z));
+                s.Play();
+                double maxOcc = 0.0, maxAir = 0.0;
+                for (int t = 0; t < 360; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Occlusion > maxOcc) maxOcc = st.Occlusion;
+                    if (st.AirHunger > maxAir) maxAir = st.AirHunger;
+                }
+                Console.WriteLine($"  p12 crown rope hang: maxOcc={maxOcc:F4}, maxAir={maxAir:F4}");
+                Check(maxOcc == 0.0 && maxAir == 0.0,
+                    $"Crown-of-head rope triggered strangulation (maxOcc={maxOcc:F4}, maxAir={maxAir:F4})");
+            }
+
+            // 3. Neck rope pull (>250 N) on Passive and Chamber drives Occlusion->1, AirHunger>=0.6, Clutch, Thrash, hypoxia KO and death
+            foreach (var kind in new[] { FellaBrainKind.Passive, FellaBrainKind.Chamber })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 1.5f, 0f), kind, restrained: false);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var torsoPos = PartPose(s, fella, torso).Pos;
+                // Torso neck zone: localY = +0.16, localX = 0 -> IsNeckRegion == true
+                s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    torso,
+                    null,
+                    null,
+                    (torsoPos.X, torsoPos.Y + 0.16f, torsoPos.Z),
+                    anchorB: (torsoPos.X, torsoPos.Y + 1.16f, torsoPos.Z));
+                s.Play();
+
+                bool sawOccFull = false, sawAirHunger = false, sawClutch = false, sawThrash = false, sawKo = false;
+                string expectedThrash = kind == FellaBrainKind.Passive ? "air-thrash" : OfficeBrain.ThrashId;
+                for (int t = 0; t < 120 * 240 && !s.GetFellaState(fella)!.Value.Dead; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Occlusion >= 0.99) sawOccFull = true;
+                    if (st.AirHunger >= 0.6) sawAirHunger = true;
+                    if (st.GoalId == OfficeBrain.ClutchId) sawClutch = true;
+                    if (st.GoalId == expectedThrash) sawThrash = true;
+                    if (st.Consciousness <= 0.25) sawKo = true;
+                }
+                var finalSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p12 neck strangle ({kind}): occ={sawOccFull}, air={sawAirHunger}, clutch={sawClutch}, thrash={sawThrash}, ko={sawKo}, dead={finalSt.Dead}, cause={finalSt.DeathCause}");
+                Check(sawOccFull && sawAirHunger && sawClutch && sawThrash && sawKo && finalSt.Dead && finalSt.DeathCause == Lodur.DeathCause.Consciousness,
+                    $"Neck strangle ({kind}) incomplete: occ={sawOccFull}, air={sawAirHunger}, clutch={sawClutch}, thrash={sawThrash}, ko={sawKo}, dead={finalSt.Dead}, cause={finalSt.DeathCause}");
+            }
+        }),
+
+        ("sandbox p12: InjectClotting halts surface, vessel/airway, and stump bleed for >60s while preserving wounds/pain and refusing Edit/Pause/Dead", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            Check(!s.InjectClotting(fella), "InjectClotting must be refused in Edit mode");
+
+            s.Play();
+            s.Pause();
+            Check(!s.InjectClotting(fella), "InjectClotting must be refused in Pause mode");
+            s.Play();
+
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+
+            // Surface torso cut, throat/larynx airway cut, and severed WristLeft stump
+            var torsoPt = PartPose(s, fella, torso).Pos;
+            s.Wound(fella, torso, new BodyPoint(torsoPt.X, torsoPt.Y, torsoPt.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+            var headPt = PartPose(s, fella, head).Pos;
+            s.Wound(fella, head, new BodyPoint(headPt.X, headPt.Y - 0.075f, headPt.Z + 0.06f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+            var palmPt = PartPose(s, fella, palmL).Pos;
+            s.Wound(fella, palmL, palmPt, new BodyPoint(1f, 0f, 0f), new WoundTool(0.01, 140.0));
+
+            for (int t = 0; t < 240; t++) s.Step();
+            var preClot = s.GetFellaState(fella)!.Value;
+            Check(preClot.BloodLoss > 0.01 && preClot.AirwayBleed > 0.0 && preClot.Wounds >= 3 && preClot.Pain > 0.3,
+                $"Expected active surface/airway/stump bleed before clotting (BloodLoss={preClot.BloodLoss:F4}, AirwayBleed={preClot.AirwayBleed:E2}, Wounds={preClot.Wounds}, Pain={preClot.Pain:F3})");
+
+            // Frozen living Fella still accepts Clotting
+            s.SetEntityFrozen(fella, true);
+            Check(s.InjectClotting(fella), "InjectClotting refused Frozen living Fella");
+            s.SetEntityFrozen(fella, false);
+            s.Step();
+
+            var clotted = s.GetFellaState(fella)!.Value;
+            double lossAtClot = clotted.BloodLoss;
+            Check(clotted.Clotting > 0.99 && clotted.AirwayBleed == 0.0 && clotted.Wounds >= 3 && clotted.Pain > 0.3,
+                $"Clotting did not stop airway bleed or erased wounds/pain (Clot={clotted.Clotting:F3}, AirwayBleed={clotted.AirwayBleed:E2}, Wounds={clotted.Wounds}, Pain={clotted.Pain:F3})");
+
+            // BloodLoss stays completely flat for 65 seconds
+            for (int t = 0; t < 120 * 65; t++) s.Step();
+            var after65 = s.GetFellaState(fella)!.Value;
+            Console.WriteLine($"  p12 clotting 65s: Clot={after65.Clotting:F3}, BloodLoss {lossAtClot:F5} -> {after65.BloodLoss:F5}, AirwayBleed={after65.AirwayBleed:E2}");
+            Check(!after65.Dead && after65.BloodLoss <= lossAtClot + 1e-9 && after65.AirwayBleed == 0.0 && after65.Clotting > 0.99,
+                $"Bleeding leaked during 65s clotting window ({lossAtClot:F6} -> {after65.BloodLoss:F6}, AirwayBleed={after65.AirwayBleed:E2}, Clot={after65.Clotting:F3})");
+
+            // Dead Fella refuses Clotting and reports Clotting == 0
+            var headNow = PartPose(s, fella, head).Pos;
+            s.Wound(fella, head, new BodyPoint(headNow.X, headNow.Y + 0.02f, headNow.Z + 0.09f), new BodyPoint(0f, 0f, 1f), new WoundTool(0.09, 60.0));
+            s.Step();
+            Check(s.GetFellaState(fella)!.Value.Dead && s.GetFellaState(fella)!.Value.Clotting == 0.0, "Fella did not die or Clotting != 0 when dead");
+            Check(!s.InjectClotting(fella), "InjectClotting must be refused when Dead");
+        }),
+
+        ("sandbox p12: 1000 ticks with PainBox, neck Rope, and Clotting allocate 0 bytes", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            var tp = PartPose(s, fella, torso).Pos;
+            s.SpawnPainBox((tp.X, tp.Y, tp.Z), (0.25f, 0.25f, 0.25f), intensity: 0.4, rampSeconds: 0.0);
+            s.CreateJoint(SandboxJointKind.Rope, fella, torso, null, null, (tp.X, tp.Y + 0.16f, tp.Z), anchorB: (tp.X, tp.Y + 0.8f, tp.Z), restLength: 1.5f);
+            s.Play();
+            s.InjectClotting(fella);
+            var evBuf = new SandboxEvent[16];
+            for (int t = 0; t < 180; t++)
+            {
+                s.Step();
+                s.DrainEvents(evBuf);
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 1000; t++)
+            {
+                s.Step();
+                s.DrainEvents(evBuf);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"  p12 PainBox+Rope+Clotting 1000 ticks allocated: {allocated} bytes");
+            Check(allocated == 0, $"p12 tick loop allocated {allocated} bytes over 1000 ticks");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

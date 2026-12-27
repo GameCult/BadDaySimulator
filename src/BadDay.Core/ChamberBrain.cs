@@ -51,7 +51,9 @@ public static class ChamberBrain
         double thrashTissuePain = 0.30,
         Quat[]? cowerPose = null,
         double cowerArousalThreshold = 0.75,
-        double cowerMinDwellSeconds = 1.0)
+        double cowerMinDwellSeconds = 1.0,
+        Quat[]? clutchPose = null,
+        double clutchAirHunger = 0.3)
     {
         var holdPose = hold.ToArray();
         var withdrawPose = withdraw.ToArray();
@@ -112,6 +114,45 @@ public static class ChamberBrain
                     Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
                 },
             });
+        }
+        if (clutchPose is not null)
+        {
+            goals.Add(new GoalSpec
+            {
+                Id = OfficeBrain.ClutchId,
+                Priority = 2.5,
+                Pull = 0.0,
+                When = new[] { new Condition(DriveQuantity.AirHunger, ConditionOp.AtLeast, clutchAirHunger) },
+                InvoluntarySeconds = double.PositiveInfinity,
+                Behaviour = new PoseBehaviour
+                {
+                    Keys = new[] { clutchPose },
+                    FlinchPose = clutchPose,
+                    Hold = p.Hold with { FlinchGain = 0.0 },
+                },
+            });
+            if (thrashKeys is not null)
+            {
+                goals.Add(new GoalSpec
+                {
+                    Id = OfficeBrain.ThrashId,
+                    Priority = 3.0,
+                    Pull = 0.0,
+                    When = new[]
+                    {
+                        new Condition(DriveQuantity.WillBroken, ConditionOp.AtLeast, 1.0),
+                        new Condition(DriveQuantity.AirHunger, ConditionOp.AtLeast, clutchAirHunger),
+                    },
+                    InvoluntarySeconds = double.PositiveInfinity,
+                    Behaviour = new PoseBehaviour
+                    {
+                        Keys = thrashKeys,
+                        SecondsPerKey = thrashKeySeconds,
+                        FlinchPose = thrashKeys[0],
+                        Hold = p.Hold with { HoldStrength = 1f, FlinchGain = 0.0, StrainShake = 0.0 },
+                    },
+                });
+            }
         }
         return new Brain
         {

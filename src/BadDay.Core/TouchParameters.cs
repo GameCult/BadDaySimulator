@@ -61,6 +61,13 @@ public sealed record TouchParameters
     public double UnconsciousConsciousnessThreshold { get; init; } = 0.25;
     public double MinBalanceWill { get; init; } = 0.05;
 
+    public double PainBoxOverlapBonusScale { get; init; } = 0.5;
+    public float NeckTorsoMinLocalY { get; init; } = 0.13f;
+    public float NeckTorsoHalfWidth { get; init; } = 0.08f;
+    public float NeckRopeHeadMaxLocalY { get; init; } = 0.03f;
+    public double NeckRopeStrangleForceStart { get; init; } = 60.0;
+    public double NeckRopeStrangleForceFull { get; init; } = 250.0;
+
     public double JointTearMultiplier(string label) => label switch
     {
         "Thumb" or "Fingers" => ThumbFingersMultiplier,
