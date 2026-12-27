@@ -5748,6 +5748,183 @@ public static class Program
             }
         }),
 
+        ("p14 standup: mid-PushUp rawScale drop, mid-RollTuck Ankle.Left severance, and authority boundary sweep", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var setAttention = typeof(Lodur.Actor).GetMethod("SetAttention", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            float sin45 = MathF.Sin(MathF.PI / 4f);
+            float cos45 = MathF.Cos(MathF.PI / 4f);
+
+            // 1. Mid-PushUp natural WoundTool(0.015, 6.0) on Shin.Left (will=0.35, Y >= 0.78) routes through Untuck without uncoil spike
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.Play();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var fellaObj = args[1]!;
+                var actor = (Lodur.Actor)fellaObj.GetType().GetField("Actor")!.GetValue(fellaObj)!;
+                var bal = (FellaBalanceState)fellaObj.GetType().GetField("Balance")!.GetValue(fellaObj)!;
+                setAttention.Invoke(actor, new object[] { 0.35 });
+
+                int pLane = PartLane(s, fella, pelvis);
+                bool wounded = false;
+                int untuckTicks = 0;
+                float maxVy = float.MinValue, minVy = float.MaxValue;
+                for (int t = 0; t < 720; t++)
+                {
+                    if (!wounded) setAttention.Invoke(actor, new object[] { 0.35 });
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (!wounded && bal.Mode == BalanceMode.PushUp && st.Pelvis.Y >= 0.78f)
+                    {
+                        var sp = PartPose(s, fella, shinL).Pos;
+                        bool hit = s.Wound(fella, shinL, new BodyPoint(sp.X, sp.Y + 0.055f, sp.Z), new BodyPoint(0f, 1f, 0f), new WoundTool(0.015, 6.0));
+                        Check(hit, "mid-PushUp Shin.Left wound was refused");
+                        wounded = true;
+                    }
+                    if (wounded)
+                    {
+                        if (bal.Mode == BalanceMode.Untuck) untuckTicks++;
+                        float vy = s.View.VelocityY[pLane];
+                        if (vy > maxVy) maxVy = vy;
+                        if (vy < minVy) minVy = vy;
+                    }
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p14 mid-PushUp Shin.L wound: wounded={wounded}, untuckTicks={untuckTicks}, maxVy={maxVy:F3}, minVy={minVy:F3}, endY={endSt.Pelvis.Y:F3}");
+                Check(wounded && untuckTicks > 0, $"mid-PushUp Shin.L wound did not route through Untuck (wounded={wounded}, untuckTicks={untuckTicks})");
+                Check(maxVy <= 2.0f, $"mid-PushUp Shin.L wound spiked upward (maxVy={maxVy:F3})");
+                Check(endSt.Pelvis.Y < 0.50f, $"mid-PushUp Shin.L wound did not collapse cleanly (endY={endSt.Pelvis.Y:F3})");
+            }
+
+            // 2. Mid-PushUp will drop 0.45 -> 0.29 at Y ~ 0.75 m and Y ~ 0.85 m routes through Untuck without uncoil spike
+            foreach (float triggerY in new[] { 0.75f, 0.85f })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.Play();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var fellaObj = args[1]!;
+                var actor = (Lodur.Actor)fellaObj.GetType().GetField("Actor")!.GetValue(fellaObj)!;
+                var bal = (FellaBalanceState)fellaObj.GetType().GetField("Balance")!.GetValue(fellaObj)!;
+                setAttention.Invoke(actor, new object[] { 0.45 });
+                s.InjectPainkiller(fella);
+
+                int pLane = PartLane(s, fella, pelvis);
+                bool dropped = false;
+                int untuckTicks = 0;
+                float maxVy = float.MinValue, minVy = float.MaxValue;
+                double maxPain = 0.0;
+                for (int t = 0; t < 720; t++)
+                {
+                    if (t % 60 == 0) s.InjectPainkiller(fella);
+                    setAttention.Invoke(actor, new object[] { dropped ? 0.29 : 0.45 });
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (!dropped && bal.Mode == BalanceMode.PushUp && st.Pelvis.Y >= triggerY)
+                    {
+                        dropped = true;
+                        setAttention.Invoke(actor, new object[] { 0.29 });
+                    }
+                    if (dropped)
+                    {
+                        if (bal.Mode == BalanceMode.Untuck) untuckTicks++;
+                        float vy = s.View.VelocityY[pLane];
+                        if (vy > maxVy) maxVy = vy;
+                        if (vy < minVy) minVy = vy;
+                        if (st.Pain > maxPain) maxPain = st.Pain;
+                    }
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p14 mid-PushUp will 0.45->0.29 (Y>={triggerY:F2}): dropped={dropped}, untuckTicks={untuckTicks}, maxVy={maxVy:F3}, minVy={minVy:F3}, maxPain={maxPain:F4}, endY={endSt.Pelvis.Y:F3}");
+                Check(dropped && untuckTicks > 0, $"mid-PushUp will drop at Y>={triggerY:F2} did not route through Untuck (dropped={dropped}, untuckTicks={untuckTicks})");
+                Check(maxVy <= 2.0f, $"mid-PushUp will drop at Y>={triggerY:F2} spiked upward (maxVy={maxVy:F3})");
+                Check(maxPain <= 0.001, $"mid-PushUp will drop at Y>={triggerY:F2} caused landing pain (maxPain={maxPain:F4})");
+                Check(endSt.Pelvis.Y < 0.50f, $"mid-PushUp will drop at Y>={triggerY:F2} did not collapse cleanly (endY={endSt.Pelvis.Y:F3})");
+            }
+
+            // 3. Mid-RollTuck Ankle.Left severance (WoundTool.Knife) routes through Untuck without driving severed joint or spiking
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false, slowScale: 200.0);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.Play();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var fellaObj = args[1]!;
+                var bal = (FellaBalanceState)fellaObj.GetType().GetField("Balance")!.GetValue(fellaObj)!;
+
+                int pLane = PartLane(s, fella, pelvis);
+                bool severed = false;
+                int untuckTicks = 0;
+                float maxVy = float.MinValue, minVy = float.MaxValue;
+                for (int t = 0; t < 720; t++)
+                {
+                    s.Step();
+                    if (!severed && bal.Mode == BalanceMode.RollTuck && bal.TuckScale >= 0.75f)
+                    {
+                        for (int k = 0; k < 5 && s.SeveredJointMask(fella) == 0u; k++)
+                        {
+                            var fp = PartPose(s, fella, footL).Pos;
+                            s.Wound(fella, footL, new BodyPoint(fp.X + 0.05f, fp.Y, fp.Z), new BodyPoint(1f, 0f, 0f), WoundTool.Knife);
+                            s.Step();
+                            if (bal.Mode == BalanceMode.Untuck) untuckTicks++;
+                            float kv = s.View.VelocityY[pLane];
+                            if (kv > maxVy) maxVy = kv;
+                            if (kv < minVy) minVy = kv;
+                        }
+                        Check(s.SeveredJointMask(fella) != 0u, "Ankle.Left did not sever mid-RollTuck");
+                        severed = true;
+                    }
+                    else if (severed)
+                    {
+                        if (bal.Mode == BalanceMode.Untuck) untuckTicks++;
+                        float vy = s.View.VelocityY[pLane];
+                        if (vy > maxVy) maxVy = vy;
+                        if (vy < minVy) minVy = vy;
+                    }
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p14 mid-RollTuck Ankle.L sever: severed={severed}, mask=0x{s.SeveredJointMask(fella):X}, untuckTicks={untuckTicks}, maxVy={maxVy:F3}, minVy={minVy:F3}, endY={endSt.Pelvis.Y:F3}");
+                Check(severed && untuckTicks > 0, $"mid-RollTuck Ankle.L severance did not enter Untuck (severed={severed}, untuckTicks={untuckTicks})");
+                Check(maxVy <= 2.0f, $"mid-RollTuck Ankle.L severance spiked upward (maxVy={maxVy:F3})");
+                Check(endSt.Pelvis.Y < 0.50f, $"mid-RollTuck Ankle.L severance did not collapse cleanly (endY={endSt.Pelvis.Y:F3})");
+            }
+
+            // 4. ComputeBalanceAuthority is continuous and monotonic across [0, 1] without a +0.40 cliff at 0.30
+            {
+                var computeAuth = typeof(SandboxSession).Assembly
+                    .GetType("BadDay.Ymir.GroundedBalance")!
+                    .GetMethod("ComputeBalanceAuthority", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+                float prev = (float)computeAuth.Invoke(null, new object[] { 0.0 })!;
+                float maxStep = 0f;
+                for (int i = 1; i <= 1000; i++)
+                {
+                    double x = i / 1000.0;
+                    float cur = (float)computeAuth.Invoke(null, new object[] { x })!;
+                    float delta = cur - prev;
+                    Check(delta >= -1e-6f, $"ComputeBalanceAuthority not monotonic at {x:F3}: {prev:F4} -> {cur:F4}");
+                    if (delta > maxStep) maxStep = delta;
+                    prev = cur;
+                }
+                float at25 = (float)computeAuth.Invoke(null, new object[] { 0.25 })!;
+                float at3136 = (float)computeAuth.Invoke(null, new object[] { 0.3136 })!;
+                Console.WriteLine($"  p14 ComputeBalanceAuthority: maxStep(0.001)={maxStep:F4}, a(0.25)={at25:F4}, a(0.3136)={at3136:F4}");
+                Check(maxStep <= 0.02f, $"ComputeBalanceAuthority has discontinuity (maxStep={maxStep:F4})");
+                Check(at3136 >= 0.69f, $"ComputeBalanceAuthority too low at rawScale=0.3136 ({at3136:F4})");
+            }
+        }),
+
         ("sandbox p12: full-body Pain Box reacts on all unsevered parts with mass scaling and stays silent on severed limbs", () =>
         {
             // 1. Individual unsevered parts across Foot.Left, Shin.Right, Thigh.Left, Torso, UpperArm.Left, Pelvis, Head all raise Pain

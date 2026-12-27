@@ -182,6 +182,8 @@ internal static class GroundedBalance
     private const float TiltFadeEndDeg = 72f;
 
     // Physical self-righting get-up constants (120 Hz).
+    private const float AuthorityRampStart = 0.22f;
+    private const float AuthorityRampEnd = 0.32f;
     private const float MinGetUpScale = 0.30f;
     private const float MinAuthorityFloor = 0.70f;
     private const float GetUpMaxStartPelvisY = 0.72f;
@@ -231,7 +233,8 @@ internal static class GroundedBalance
         Span<float> strengths,
         Span<Quat> targets)
     {
-        if (liveRestrained || frozen || isGrabbed || worldAnchored || physiology.Dead)
+        if (liveRestrained || frozen || isGrabbed || worldAnchored || physiology.Dead ||
+            physiology.Consciousness <= touchParams.UnconsciousConsciousnessThreshold)
         {
             state.Reset();
             return;
@@ -239,22 +242,12 @@ internal static class GroundedBalance
 
         double consciousness = physiology.Consciousness;
         double will = actor.Drive.Will;
-        if (consciousness <= touchParams.UnconsciousConsciousnessThreshold ||
-            will <= touchParams.MinBalanceWill)
-        {
-            state.Reset();
-            return;
-        }
-
-        if (ragdoll.IsSevered(rig.SpineJoint) ||
+        bool hasSeveredSupport =
+            ragdoll.IsSevered(rig.SpineJoint) ||
             ragdoll.IsSevered(rig.HipLJoint) || ragdoll.IsSevered(rig.HipRJoint) ||
             ragdoll.IsSevered(rig.KneeLJoint) || ragdoll.IsSevered(rig.KneeRJoint) ||
             ragdoll.IsSevered(rig.AnkleLJoint) || ragdoll.IsSevered(rig.AnkleRJoint) ||
-            physiology.IsPartSevered(rig.FootLPart) || physiology.IsPartSevered(rig.FootRPart))
-        {
-            state.Reset();
-            return;
-        }
+            physiology.IsPartSevered(rig.FootLPart) || physiology.IsPartSevered(rig.FootRPart);
 
         double minCeiling = Math.Min(
             Math.Min(physiology.MotorCeiling(rig.HipLJoint), physiology.MotorCeiling(rig.HipRJoint)),
@@ -263,11 +256,6 @@ internal static class GroundedBalance
                 Math.Min(physiology.MotorCeiling(rig.AnkleLJoint), physiology.MotorCeiling(rig.AnkleRJoint))));
         double rawLegFactor = Math.Clamp(minCeiling / consciousness, 0.0, 1.0);
         double rawScale = consciousness * will * rawLegFactor;
-        if (rawScale <= 1e-6)
-        {
-            state.Reset();
-            return;
-        }
 
         string goalId = actor.GoalIndex >= 0 && actor.GoalIndex < actor.Brain.Goals.Count
             ? actor.Brain.Goals[actor.GoalIndex].Id
@@ -275,8 +263,20 @@ internal static class GroundedBalance
         bool isThrashing = string.Equals(goalId, OfficeBrain.ThrashId, StringComparison.Ordinal) ||
                            string.Equals(goalId, OfficeBrain.PainThrashId, StringComparison.Ordinal) ||
                            string.Equals(goalId, "air-thrash", StringComparison.Ordinal);
-        if (isThrashing)
+
+        if (will <= touchParams.MinBalanceWill || hasSeveredSupport || rawScale <= 1e-6 || isThrashing)
         {
+            if (state.Mode == BalanceMode.Untuck)
+            {
+                ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
+                return;
+            }
+            if (ShouldEnterUntuck(state))
+            {
+                EnterUntuck(state);
+                ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
+                return;
+            }
             state.Reset();
             return;
         }
@@ -312,16 +312,15 @@ internal static class GroundedBalance
         {
             if (state.Mode == BalanceMode.Untuck)
             {
-                ApplyUntuck(state, in rig, ragdoll, physiology, in view, bodySupport, pelvisVy, strengths, targets);
+                ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
                 return;
             }
             if (rawScale < MinGetUpScale)
             {
-                if (state.Mode == BalanceMode.RollTuck && state.TuckScale > 0.05f)
+                if (ShouldEnterUntuck(state))
                 {
-                    state.Mode = BalanceMode.Untuck;
-                    state.PhaseTicks = 0;
-                    ApplyUntuck(state, in rig, ragdoll, physiology, in view, bodySupport, pelvisVy, strengths, targets);
+                    EnterUntuck(state);
+                    ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
                     return;
                 }
                 state.Reset();
@@ -1033,10 +1032,36 @@ internal static class GroundedBalance
 
     private static float ComputeBalanceAuthority(double rawScale)
     {
-        if (rawScale < MinGetUpScale)
-            return (float)rawScale;
-        float t = Math.Clamp(((float)rawScale - MinGetUpScale) / (1f - MinGetUpScale), 0f, 1f);
-        return MinAuthorityFloor + (1f - MinAuthorityFloor) * t;
+        float x = Math.Clamp((float)rawScale, 0f, 1f);
+        if (x <= AuthorityRampStart)
+            return x;
+        float upperT = Math.Clamp((x - MinGetUpScale) / (1f - MinGetUpScale), 0f, 1f);
+        float upper = MinAuthorityFloor + (1f - MinAuthorityFloor) * upperT;
+        if (x >= AuthorityRampEnd)
+            return upper;
+        float u = (x - AuthorityRampStart) / (AuthorityRampEnd - AuthorityRampStart);
+        float ease = u * u * (3f - 2f * u);
+        return AuthorityRampStart + (upper - AuthorityRampStart) * ease;
+    }
+
+    private static bool ShouldEnterUntuck(FellaBalanceState state)
+    {
+        if (state.Mode == BalanceMode.RollTuck)
+            return state.TuckScale > 0.05f;
+        if (state.Mode == BalanceMode.PushUp)
+            return state.RiseBlend < 0.90f;
+        return false;
+    }
+
+    private static void EnterUntuck(FellaBalanceState state)
+    {
+        if (state.Mode == BalanceMode.PushUp)
+        {
+            float legEase = state.RiseBlend * state.RiseBlend * (3f - 2f * state.RiseBlend);
+            state.TuckScale = Math.Clamp(1f - legEase, 0f, 1f);
+        }
+        state.Mode = BalanceMode.Untuck;
+        state.PhaseTicks = 0;
     }
 
     private static void ApplyUntuck(
@@ -1045,16 +1070,9 @@ internal static class GroundedBalance
         Ragdoll ragdoll,
         Physiology physiology,
         in Box3DSoaView view,
-        bool bodySupport,
-        float pelvisVy,
         Span<float> strengths,
         Span<Quat> targets)
     {
-        if (!bodySupport || pelvisVy > MaxGroundedPelvisVy)
-        {
-            state.Reset();
-            return;
-        }
         state.PhaseTicks++;
         float u = Math.Clamp((float)state.PhaseTicks / GetUpUntuckTicks, 0f, 1f);
         float ease = 1f - u * u * (3f - 2f * u);
@@ -1063,6 +1081,7 @@ internal static class GroundedBalance
         var pelvisQ = new Quat(view.RotationX[pelvisLane], view.RotationY[pelvisLane], view.RotationZ[pelvisLane], view.RotationW[pelvisLane]);
         PlanCrouchOrRiseLegs(
             in rig,
+            ragdoll,
             in view,
             pelvisQ,
             ragdoll.BodyLane(rig.ShinLPart),
@@ -1113,6 +1132,12 @@ internal static class GroundedBalance
     {
         if (pelvisVy > MaxGroundedPelvisVy)
         {
+            if (ShouldEnterUntuck(state))
+            {
+                EnterUntuck(state);
+                ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
+                return;
+            }
             state.Reset();
             return;
         }
@@ -1127,6 +1152,12 @@ internal static class GroundedBalance
             state.GroundedTicksRemaining--;
             if (state.GroundedTicksRemaining <= 0)
             {
+                if (ShouldEnterUntuck(state))
+                {
+                    EnterUntuck(state);
+                    ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
+                    return;
+                }
                 state.Reset();
                 return;
             }
@@ -1134,6 +1165,12 @@ internal static class GroundedBalance
 
         if (pelvisY - state.RestSupportY > MaxGroundedPelvisSpanY)
         {
+            if (ShouldEnterUntuck(state))
+            {
+                EnterUntuck(state);
+                ApplyUntuck(state, in rig, ragdoll, physiology, in view, strengths, targets);
+                return;
+            }
             state.Reset();
             return;
         }
@@ -1185,6 +1222,7 @@ internal static class GroundedBalance
 
             PlanCrouchOrRiseLegs(
                 in rig,
+                ragdoll,
                 in view,
                 pelvisQ,
                 ragdoll.BodyLane(rig.ShinLPart),
@@ -1254,6 +1292,7 @@ internal static class GroundedBalance
         float legEase = state.RiseBlend * state.RiseBlend * (3f - 2f * state.RiseBlend);
         PlanCrouchOrRiseLegs(
             in rig,
+            ragdoll,
             in view,
             pelvisQ,
             ragdoll.BodyLane(rig.ShinLPart),
@@ -1306,6 +1345,8 @@ internal static class GroundedBalance
         {
             if (pushRelY >= 0.75f && pTiltDeg < TiltFadeStartDeg && (touchL || touchR))
                 TransitionToStanding(state, footSupportY);
+            else if (ShouldEnterUntuck(state))
+                EnterUntuck(state);
             else
                 state.Reset();
         }
@@ -1313,6 +1354,7 @@ internal static class GroundedBalance
 
     private static void PlanCrouchOrRiseLegs(
         in BalanceRig rig,
+        Ragdoll ragdoll,
         in Box3DSoaView view,
         in Quat pelvisQ,
         int shinLLane,
@@ -1341,20 +1383,56 @@ internal static class GroundedBalance
         float kneeFlex = crouchKneeFlex * (1f - riseBlend);
         var kneeTarget = Quat.FromAxisAngle(0f, 0f, 1f, kneeFlex);
 
-        targets[rig.HipLJoint] = hipTarget;
-        targets[rig.HipRJoint] = hipTarget;
-        targets[rig.KneeLJoint] = kneeTarget;
-        targets[rig.KneeRJoint] = kneeTarget;
+        bool hipL = !ragdoll.IsSevered(rig.HipLJoint) && !physiology.IsPartSevered(rig.ThighLPart);
+        bool kneeL = hipL && !ragdoll.IsSevered(rig.KneeLJoint) && !physiology.IsPartSevered(rig.ShinLPart);
+        bool ankleL = kneeL && !ragdoll.IsSevered(rig.AnkleLJoint) && !physiology.IsPartSevered(rig.FootLPart);
 
-        targets[rig.AnkleLJoint] = PlanBlendAnkle(in view, shinLLane, crouchAnklePitch, riseBlend);
-        targets[rig.AnkleRJoint] = PlanBlendAnkle(in view, shinRLane, crouchAnklePitch, riseBlend);
+        bool hipR = !ragdoll.IsSevered(rig.HipRJoint) && !physiology.IsPartSevered(rig.ThighRPart);
+        bool kneeR = hipR && !ragdoll.IsSevered(rig.KneeRJoint) && !physiology.IsPartSevered(rig.ShinRPart);
+        bool ankleR = kneeR && !ragdoll.IsSevered(rig.AnkleRJoint) && !physiology.IsPartSevered(rig.FootRPart);
 
-        EnsureJointStrength(physiology, strengths, rig.HipLJoint, strengthFrac);
-        EnsureJointStrength(physiology, strengths, rig.HipRJoint, strengthFrac);
-        EnsureJointStrength(physiology, strengths, rig.KneeLJoint, strengthFrac);
-        EnsureJointStrength(physiology, strengths, rig.KneeRJoint, strengthFrac);
-        EnsureJointStrength(physiology, strengths, rig.AnkleLJoint, strengthFrac);
-        EnsureJointStrength(physiology, strengths, rig.AnkleRJoint, strengthFrac);
+        ApplyLegJoint(physiology, strengths, targets, rig.HipLJoint, hipL, in hipTarget, strengthFrac);
+        ApplyLegJoint(physiology, strengths, targets, rig.HipRJoint, hipR, in hipTarget, strengthFrac);
+        ApplyLegJoint(physiology, strengths, targets, rig.KneeLJoint, kneeL, in kneeTarget, strengthFrac);
+        ApplyLegJoint(physiology, strengths, targets, rig.KneeRJoint, kneeR, in kneeTarget, strengthFrac);
+        if (ankleL)
+        {
+            var ankleTargetL = PlanBlendAnkle(in view, shinLLane, crouchAnklePitch, riseBlend);
+            ApplyLegJoint(physiology, strengths, targets, rig.AnkleLJoint, true, in ankleTargetL, strengthFrac);
+        }
+        else
+        {
+            strengths[rig.AnkleLJoint] = 0f;
+        }
+        if (ankleR)
+        {
+            var ankleTargetR = PlanBlendAnkle(in view, shinRLane, crouchAnklePitch, riseBlend);
+            ApplyLegJoint(physiology, strengths, targets, rig.AnkleRJoint, true, in ankleTargetR, strengthFrac);
+        }
+        else
+        {
+            strengths[rig.AnkleRJoint] = 0f;
+        }
+    }
+
+    private static void ApplyLegJoint(
+        Physiology physiology,
+        Span<float> strengths,
+        Span<Quat> targets,
+        int joint,
+        bool attached,
+        in Quat target,
+        float strengthFrac)
+    {
+        if (attached)
+        {
+            targets[joint] = target;
+            EnsureJointStrength(physiology, strengths, joint, strengthFrac);
+        }
+        else
+        {
+            strengths[joint] = 0f;
+        }
     }
 
     private static Quat PlanBlendAnkle(in Box3DSoaView view, int shinLane, float crouchAnklePitch, float riseBlend)
