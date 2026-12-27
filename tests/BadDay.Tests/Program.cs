@@ -4981,7 +4981,7 @@ public static class Program
             }
         }),
 
-        ("p11 standup: prone, supine, and post-KO Y=4m tilted drop self-right cleanly with 0 pain during rise", () =>
+        ("p11 standup: prone, supine, side-lying, and post-KO Y=4m tilted drop self-right smoothly without ballistic launch", () =>
         {
             static void AssertStandUp(string label, (float X, float Y, float Z, float W) rot, float startY)
             {
@@ -4990,12 +4990,19 @@ public static class Program
                 s.SetEntityTransform(fella, (0f, startY, 0f), rot);
                 s.Play();
 
+                int pelvisPart = SeatedPuppet.Plan.PartIndex("Pelvis");
+                int pLane = PartLane(s, fella, pelvisPart);
                 double maxPain = 0.0;
+                float maxPelvisY = 0f;
+                float maxVy = 0f;
                 int stoodTick = -1;
                 for (int t = 0; t < 960; t++)
                 {
                     s.Step();
                     var st = s.GetFellaState(fella)!.Value;
+                    float vy = s.View.VelocityY[pLane];
+                    if (st.Pelvis.Y > maxPelvisY) maxPelvisY = st.Pelvis.Y;
+                    if (vy > maxVy) maxVy = vy;
                     if (st.Pain > maxPain) maxPain = st.Pain;
                     var (pTilt, _, _) = MeasureTilts(s, fella);
                     if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 15f)
@@ -5003,17 +5010,24 @@ public static class Program
                 }
                 var endSt = s.GetFellaState(fella)!.Value;
                 var (endPTilt, endTTilt, _) = MeasureTilts(s, fella);
-                Console.WriteLine($"  p11 {label}: stoodTick={stoodTick}, Pelvis.Y={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}, tTilt={endTTilt:F2}, maxPain={maxPain:0.000}");
+                Console.WriteLine($"  p11 {label}: stoodTick={stoodTick}, maxY={maxPelvisY:F3}, maxVy={maxVy:F3}, Pelvis.Y={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}, tTilt={endTTilt:F2}, maxPain={maxPain:0.000}");
                 Check(stoodTick >= 0, $"{label} did not stand up within 960 ticks (end Pelvis.Y={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
+                Check(maxPelvisY <= 1.18f, $"{label} launched ballistically during stand-up (maxPelvisY={maxPelvisY:F3} > 1.18)");
+                Check(maxVy <= 2.0f, $"{label} exceeded stand-up vertical velocity cap (maxVy={maxVy:F3} > 2.0)");
                 Check(endSt.Pelvis.Y >= 0.90f && endPTilt < 15f,
                     $"{label} did not stay upright after stand-up (Pelvis.Y={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
-                Check(maxPain == 0.0, $"{label} hurt Fella during stand-up (maxPain={maxPain:0.000})");
+                Check(maxPain == 0.0, $"{label} hurt Fella during stand-up/landing (maxPain={maxPain:0.000})");
             }
 
             float sin45 = MathF.Sin(MathF.PI / 4f);
             float cos45 = MathF.Cos(MathF.PI / 4f);
-            AssertStandUp("prone (+90 deg X)", (sin45, 0f, 0f, cos45), 0.20f);
+            var yawQ = Quat.FromAxisAngle(0f, 1f, 0f, 0.9f) * new Quat(sin45, 0f, 0f, cos45);
+            AssertStandUp("prone (+90 deg X, Y=0.20)", (sin45, 0f, 0f, cos45), 0.20f);
+            AssertStandUp("prone (+90 deg X, Y=0.25)", (sin45, 0f, 0f, cos45), 0.25f);
+            AssertStandUp("prone+yaw (Y=0.25)", (yawQ.X, yawQ.Y, yawQ.Z, yawQ.W), 0.25f);
             AssertStandUp("supine (-90 deg X)", (-sin45, 0f, 0f, cos45), 0.20f);
+            AssertStandUp("side-lying (+90 deg Z)", (0f, 0f, sin45, cos45), 0.20f);
+            AssertStandUp("side-lying (-90 deg Z)", (0f, 0f, -sin45, cos45), 0.20f);
 
             // Post-KO Y=4m tilted drop
             using (var s = new SandboxSession())
@@ -5212,6 +5226,93 @@ public static class Program
                 Check(vy0 > 2.2f, $"upward launch test impulse too small (vy0={vy0:F2})");
                 Check(vy1 < vy0 - 0.8f, $"airborne launch mid-getup did not fall under free gravity (vy0={vy0:F2}, vy1={vy1:F2})");
             }
+
+            // 9. Static-world weld and frozen-prop pin stay down without looping RollTuck
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (sin45, 0f, 0f, cos45));
+                var tp = PartPose(s, fella, torso).Pos;
+                s.CreateJoint(SandboxJointKind.Weld, fella, torso, null, null, (tp.X, tp.Y, tp.Z));
+                s.Play();
+                int pLane = PartLane(s, fella, pelvis);
+                float maxPy = 0f, maxAbsVy = 0f;
+                for (int t = 0; t < 720; t++)
+                {
+                    s.Step();
+                    if (t > 60)
+                    {
+                        float py = s.View.PositionY[pLane];
+                        float avy = MathF.Abs(s.View.VelocityY[pLane]);
+                        if (py > maxPy) maxPy = py;
+                        if (avy > maxAbsVy) maxAbsVy = avy;
+                    }
+                }
+                Console.WriteLine($"  p11 welded-to-floor prone: maxPy={maxPy:F3}, max|Vy|={maxAbsVy:F3}");
+                Check(maxPy < 0.35f && maxAbsVy < 0.40f,
+                    $"welded-to-floor prone Fella surged/looped get-up (maxPy={maxPy:F3}, max|Vy|={maxAbsVy:F3})");
+            }
+
+            using (var s = new SandboxSession())
+            {
+                var box = s.SpawnProp(SandboxPropShape.Box, (0f, 0.25f, 1.0f), (0.25f, 0.25f, 0.25f), frozen: true);
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (sin45, 0f, 0f, cos45));
+                var tp = PartPose(s, fella, torso).Pos;
+                s.CreateJoint(SandboxJointKind.Pin, fella, torso, box, -1, (tp.X, tp.Y, tp.Z));
+                s.Play();
+                int pLane = PartLane(s, fella, pelvis);
+                float maxPy = 0f;
+                for (int t = 0; t < 480; t++)
+                {
+                    s.Step();
+                    if (t > 60 && s.View.PositionY[pLane] > maxPy) maxPy = s.View.PositionY[pLane];
+                }
+                Check(maxPy < 0.35f, $"pinned-to-frozen-prop prone Fella surged/stood up (maxPy={maxPy:F3})");
+            }
+        }),
+
+        ("p11 balance: box-removal freefall drops cleanly without hysteresis air-force leak", () =>
+        {
+            using var s = new SandboxSession();
+            var box = s.SpawnProp(SandboxPropShape.Box, (0f, 1.5f, 0f), (1f, 0.5f, 1f), frozen: true);
+            var fella = s.SpawnFella((0f, 2.01f, 0f), FellaBrainKind.Passive, restrained: false);
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int pLane = PartLane(s, fella, pelvis);
+            s.Play();
+            for (int t = 0; t < 120; t++) s.Step();
+            s.RemoveEntity(box);
+            for (int t = 0; t < 24; t++) s.Step();
+            float vy = s.View.VelocityY[pLane];
+            float expected = -9.81f * 24f / 120f;
+            Console.WriteLine($"  p11 box-removal freefall t=24: vy={vy:F3} (expected={expected:F3})");
+            Check(vy <= expected + 0.10f, $"standing hysteresis slowed box-removal freefall (vy={vy:F3}, expected={expected:F3})");
+        }),
+
+        ("p11 balance: upright Office Fella entering PainThrash collapses instead of staying rigidly upright", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
+            int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            s.Play();
+            for (int t = 0; t < 120; t++) s.Step();
+            var armPos = PartPose(s, fella, armL).Pos;
+            for (int k = 0; k < 4; k++)
+            {
+                s.Wound(fella, armL, new BodyPoint(armPos.X, armPos.Y + 0.04f, armPos.Z), new BodyPoint(0f, 1f, 0f), new WoundTool(0.01, 10.0));
+            }
+            bool sawPainThrash = false;
+            float minPelvisY = float.MaxValue;
+            for (int t = 0; t < 480; t++)
+            {
+                s.Step();
+                var st = s.GetFellaState(fella)!.Value;
+                if (st.GoalId == OfficeBrain.PainThrashId) sawPainThrash = true;
+                if (st.Pelvis.Y < minPelvisY) minPelvisY = st.Pelvis.Y;
+            }
+            Console.WriteLine($"  p11 standing PainThrash: sawPainThrash={sawPainThrash}, minPelvisY={minPelvisY:F3}");
+            Check(sawPainThrash, "Office Fella did not enter PainThrash");
+            Check(minPelvisY < 0.50f, $"standing PainThrash Fella stayed upright instead of collapsing (minPelvisY={minPelvisY:F3})");
         }),
 
         ("p11 balance: 1000 stand + bump + knockdown + standup ticks allocate 0 bytes", () =>

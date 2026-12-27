@@ -1529,6 +1529,7 @@ public sealed class SandboxSession : IDisposable
                 fella.LiveRestrained,
                 fella.Def.Frozen,
                 IsFellaGrabbed(fella),
+                IsFellaWorldAnchored(fella),
                 _strengths,
                 _targets);
             fella.Ragdoll.Drive(_strengths, _targets);
@@ -2491,11 +2492,18 @@ public sealed class SandboxSession : IDisposable
         }
     }
 
+    private bool IsFellaWorldAnchored(FellaState fella) =>
+        AnyConnectedJoint(fella.Def.Id, checkWorldAnchor: true, targetEntityId: null);
+
     private bool IsFellaGrabbed(FellaState fella)
     {
         if (_grabEntityId is null) return false;
         if (string.Equals(_grabEntityId, fella.Def.Id, StringComparison.Ordinal)) return true;
+        return AnyConnectedJoint(_grabEntityId, checkWorldAnchor: false, targetEntityId: fella.Def.Id);
+    }
 
+    private bool AnyConnectedJoint(string startId, bool checkWorldAnchor, string? targetEntityId)
+    {
         int jointCount = _jointOrder.Count;
         if (jointCount == 0) return false;
 
@@ -2509,7 +2517,7 @@ public sealed class SandboxSession : IDisposable
 
         int qHead = 0;
         int qTail = 0;
-        _grabQueueScratch[qTail++] = _grabEntityId;
+        _grabQueueScratch[qTail++] = startId;
 
         try
         {
@@ -2521,15 +2529,29 @@ public sealed class SandboxSession : IDisposable
                     if (_grabJointVisited[i]) continue;
                     if (!_joints.TryGetValue(_jointOrder[i], out var uj)) continue;
                     var def = uj.Def;
-                    if (def.EntityBId is null) continue;
+                    if (checkWorldAnchor && def.Kind == SandboxJointKind.Rope) continue;
+                    if (!checkWorldAnchor && def.EntityBId is null) continue;
 
                     string? next = null;
-                    if (string.Equals(def.EntityAId, cur, StringComparison.Ordinal)) next = def.EntityBId;
-                    else if (string.Equals(def.EntityBId, cur, StringComparison.Ordinal)) next = def.EntityAId;
+                    if (string.Equals(def.EntityAId, cur, StringComparison.Ordinal))
+                    {
+                        if (checkWorldAnchor && def.EntityBId is null) return true;
+                        next = def.EntityBId;
+                    }
+                    else if (def.EntityBId is not null && string.Equals(def.EntityBId, cur, StringComparison.Ordinal))
+                    {
+                        next = def.EntityAId;
+                    }
                     if (next is null) continue;
 
                     _grabJointVisited[i] = true;
-                    if (string.Equals(next, fella.Def.Id, StringComparison.Ordinal)) return true;
+                    if (targetEntityId is not null && string.Equals(next, targetEntityId, StringComparison.Ordinal))
+                        return true;
+                    if (checkWorldAnchor)
+                    {
+                        if (_props.TryGetValue(next, out var prop) && prop.Def.Frozen) return true;
+                        if (_fellas.TryGetValue(next, out var other) && (other.Def.Frozen || other.LiveRestrained)) return true;
+                    }
 
                     bool seen = false;
                     for (int q = 0; q < qTail; q++)
