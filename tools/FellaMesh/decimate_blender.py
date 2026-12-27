@@ -1,15 +1,17 @@
-"""Runs inside Blender (headless): adds pre-remesh convex-hull mittens (fingers +3 mm), thumb thickening (+4 mm), and
+"""Runs inside Blender (headless): adds pre-remesh convex-hull mittens (fingers +3 mm), thumb thickening (+3 mm), and
 barefoot toe-bridges on the scaled unposed body, voxel-remeshes (0.007 m), keeps the largest connected component,
 applies SMOOTH (factor=0.5, iterations=4), reduces to about N vertices with the Decimate modifier (Collapse, symmetry on X,
-triangulate), and runs beautify_fill + normal recalculation.
+triangulate, weighted by protect_mask so forearms/shins/hands keep cross-section rings), and runs beautify_fill +
+normal recalculation.
 blender --background --factory-startup --python decimate_blender.py -- <dir> <target vertices>
-Reads <dir>/pos.npy, <dir>/tris.npy, <dir>/finger_mask.npy, <dir>/thumb_mask.npy, <dir>/toe_mask.npy;
+Reads <dir>/pos.npy, <dir>/tris.npy, <dir>/finger_mask.npy, <dir>/thumb_mask.npy, <dir>/toe_mask.npy, <dir>/protect_mask.npy;
 writes <dir>/out_pos.npy, <dir>/out_tris.npy and prints BLENDER <version>."""
 from collections import deque
 import sys
 
 import bmesh
 import bpy
+from mathutils import kdtree
 import numpy as np
 
 directory, target = sys.argv[sys.argv.index("--") + 1], int(sys.argv[-1])
@@ -18,6 +20,7 @@ tris = np.load(directory + "/tris.npy")
 finger_mask = np.load(directory + "/finger_mask.npy")
 thumb_mask = np.load(directory + "/thumb_mask.npy")
 toe_mask = np.load(directory + "/toe_mask.npy")
+protect_mask = np.load(directory + "/protect_mask.npy")
 
 mesh = bpy.data.meshes.new("body")
 mesh.from_pydata(pos.tolist(), [], tris.tolist())
@@ -105,11 +108,24 @@ smooth.factor = 0.5
 smooth.iterations = 4
 bpy.ops.object.modifier_apply(modifier="s")
 
+kd = kdtree.KDTree(len(pos))
+for i, p in enumerate(pos):
+    kd.insert(p, i)
+kd.balance()
+
+vg = obj.vertex_groups.new(name="collapse_weight")
+for v in mesh.vertices:
+    prot = sum(float(protect_mask[idx]) for _, idx, _ in kd.find_n(v.co, 4)) / 4.0
+    vg.add([v.index], 1.0 - 0.28 * prot, "REPLACE")
+mesh.update()
+
 mod = obj.modifiers.new("d", "DECIMATE")
 mod.decimate_type = "COLLAPSE"
 mod.use_symmetry = True
 mod.symmetry_axis = "X"
 mod.use_collapse_triangulate = True
+mod.vertex_group = "collapse_weight"
+mod.vertex_group_factor = 1.0
 
 
 def reduced(ratio):

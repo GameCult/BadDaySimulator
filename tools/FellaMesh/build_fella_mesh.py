@@ -5,14 +5,16 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
   1. verify the pinned MakeHuman files by size and SHA-256;
   2. take the base mesh at the macro values (only MakeHuman's neutral ones: see MACROS), keep the body group, scale
      the whole body so its crown meets the plan's crown, soles on y = 0;
-  3. Blender pre-remesh hand/foot shaping (finger convex-hull mittens +3 mm, thumb +4 mm, barefoot toe-bridges),
-     voxel remesh (0.007 m), keep largest connected component, SMOOTH (0.5 x 4), symmetric Collapse decimate,
-     beautify_fill (ANGLE), and normal recalculation on the scaled unposed MakeHuman A-pose, run headless with private
-     user folders; each surviving vertex takes k=6 inverse-distance part weights and nearest-vertex UV;
+  3. Blender pre-remesh hand/foot shaping (finger convex-hull mittens +3 mm, thumb +3 mm, barefoot toe-bridges),
+     voxel remesh (0.007 m), keep largest connected component, SMOOTH (0.5 x 4), symmetric Collapse decimate
+     weighted against forearm/shin cross-section collapse, beautify_fill (ANGLE), and normal recalculation on the scaled
+     unposed MakeHuman A-pose, run headless with private user folders; each surviving vertex takes k=6 inverse-distance
+     part weights and nearest-vertex UV;
   4. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose using chain-composed
-     twist-free swing rotations on the limbs (UpperArm->LowerArm->Palm->{Thumb,Fingers} and Thigh->Shin) and length
-     stretch along each axis (girth kept); weights get 2 Laplacian smoothing passes (alpha=0.35), and every decimated
-     vertex is posed by Dual-Quaternion Skinning (DQS) into the creation pose;
+     twist-free swing rotations on the limbs (UpperArm->LowerArm->Palm->{Thumb,Fingers} and Thigh->Shin), a smooth
+     partial downward rotation on clavicle.L/R and shoulder01.L/R into UpperArm.L/R's angle (keeping Torso/UpperArm
+     part ownership intact), and length stretch along each axis (girth kept); weights get 2 Laplacian smoothing passes
+     (alpha=0.35), and every decimated vertex is posed by Dual-Quaternion Skinning (DQS) into the creation pose;
   5. every face goes to the part with the most weight; a vertex on faces of two or more parts is a joint-ring vertex,
      emitted once per part with weight 0.5/0.5 on its two heaviest parts and one shared normal;
   6. one glTF primitive per part, JOINTS_0/WEIGHTS_0, one skin whose joints are the plan's parts, inverse binds from
@@ -54,9 +56,11 @@ MAKEHUMAN_COMMIT = "a8bc2d54ff0ac92e78ff71431b1023eda42bf482"
 # until the follow-up fella-body-variety pins the macrodetails targets and ports their weighting.
 MACROS = {"gender": 0.5, "age": 0.5, "muscle": 0.5, "weight": 0.5, "height": 0.5, "proportions": 0.5}
 
-TARGET_VERTICES = 750  # about the whole body after decimation, before joint rings are copied per part
+TARGET_VERTICES = 950  # about the whole body after decimation, before joint rings are copied per part
 RING_PASSES = 8  # rounds of moving faces off a third part at a vertex; a vertex where three still meet is weighted to its two heaviest
 RING = 0.5  # a joint-ring vertex's weight on each of its two parts
+CLAVICLE_BLEND = 0.85  # fraction of UpperArm's downward rotation applied to clavicle.L/R and shoulder01.L/R during DQS
+SHOULDER_CENTER_DROP = 0.020  # m below Shoulder capsule top so the deltoid top meets the capsule without a flat shelf
 
 SIDE_SUFFIX = {"Left": ".L", "Right": ".R"}
 
@@ -149,6 +153,18 @@ def swing_rot(u, v):
     k = np.cross(a, b)
     skew = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
     return np.eye(3) + skew + (skew @ skew) / (1.0 + c)
+
+
+def slerp_rot(r0, r1, alpha):
+    """Interpolates from rotation matrix r0 toward r1 along their minimal geodesic by fraction alpha."""
+    d = r1 @ r0.T
+    ang = float(np.arccos(np.clip((np.trace(d) - 1.0) * 0.5, -1.0, 1.0)))
+    if ang < 1e-8:
+        return r0
+    axis = np.array([d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]]) / (2.0 * np.sin(ang))
+    a = ang * alpha
+    skew = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+    return (np.eye(3) + np.sin(a) * skew + (1.0 - np.cos(a)) * (skew @ skew)) @ r0
 
 
 def affine_with_rot(p, q, p2, q2, r, keep_length=False):
@@ -247,7 +263,9 @@ def part_table(plan, joint):
 
 def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
     """Step 2 and 3a: the body-group mesh in MakeHuman's scaled unposed A-pose, with per-part weights and creation-pose affine maps.
-    Returns unposed positions (n, 3), triangles, part weights (n, 19), uv index, and {part: (a, t)} maps."""
+    Returns unposed positions (n, 3), triangles, part weights (n, 19), skin weights (n, 23), uv index, and skin maps.
+    Clavicle.L/R and shoulder01.L/R get dedicated DQS skinning channels that slope smoothly into UpperArm.L/R while
+    keeping Torso and UpperArm part ownership and stump cap rings untouched."""
     body = sorted({c[0] for f in mh_faces for c in f})
     remap = {v: i for i, v in enumerate(body)}
     pos = mh_v[body]
@@ -276,19 +294,53 @@ def fit(plan, mh_v, mh_faces, skeleton, mh_weights):
             owner[bone] = part
     head = plan.index[("Head", "Center")]
     nparts = len(plan.parts)
+    shoulder_bones = ["clavicle.L", "clavicle.R", "shoulder01.L", "shoulder01.R"]
+    extra_idx = {bn: nparts + i for i, bn in enumerate(shoulder_bones)}
     w = np.zeros((len(pos), nparts))
+    w_skin = np.zeros((len(pos), nparts + len(shoulder_bones)))
     for bone, entries in mh_weights.items():
         part = owner.get(bone, head)
+        sidx = extra_idx.get(bone, part)
         for v, x in entries:
             if v in remap:
                 w[remap[v], part] += x
+                w_skin[remap[v], sidx] += x
     total = w.sum(axis=1)
     if total.min() <= 0.0:
         fail("a body vertex has no skin weight")
     w /= total[:, None]
+    w_skin /= w_skin.sum(axis=1, keepdims=True)
 
-    maps = {part: row[1] for part, row in rows.items()}
-    return pos, np.array(tris), w, tri_uv, maps
+    skin_maps = {part: row[1] for part, row in rows.items()}
+    h = lambda bone: joint[bone + "____head"]
+    t = lambda bone: joint[bone + "____tail"]
+    a_torso, t_torso = skin_maps[plan.index[("Torso", "Center")]]
+    u_t, _, vt_t = np.linalg.svd(a_torso)
+    r_torso = u_t @ vt_t
+    if np.linalg.det(r_torso) < 0:
+        u_t[:, -1] *= -1
+        r_torso = u_t @ vt_t
+    for side, sx in (("Left", ".L"), ("Right", ".R")):
+        p_ua, q_ua = h("upperarm01" + sx), h("lowerarm01" + sx)
+        p2_ua = plan.anchor("Shoulder", side) + np.array([0.0, -SHOULDER_CENTER_DROP, 0.0])
+        q2_ua = plan.anchor("Elbow", side)
+        r_ua = swing_rot(r_torso @ (q_ua - p_ua), q2_ua - p2_ua) @ r_torso
+        skin_maps[plan.index[("UpperArm", side)]] = affine_with_rot(p_ua, q_ua, p2_ua, q2_ua, r_ua)
+
+        p_cl, q_cl = h("clavicle" + sx), t("clavicle" + sx)
+        p2_cl = a_torso @ p_cl + t_torso
+        r_cl = slerp_rot(r_torso, r_ua, CLAVICLE_BLEND)
+        s_cl = np.linalg.norm(a_torso @ (q_cl - p_cl)) / np.linalg.norm(q_cl - p_cl)
+        d_cl = unit(q_cl - p_cl)
+        a_cl = r_cl @ (np.eye(3) + (s_cl - 1.0) * np.outer(d_cl, d_cl))
+        t_cl = p2_cl - a_cl @ p_cl
+        skin_maps[extra_idx["clavicle" + sx]] = (a_cl, t_cl)
+
+        p_sh = h("shoulder01" + sx)
+        p2_sh = a_cl @ p_sh + t_cl
+        skin_maps[extra_idx["shoulder01" + sx]] = (r_cl, p2_sh - r_cl @ p_sh)
+
+    return pos, np.array(tris), w, w_skin, tri_uv, skin_maps
 
 
 # ---------------------------------------------------------------- decimation
@@ -305,14 +357,20 @@ def knn_weights(src_pos, src_w, dst_pos, k=6):
     return out
 
 
-def decimate(plan, pos, tris, w, uv, target):
+def decimate(plan, pos, tris, w, w_skin, uv, target):
     """Blender pre-remesh hand/foot shaping, voxel remesh (0.007 m), largest component, SMOOTH (0.5 x 4), symmetric Collapse
-    decimate to about `target` vertices, beautify_fill (ANGLE), and normal recalculation on the unposed body; each surviving
-    vertex takes k=6 inverse-distance part weights and nearest-vertex UV. Returns the Blender version used."""
+    decimate (weighted to preserve forearm/shin/hand cross-sections) to about `target` vertices, beautify_fill (ANGLE),
+    and normal recalculation on the unposed body; each surviving vertex takes k=6 inverse-distance part/skin weights and
+    nearest-vertex UV. Returns the Blender version used."""
     finger_mask = (w[:, plan.index[("Fingers", "Left")]] > 0.35) | (w[:, plan.index[("Fingers", "Right")]] > 0.35)
     thumb_mask = (w[:, plan.index[("Thumb", "Left")]] > 0.45) | (w[:, plan.index[("Thumb", "Right")]] > 0.45)
     toe_mask = (((w[:, plan.index[("Foot", "Left")]] > 0.5) | (w[:, plan.index[("Foot", "Right")]] > 0.5))
                 & (pos[:, 2] > 0.075) & (pos[:, 1] < 0.055))
+    limb_w = (w[:, plan.index[("LowerArm", "Left")]] + w[:, plan.index[("LowerArm", "Right")]]
+              + w[:, plan.index[("Shin", "Left")]] + w[:, plan.index[("Shin", "Right")]])
+    hand_w = (w[:, plan.index[("Thumb", "Left")]] + w[:, plan.index[("Thumb", "Right")]]
+              + w[:, plan.index[("Fingers", "Left")]] + w[:, plan.index[("Fingers", "Right")]])
+    protect_mask = np.clip(limb_w + 0.5 * hand_w, 0.0, 1.0)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.save(tmp / "pos.npy", pos)
@@ -320,6 +378,7 @@ def decimate(plan, pos, tris, w, uv, target):
         np.save(tmp / "finger_mask.npy", finger_mask)
         np.save(tmp / "thumb_mask.npy", thumb_mask)
         np.save(tmp / "toe_mask.npy", toe_mask)
+        np.save(tmp / "protect_mask.npy", protect_mask)
         env = dict(os.environ)
         for name in ("CONFIG", "EXTENSIONS", "SCRIPTS"):  # Blender never reads or writes the operator's user folders
             (tmp / name).mkdir()
@@ -332,7 +391,7 @@ def decimate(plan, pos, tris, w, uv, target):
         version = line.split()[1]
         out_pos, out_tris = np.load(tmp / "out_pos.npy"), np.load(tmp / "out_tris.npy")
     nearest = np.array([int(np.argmin(((pos - p) ** 2).sum(axis=1))) for p in out_pos])
-    return out_pos, out_tris, knn_weights(pos, w, out_pos, k=6), uv[nearest], version
+    return out_pos, out_tris, knn_weights(pos, w, out_pos, k=6), knn_weights(pos, w_skin, out_pos, k=6), uv[nearest], version
 
 
 # ---------------------------------------------------------------- partition
@@ -654,15 +713,16 @@ def build(args):
                  "other bodies wait for follow-up fella-body-variety, which pins the macrodetails targets")
     mh_v, mh_vt, faces, skeleton, mh_weights = load_pinned()
     plan = Plan(load_plan(args.plan))
-    pos, tris, w, tri_uv, maps = fit(plan, mh_v, faces, skeleton, mh_weights)
+    pos, tris, w, w_skin, tri_uv, skin_maps = fit(plan, mh_v, faces, skeleton, mh_weights)
     uv = np.zeros((len(pos), 2))
     for t, tu in zip(tris, tri_uv):  # a vertex takes the UV of the first corner that names it (seams keep one island's)
         for v, c in zip(t, tu):
             if not uv[v].any():
                 uv[v] = mh_vt[c]
-    pos, tris, w, uv, blender = decimate(plan, pos, tris, w, uv, TARGET_VERTICES)
+    pos, tris, w, w_skin, uv, blender = decimate(plan, pos, tris, w, w_skin, uv, TARGET_VERTICES)
     w = smooth_weights(tris, w, passes=2, alpha=0.35)
-    pos = dual_quaternion_skin(pos, w, maps)
+    w_skin = smooth_weights(tris, w_skin, passes=2, alpha=0.35)
+    pos = dual_quaternion_skin(pos, w_skin, skin_maps)
     per_part, joints, weights, normals = partition(pos, tris, w)
     verify_topology(plan, pos, tris, per_part, joints, weights)
     provenance = {"source": "makehumancommunity/makehuman", "commit": MAKEHUMAN_COMMIT, "license": "CC0 1.0",
