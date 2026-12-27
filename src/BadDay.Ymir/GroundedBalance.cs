@@ -182,10 +182,10 @@ internal static class GroundedBalance
     private const float TiltFadeEndDeg = 72f;
 
     // Physical self-righting get-up constants (120 Hz).
-    private const float AuthorityRampStart = 0.22f;
-    private const float AuthorityRampEnd = 0.32f;
+    private const float AuthorityRampStart = 0.20f;
     private const float MinGetUpScale = 0.30f;
-    private const float MinAuthorityFloor = 0.70f;
+    private const float AuthorityRampEnd = MinGetUpScale;
+    private const float MinAuthorityFloor = 0.75f;
     private const float GetUpMaxStartPelvisY = 0.72f;
     private const float GetUpMaxStartSpeedSq = 0.85f * 0.85f;
     private const int GetUpSettleTicks = 90;

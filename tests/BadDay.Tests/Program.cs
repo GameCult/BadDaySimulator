@@ -5634,7 +5634,7 @@ public static class Program
             float cos45 = MathF.Cos(MathF.PI / 4f);
 
             void RunHeldSupine(
-                string label, double targetConsc, double targetWill, double targetLeg, bool bothLegs, bool expectStand)
+                string label, double targetConsc, double targetWill, double targetLeg, bool bothLegs, bool expectStand, int ticks = 1500)
             {
                 using var s = new SandboxSession();
                 var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
@@ -5662,7 +5662,7 @@ public static class Program
                 double maxPain = 0.0;
                 int upCount = 0, fallCount = 0;
                 bool isUp = false;
-                for (int t = 0; t < 1500; t++)
+                for (int t = 0; t < ticks; t++)
                 {
                     if (t % 60 == 0) s.InjectPainkiller(fella);
                     s.Step();
@@ -5705,8 +5705,10 @@ public static class Program
                 }
             }
 
-            // 1. Held consc=0.56, will=0.56 (no recovery): stands cleanly and stays standing 1500 ticks
+            // 1. Held consc=0.56, will=0.56 (no recovery) and boundary band 0.548..0.555 (rawScale 0.300..0.308): stand cleanly with zero collapse loops
             RunHeldSupine("consc=0.56,will=0.56", 0.56, 0.56, 1.00, false, expectStand: true);
+            foreach (double tc in new[] { 0.548, 0.550, 0.552, 0.555 })
+                RunHeldSupine($"consc={tc:F3},will={tc:F3}", tc, tc, 1.00, false, expectStand: true, ticks: 2400);
 
             // 2. Held rawLegFactor=0.50 (single-leg and bilateral): stands cleanly with zero stand-collapse loop
             RunHeldSupine("rawLegFactor=0.50 (single)", 1.00, 1.00, 0.50, false, expectStand: true);
@@ -5901,11 +5903,12 @@ public static class Program
                 Check(endSt.Pelvis.Y < 0.50f, $"mid-RollTuck Ankle.L severance did not collapse cleanly (endY={endSt.Pelvis.Y:F3})");
             }
 
-            // 4. ComputeBalanceAuthority is continuous and monotonic across [0, 1] without a +0.40 cliff at 0.30
+            // 4. ComputeBalanceAuthority is continuous and monotonic across [0, 1] and reaches MinAuthorityFloor at MinGetUpScale
             {
-                var computeAuth = typeof(SandboxSession).Assembly
-                    .GetType("BadDay.Ymir.GroundedBalance")!
-                    .GetMethod("ComputeBalanceAuthority", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+                var gbType = typeof(SandboxSession).Assembly.GetType("BadDay.Ymir.GroundedBalance")!;
+                var computeAuth = gbType.GetMethod("ComputeBalanceAuthority", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+                float minGetUp = (float)gbType.GetField("MinGetUpScale", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetRawConstantValue()!;
+                float minAuthorityFloor = (float)gbType.GetField("MinAuthorityFloor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetRawConstantValue()!;
                 float prev = (float)computeAuth.Invoke(null, new object[] { 0.0 })!;
                 float maxStep = 0f;
                 for (int i = 1; i <= 1000; i++)
@@ -5918,9 +5921,11 @@ public static class Program
                     prev = cur;
                 }
                 float at25 = (float)computeAuth.Invoke(null, new object[] { 0.25 })!;
+                float atMinGetUp = (float)computeAuth.Invoke(null, new object[] { (double)minGetUp })!;
                 float at3136 = (float)computeAuth.Invoke(null, new object[] { 0.3136 })!;
-                Console.WriteLine($"  p14 ComputeBalanceAuthority: maxStep(0.001)={maxStep:F4}, a(0.25)={at25:F4}, a(0.3136)={at3136:F4}");
+                Console.WriteLine($"  p14 ComputeBalanceAuthority: maxStep(0.001)={maxStep:F4}, a(0.25)={at25:F4}, a({minGetUp:F2})={atMinGetUp:F4}, a(0.3136)={at3136:F4}");
                 Check(maxStep <= 0.02f, $"ComputeBalanceAuthority has discontinuity (maxStep={maxStep:F4})");
+                Check(atMinGetUp >= minAuthorityFloor, $"ComputeBalanceAuthority(MinGetUpScale={minGetUp:F2})={atMinGetUp:F4} < MinAuthorityFloor={minAuthorityFloor:F2}");
                 Check(at3136 >= 0.69f, $"ComputeBalanceAuthority too low at rawScale=0.3136 ({at3136:F4})");
             }
         }),
