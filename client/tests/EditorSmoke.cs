@@ -1056,9 +1056,9 @@ public partial class EditorSmoke : Godot.Node
         torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         int shotsBeforeKnife = audio.OneShotPlayCount;
         PushClick(torsoScreen);
-        await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforeKnife && audio.LastOneShotKind == OneShotSoundKind.KnifeSlash,
             $"Knife did not trigger KnifeSlash (last={audio.LastOneShotKind})");
+        await Frames(2);
 
         // Weld one-shot
         InvokeCmd(ui, "cmd.tool.weld");
@@ -1337,6 +1337,7 @@ public partial class EditorSmoke : Godot.Node
 
         await CheckP9FeaturesAsync(ui);
         await CheckP10HudAndNeckCutAsync(ui);
+        await CheckP12FeaturesAsync(ui);
     }
 
     private async Task CheckP9FeaturesAsync(EditorUi ui)
@@ -1661,6 +1662,73 @@ public partial class EditorSmoke : Godot.Node
         CheckThingHealthy("p10 final reset");
         CheckZeroGodotControls(ui);
         Check(Count(_editor, n => n is Light3D) == 0, "P10 checks left a Light3D in Editor scene");
+    }
+
+    private async Task CheckP12FeaturesAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+        var audio = _editor.Audio;
+
+        // 1. Separated Tools/Syringes panels & tile_local shader check
+        Check(_editor.Bodies.PropMaterial.GetShaderParameter("tile_local").AsBool(),
+            "BodyRenderer._prop must have tile_local=true");
+        Check(!_editor.Bodies.SceneryMaterial.GetShaderParameter("tile_local").AsBool(),
+            "BodyRenderer._scenery must keep tile_local=false");
+
+        _editor.LoadPreset("preset:pain-box-chamber");
+        _editor.Camera.Focus(new Vector3(0f, 1.1f, 0f), 2.6f);
+        await Frames(2);
+        _editor.SelectEntity("fella-1");
+        await Frames(2);
+        CheckThingHealthy("p12 startup");
+
+        InvokeCmd(ui, "cmd.tool.clotting");
+        Check(_editor.Tool == EditorTool.ClottingSyringe && ui.CurrentState.ToolClottingActive,
+            "cmd.tool.clotting did not activate ClottingSyringe");
+        InvokeCmd(ui, "cmd.tool.select");
+        Check(_editor.Tool == EditorTool.SelectMove && !ui.CurrentState.ToolClottingActive,
+            "cmd.tool.select did not deactivate ToolClottingActive");
+        GetViewport().PushInput(new InputEventKey { Keycode = Key.Key9, Pressed = true, Unicode = '9' }, inLocalCoords: true);
+        await Frames(1);
+        Check(_editor.Tool == EditorTool.ClottingSyringe && ui.CurrentState.ToolClottingActive,
+            "Key9 did not switch to ClottingSyringe");
+
+        // 2. Clotting syringe click stops active knife bleed and shows Clot readout in FellaStats
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(10);
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        var torsoPos = _editor.Bodies.EntityPoseOf("fella-1", torso)!.Value.Origin;
+        var cutHit = session.Raycast(new BodyPoint(torsoPos.X, torsoPos.Y, torsoPos.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+        Check(cutHit.HasValue, "Raycast missed Torso for p12 clotting smoke");
+        if (cutHit.HasValue)
+            session.Wound("fella-1", torso, cutHit.Value.Point, cutHit.Value.Normal, WoundTool.Knife);
+        await PhysicsFrames(30);
+        await Frames(2);
+        double lossBefore = session.GetFellaState("fella-1")!.Value.BloodLoss;
+        Check(lossBefore > 0.0, $"Expected active BloodLoss before clotting, got {lossBefore}");
+
+        InvokeCmd(ui, "cmd.tool.clotting");
+        var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf("fella-1", torso)!.Value.Origin);
+        int shotsBefore = audio.OneShotPlayCount;
+        PushClick(torsoScreen);
+        Check(audio.OneShotPlayCount > shotsBefore && audio.LastOneShotKind == OneShotSoundKind.SyringeInject,
+            $"Clotting syringe did not trigger SyringeInject (last={audio.LastOneShotKind})");
+        await PhysicsFrames(6);
+        await Frames(2);
+        var clotted = session.GetFellaState("fella-1")!.Value;
+        Check(clotted.Clotting > 0.99 && ui.CurrentState.FellaStats.Contains("Clot:"),
+            $"Clotting syringe did not update Clotting/FellaStats (Clotting={clotted.Clotting:F3}, Stats='{ui.CurrentState.FellaStats}')");
+        double lossAfterClot = clotted.BloodLoss;
+        await PhysicsFrames(60);
+        double lossLater = session.GetFellaState("fella-1")!.Value.BloodLoss;
+        Check(lossLater <= lossAfterClot + 1e-9,
+            $"BloodLoss kept rising after Clotting syringe ({lossAfterClot:F6} -> {lossLater:F6})");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        CheckThingHealthy("p12 final reset");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P12 checks left a Light3D in Editor scene");
     }
 
     private static int PeakPcm16(byte[] data)

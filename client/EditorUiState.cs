@@ -211,6 +211,7 @@ public sealed class EditorUiState
     [Key(117)] public string PinnedConsciousnessValue { get; set; } = "0.00";
     [Key(118)] public PipItem[] PinnedBloodLossPips { get; set; } = Array.Empty<PipItem>();
     [Key(119)] public string PinnedBloodLossValue { get; set; } = "0.00";
+    [Key(120)] public bool ToolClottingActive { get; set; }
 
     public ulong ComputeFingerprint()
     {
@@ -230,6 +231,7 @@ public sealed class EditorUiState
         fp.Add(ToolRopeActive);
         fp.Add(ToolPainkillerActive);
         fp.Add(ToolHornyActive);
+        fp.Add(ToolClottingActive);
         fp.Add(ModeAndStatusBadge);
         fp.Add(PresetKey);
         fp.Add(SceneName);

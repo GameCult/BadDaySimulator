@@ -106,7 +106,7 @@ public static class Look
     /// The PS1 material: <paramref name="texture"/> (white if null) times <paramref name="tint"/>, lit and fogged per vertex. Below alpha 1 it is
     /// the translucent variant of the same shader. <paramref name="tile"/> is the world's metres per texture repeat (0: the mesh's UV).
     /// </summary>
-    public static ShaderMaterial Ps1(Texture2D? texture, Color tint, float alpha = 1f, bool emissive = false, float tile = 0f)
+    public static ShaderMaterial Ps1(Texture2D? texture, Color tint, float alpha = 1f, bool emissive = false, float tile = 0f, bool tileLocal = false)
     {
         var source = GD.Load<Shader>("res://ps1.gdshader");
         var shader = alpha < 1f ? new Shader { Code = "#define TRANSLUCENT\n" + source.Code } : source;
@@ -117,6 +117,7 @@ public static class Look
         material.SetShaderParameter("alpha", alpha);
         material.SetShaderParameter("emissive", emissive);
         material.SetShaderParameter("tile", tile);
+        material.SetShaderParameter("tile_local", tileLocal);
         return material;
     }
 

@@ -19,6 +19,7 @@ public enum EditorTool
     Rope = 5,
     PainkillerSyringe = 6,
     HornySyringe = 7,
+    ClottingSyringe = 8,
 }
 
 /// <summary>
@@ -588,6 +589,9 @@ public partial class EditorMain : Node3D
                 break;
             case EditorTool.HornySyringe:
                 Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.SyringeCursor(Color.Color8(0xe0, 0x58, 0xa8))), Input.CursorShape.Arrow, Vector2.Zero);
+                break;
+            case EditorTool.ClottingSyringe:
+                Input.SetCustomMouseCursor(ImageTexture.CreateFromImage(Look.SyringeCursor(Color.Color8(0xe0, 0x48, 0x48))), Input.CursorShape.Arrow, Vector2.Zero);
                 break;
             default:
                 Input.SetCustomMouseCursor(null);
@@ -1189,6 +1193,10 @@ public partial class EditorMain : Node3D
                     SetTool(EditorTool.HornySyringe);
                     GetViewport().SetInputAsHandled();
                     return;
+                case Key.Key9:
+                    SetTool(EditorTool.ClottingSyringe);
+                    GetViewport().SetInputAsHandled();
+                    return;
                 case Key.Delete:
                     DeleteSelected();
                     GetViewport().SetInputAsHandled();
@@ -1351,11 +1359,9 @@ public partial class EditorMain : Node3D
                 break;
 
             case EditorTool.PainkillerSyringe:
-                HandleSyringePress(screenPos, isPainkiller: true);
-                break;
-
             case EditorTool.HornySyringe:
-                HandleSyringePress(screenPos, isPainkiller: false);
+            case EditorTool.ClottingSyringe:
+                HandleSyringePress(screenPos, Tool);
                 break;
         }
     }
@@ -1446,7 +1452,7 @@ public partial class EditorMain : Node3D
         }
     }
 
-    private void HandleSyringePress(Vector2 screenPos, bool isPainkiller)
+    private void HandleSyringePress(Vector2 screenPos, EditorTool tool)
     {
         if (_session is null) return;
         var hit = PickSkinOrPhysics(screenPos, preferPhysicsWhenSamePart: false);
@@ -1469,7 +1475,13 @@ public partial class EditorMain : Node3D
             return;
         }
 
-        bool ok = isPainkiller ? _session.InjectPainkiller(hit.EntityId) : _session.InjectHorny(hit.EntityId);
+        bool ok = tool switch
+        {
+            EditorTool.PainkillerSyringe => _session.InjectPainkiller(hit.EntityId),
+            EditorTool.HornySyringe => _session.InjectHorny(hit.EntityId),
+            EditorTool.ClottingSyringe => _session.InjectClotting(hit.EntityId),
+            _ => false,
+        };
         if (!ok)
         {
             SyncMarkersOnly();
@@ -1478,9 +1490,21 @@ public partial class EditorMain : Node3D
             return;
         }
 
-        _audio.PlayOneShot(OneShotSoundKind.SyringeInject, hit.Point, pitch: isPainkiller ? 0.95f : 1.12f);
+        float pitch = tool switch
+        {
+            EditorTool.PainkillerSyringe => 0.95f,
+            EditorTool.HornySyringe => 1.12f,
+            _ => 0.85f,
+        };
+        string label = tool switch
+        {
+            EditorTool.PainkillerSyringe => "Painkiller",
+            EditorTool.HornySyringe => "Horny",
+            _ => "Clotting",
+        };
+        _audio.PlayOneShot(OneShotSoundKind.SyringeInject, hit.Point, pitch: pitch);
         Present(teleport: false);
-        SetStatus(isPainkiller ? $"Injected Painkiller into {hit.EntityId}" : $"Injected Horny into {hit.EntityId}");
+        SetStatus($"Injected {label} into {hit.EntityId}");
     }
 
     private void HandleMouseMove(Vector2 screenPos, bool shiftPressed, MouseButtonMask buttonMask)

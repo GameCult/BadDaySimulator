@@ -31,6 +31,7 @@ uniform vec3 stain_color = vec3(0.52, 0.02, 0.03);
 uniform float alpha = 1.0;
 uniform bool emissive = false;
 uniform float tile = 0.0; // metres per texture repeat on the world's axes; 0 takes the mesh's own UV
+uniform bool tile_local = false;
 
 varying vec3 auv;
 varying vec3 light;
@@ -50,8 +51,10 @@ void vertex() {
 	vec3 n = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vec2 uv = UV;
 	if (tile > 0.0) {
-		vec3 a = abs(n);
-		uv = (a.y >= a.x && a.y >= a.z ? p.xz : (a.x >= a.z ? p.zy : p.xy)) / tile;
+		vec3 tp = tile_local ? VERTEX : p;
+		vec3 tn = tile_local ? normalize(NORMAL) : n;
+		vec3 a = abs(tn);
+		uv = (a.y >= a.x && a.y >= a.z ? tp.xz : (a.x >= a.z ? tp.zy : tp.xy)) / tile;
 	}
 	auv = vec3(uv * clip.w, clip.w); // pre-multiplied by w: the GPU's perspective division cancels, the texture is affine
 

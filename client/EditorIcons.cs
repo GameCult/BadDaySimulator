@@ -36,6 +36,7 @@ internal static class EditorIcons
     public const long KeyPainkiller = 1024;
     public const long KeyHorny = 1025;
     public const long KeyPin = 1026;
+    public const long KeyClotting = 1027;
 
     public static readonly PathOp[] Play =
     {
@@ -245,6 +246,20 @@ internal static class EditorIcons
         new PathLineTo(7.0, 12.2),
         new PathLineTo(11.6, 5.9),
         new PathOpClose(),
+    };
+
+    public static readonly PathOp[] Clotting =
+    {
+        new PathLine(10.0, 1.8, 1.4, 12.2, 4.0, 1.4, new StrokeCapSquare()),
+        new PathLine(9.5, 4.5, 1.2, 11.1, 2.9, 1.2, new StrokeCapButt()),
+        new PathLine(7.4, 3.4, 1.4, 10.6, 6.6, 1.4, new StrokeCapButt()),
+        new PathMoveTo(4.8, 7.4),
+        new PathLineTo(8.0, 4.2),
+        new PathLineTo(9.8, 6.0),
+        new PathLineTo(6.6, 9.2),
+        new PathOpClose(),
+        new PathLine(5.7, 8.3, 1.1, 2.8, 11.2, 1.1, new StrokeCapButt()),
+        new PathCircle(2.2, 12.0, 1.5, null),
     };
 
     public static readonly PathOp[] Pin =

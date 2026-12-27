@@ -351,6 +351,7 @@ public partial class EditorUi : ThingV2Canvas
         _state.ToolRopeActive = _main.Tool == EditorTool.Rope;
         _state.ToolPainkillerActive = _main.Tool == EditorTool.PainkillerSyringe;
         _state.ToolHornyActive = _main.Tool == EditorTool.HornySyringe;
+        _state.ToolClottingActive = _main.Tool == EditorTool.ClottingSyringe;
 
         _state.PresetKey = _currentPresetKey;
         _state.SceneName = _currentSceneName;
@@ -581,7 +582,8 @@ public partial class EditorUi : ThingV2Canvas
 
                     string status = st.Dead ? $"DEAD ({st.DeathCause})" : (st.WillBroken ? "BROKEN" : "Intact");
                     string analgesiaText = st.Analgesia > 0.01 ? $" | Analgesia: {Fmt2(st.Analgesia)}" : string.Empty;
-                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}";
+                    string clottingText = st.Clotting > 0.01 ? $" | Clot: {Fmt2(st.Clotting)}" : string.Empty;
+                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}{clottingText}";
                     _state.CanReleaseRestraints = st.Restrained;
 
                     if (session.Mode != SandboxMode.Edit)
@@ -712,14 +714,24 @@ public partial class EditorUi : ThingV2Canvas
 
                 ToolbarDivider(row1);
 
-                ToolButton(row1, EditorIcons.Select, EditorIcons.KeySelect, "Select", "cmd.tool.select", "btn-tool-select", st.Bind(s => s.ToolSelectActive), EditorTool.SelectMove);
-                ToolButton(row1, EditorIcons.Grab, EditorIcons.KeyGrab, "Grab", "cmd.tool.grab", "btn-tool-grab", st.Bind(s => s.ToolGrabActive), EditorTool.Grab);
-                ToolButton(row1, EditorIcons.Poke, EditorIcons.KeyPoke, "Poke", "cmd.tool.poke", "btn-tool-poke", st.Bind(s => s.ToolPokeActive), EditorTool.Poke);
-                ToolButton(row1, EditorIcons.Knife, EditorIcons.KeyKnife, "Knife", "cmd.tool.knife", "btn-tool-knife", st.Bind(s => s.ToolKnifeActive), EditorTool.Knife);
-                ToolButton(row1, EditorIcons.Weld, EditorIcons.KeyWeld, "Weld", "cmd.tool.weld", "btn-tool-weld", st.Bind(s => s.ToolWeldActive), EditorTool.Weld);
-                ToolButton(row1, EditorIcons.Rope, EditorIcons.KeyRope, "Rope", "cmd.tool.rope", "btn-tool-rope", st.Bind(s => s.ToolRopeActive), EditorTool.Rope, ColorToken.FromRgba(0xc8, 0xa0, 0x60));
-                ToolButton(row1, EditorIcons.Painkiller, EditorIcons.KeyPainkiller, "Painkiller", "cmd.tool.painkiller", "btn-tool-painkiller", st.Bind(s => s.ToolPainkillerActive), EditorTool.PainkillerSyringe, ColorToken.FromRgba(0x52, 0xe0, 0xa8));
-                ToolButton(row1, EditorIcons.Horny, EditorIcons.KeyHorny, "Horny", "cmd.tool.horny", "btn-tool-horny", st.Bind(s => s.ToolHornyActive), EditorTool.HornySyringe, ColorToken.FromRgba(0xe0, 0x58, 0xa8));
+                row1.Row(tools =>
+                {
+                    tools.Text("Tools", LabelFont, wrap: false, id: "tools-panel-label");
+                    ToolButton(tools, EditorIcons.Select, EditorIcons.KeySelect, "Select", "cmd.tool.select", "btn-tool-select", st.Bind(s => s.ToolSelectActive), EditorTool.SelectMove);
+                    ToolButton(tools, EditorIcons.Grab, EditorIcons.KeyGrab, "Grab", "cmd.tool.grab", "btn-tool-grab", st.Bind(s => s.ToolGrabActive), EditorTool.Grab);
+                    ToolButton(tools, EditorIcons.Poke, EditorIcons.KeyPoke, "Poke", "cmd.tool.poke", "btn-tool-poke", st.Bind(s => s.ToolPokeActive), EditorTool.Poke);
+                    ToolButton(tools, EditorIcons.Knife, EditorIcons.KeyKnife, "Knife", "cmd.tool.knife", "btn-tool-knife", st.Bind(s => s.ToolKnifeActive), EditorTool.Knife);
+                    ToolButton(tools, EditorIcons.Weld, EditorIcons.KeyWeld, "Weld", "cmd.tool.weld", "btn-tool-weld", st.Bind(s => s.ToolWeldActive), EditorTool.Weld);
+                    ToolButton(tools, EditorIcons.Rope, EditorIcons.KeyRope, "Rope", "cmd.tool.rope", "btn-tool-rope", st.Bind(s => s.ToolRopeActive), EditorTool.Rope, ColorToken.FromRgba(0xc8, 0xa0, 0x60));
+                }, new LayoutStyle
+                {
+                    Gap = 4,
+                    AlignItems = new ItemAlignCenter(),
+                    Background = new SolidFill(InsetBg),
+                    Border = new Border(new SolidFill(PanelBorder), 1.0),
+                    Radii = CornerRadii.Uniform(3),
+                    Padding = Pad.Symmetric(6, 2),
+                }, id: "tools-panel");
 
                 row1.Spacer(grow: 1.0);
 
@@ -925,6 +937,24 @@ public partial class EditorUi : ThingV2Canvas
                     self.AdmitIfChanged();
                     return Reply.Complete();
                 }, modal: false, id: "saved-overlay").Visible(st.Bind(s => s.SavedMenuOpen));
+
+                row2.Spacer(grow: 1.0);
+
+                row2.Row(syringes =>
+                {
+                    syringes.Text("Syringes", LabelFont, wrap: false, id: "syringes-panel-label");
+                    ToolButton(syringes, EditorIcons.Painkiller, EditorIcons.KeyPainkiller, "Painkiller", "cmd.tool.painkiller", "btn-tool-painkiller", st.Bind(s => s.ToolPainkillerActive), EditorTool.PainkillerSyringe, ColorToken.FromRgba(0x52, 0xe0, 0xa8));
+                    ToolButton(syringes, EditorIcons.Horny, EditorIcons.KeyHorny, "Horny", "cmd.tool.horny", "btn-tool-horny", st.Bind(s => s.ToolHornyActive), EditorTool.HornySyringe, ColorToken.FromRgba(0xe0, 0x58, 0xa8));
+                    ToolButton(syringes, EditorIcons.Clotting, EditorIcons.KeyClotting, "Clotting", "cmd.tool.clotting", "btn-tool-clotting", st.Bind(s => s.ToolClottingActive), EditorTool.ClottingSyringe, ColorToken.FromRgba(0xe0, 0x48, 0x48));
+                }, new LayoutStyle
+                {
+                    Gap = 4,
+                    AlignItems = new ItemAlignCenter(),
+                    Background = new SolidFill(InsetBg),
+                    Border = new Border(new SolidFill(PanelBorder), 1.0),
+                    Radii = CornerRadii.Uniform(3),
+                    Padding = Pad.Symmetric(6, 2),
+                }, id: "syringes-panel");
             }, new LayoutStyle
             {
                 Width = Dim.Percent(100),
@@ -1671,7 +1701,7 @@ public partial class EditorUi : ThingV2Canvas
                 legend.Box(legendBox =>
                 {
                     legendBox.Text(
-                        "RMB/MMB Orbit \u00b7 LMB+RMB Pan \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-8 Tools",
+                        "RMB/MMB Orbit \u00b7 LMB+RMB Pan \u00b7 Shift Pan \u00b7 WASD/QE Move \u00b7 Wheel Zoom (Depth while Grab) \u00b7 F Focus \u00b7 Space Play \u00b7 R Reset \u00b7 1-6 Tools \u00b7 7-9 Syringes",
                         DimFont,
                         wrap: false,
                         id: "controls-legend-text");

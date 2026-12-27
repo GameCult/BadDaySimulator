@@ -24,7 +24,7 @@ public partial class BodyRenderer : Node3D
     private readonly HashSet<ulong> _seen = new();
     private readonly Dictionary<string, ulong[]> _fellaPartsScratch = new(StringComparer.Ordinal);
     private readonly ShaderMaterial _figure = Look.Ps1(Look.SkinTexture, Colors.White);
-    private readonly ShaderMaterial _prop = Look.Ps1(Look.PropTexture, Colors.White, tile: 0.5f);
+    private readonly ShaderMaterial _prop = Look.Ps1(Look.PropTexture, Colors.White, tile: 0.5f, tileLocal: true);
     private readonly ShaderMaterial _scenery = Look.Ps1(Look.TileTexture, Colors.White, tile: 1f);
 
     /// <summary>Resolves a lane's StableId to its owning entity and part index (-1 for props, &gt;= 0 for Fella parts).</summary>
@@ -45,6 +45,7 @@ public partial class BodyRenderer : Node3D
     /// <summary>How many primitive MeshInstance3D this renderer has made: a Reset with the same bodies makes none.</summary>
     public int MeshBuilds { get; private set; }
 
+    public ShaderMaterial PropMaterial => _prop;
     public ShaderMaterial SceneryMaterial => _scenery;
 
     /// <summary>Legacy accessor returning the first live Fella skin.</summary>
