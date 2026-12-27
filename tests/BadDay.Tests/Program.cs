@@ -5618,6 +5618,136 @@ public static class Program
             }
         }),
 
+        ("p14 standup: held weakened/weak-leg states hold standing without collapse loops and near-unconscious/broken-will states stay down cleanly", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var setAttention = typeof(Lodur.Actor).GetMethod("SetAttention", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var physPlan = Lodur.PhysiologyPlans.Humanoid();
+            int bruiseIdx = physPlan.AfflictionIndex("Bruise");
+            int headPart = SeatedPuppet.Plan.PartIndex("Head");
+            int brainLayer = physPlan.Parts[physPlan.Resolve(SeatedPuppet.Plan)[headPart]].Tissues.ToList().FindIndex(t => t.Label == "Brain");
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            int shinR = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Right);
+            int shinMuscleLayer = physPlan.Parts[physPlan.Resolve(SeatedPuppet.Plan)[shinL]].Tissues.ToList().FindIndex(t => t.Label == "Muscle");
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            float sin45 = MathF.Sin(MathF.PI / 4f);
+            float cos45 = MathF.Cos(MathF.PI / 4f);
+
+            void RunHeldSupine(
+                string label, double targetConsc, double targetWill, double targetLeg, bool bothLegs, bool expectStand)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.Play();
+
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var fellaObj = args[1]!;
+                var phys = (Lodur.Physiology)fellaObj.GetType().GetField("Physiology")!.GetValue(fellaObj)!;
+                var actor = (Lodur.Actor)fellaObj.GetType().GetField("Actor")!.GetValue(fellaObj)!;
+
+                if (targetConsc < 1.0) phys.Afflict(bruiseIdx, headPart, brainLayer, 10.0 * (1.0 - targetConsc));
+                if (targetLeg < 1.0)
+                {
+                    phys.Afflict(bruiseIdx, shinL, shinMuscleLayer, 25.0 * (1.0 - targetLeg));
+                    if (bothLegs) phys.Afflict(bruiseIdx, shinR, shinMuscleLayer, 25.0 * (1.0 - targetLeg));
+                }
+                setAttention.Invoke(actor, new object[] { targetWill });
+                s.InjectPainkiller(fella);
+
+                int pLane = PartLane(s, fella, pelvis);
+                float maxY = 0f, maxAbsVy = 0f, minAfterStood = float.MaxValue;
+                double maxPain = 0.0;
+                int upCount = 0, fallCount = 0;
+                bool isUp = false;
+                for (int t = 0; t < 1500; t++)
+                {
+                    if (t % 60 == 0) s.InjectPainkiller(fella);
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    float avy = MathF.Abs(s.View.VelocityY[pLane]);
+                    if (st.Pelvis.Y > maxY) maxY = st.Pelvis.Y;
+                    if (t >= 10 && avy > maxAbsVy) maxAbsVy = avy;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                    if (!isUp && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                    {
+                        isUp = true;
+                        upCount++;
+                    }
+                    else if (isUp && st.Pelvis.Y < 0.65f)
+                    {
+                        isUp = false;
+                        fallCount++;
+                    }
+                    if (upCount > 0 && st.Pelvis.Y < minAfterStood) minAfterStood = st.Pelvis.Y;
+                }
+
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endTilt, _, _) = MeasureTilts(s, fella);
+                Console.WriteLine($"  p14 held {label}: consc={endSt.Consciousness:F2}, will={endSt.Will:F2}, up={upCount}, fall={fallCount}, maxY={maxY:F3}, minAfter={(upCount > 0 ? minAfterStood : 0f):F3}, endY={endSt.Pelvis.Y:F2}, tilt={endTilt:F1}, max|Vy|={maxAbsVy:F3}, pain={maxPain:F4}");
+
+                Check(fallCount == 0, $"{label}: stand-collapse loop detected (up={upCount}, fall={fallCount}, endY={endSt.Pelvis.Y:F2})");
+                Check(maxAbsVy <= 2.0f, $"{label}: velocity exceeded non-ballistic cap (max|Vy|={maxAbsVy:F3})");
+                Check(maxPain <= 0.001, $"{label}: self-inflicted landing pain occurred (pain={maxPain:F4})");
+
+                if (expectStand)
+                {
+                    Check(upCount == 1 && minAfterStood >= 0.85f && endSt.Pelvis.Y >= 0.90f && endTilt < 15f,
+                        $"{label}: expected stable stand over 1500 ticks (up={upCount}, minAfter={minAfterStood:F3}, endY={endSt.Pelvis.Y:F2}, tilt={endTilt:F1})");
+                }
+                else
+                {
+                    Check(upCount == 0 && maxY < 0.60f && endSt.Pelvis.Y < 0.60f,
+                        $"{label}: expected clean stay-down without hoisting (up={upCount}, maxY={maxY:F3}, endY={endSt.Pelvis.Y:F2})");
+                }
+            }
+
+            // 1. Held consc=0.56, will=0.56 (no recovery): stands cleanly and stays standing 1500 ticks
+            RunHeldSupine("consc=0.56,will=0.56", 0.56, 0.56, 1.00, false, expectStand: true);
+
+            // 2. Held rawLegFactor=0.50 (single-leg and bilateral): stands cleanly with zero stand-collapse loop
+            RunHeldSupine("rawLegFactor=0.50 (single)", 1.00, 1.00, 0.50, false, expectStand: true);
+            RunHeldSupine("rawLegFactor=0.50 (both)", 1.00, 1.00, 0.50, true, expectStand: true);
+
+            // 3. Held near-unconscious / low-will boundary states stay down cleanly with zero hoist-and-drop
+            RunHeldSupine("consc=0.35", 0.35, 0.35, 1.00, false, expectStand: false);
+            RunHeldSupine("will=0.15", 1.00, 0.15, 1.00, false, expectStand: false);
+            RunHeldSupine("will=0.06", 1.00, 0.06, 1.00, false, expectStand: false);
+            RunHeldSupine("will=0.20", 1.00, 0.20, 1.00, false, expectStand: false);
+
+            // 4. Blocked RollTuck timeout exits smoothly via Untuck without 1-tick knee-snap uncoil
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.SpawnProp(SandboxPropShape.Box, (0f, 0.33f, -0.35f), (0.8f, 0.10f, 0.8f), frozen: true);
+                s.Play();
+                int pLane = PartLane(s, fella, pelvis);
+                float maxAbsVy = 0f;
+                double maxPain = 0.0;
+                int untuckTicks = 0;
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var bal = (FellaBalanceState)args[1]!.GetType().GetField("Balance")!.GetValue(args[1]!)!;
+                for (int t = 0; t < 720; t++)
+                {
+                    s.Step();
+                    if (bal.Mode == BalanceMode.Untuck) untuckTicks++;
+                    var st = s.GetFellaState(fella)!.Value;
+                    float avy = MathF.Abs(s.View.VelocityY[pLane]);
+                    if (t >= 30 && avy > maxAbsVy) maxAbsVy = avy;
+                    if (st.Pain > maxPain) maxPain = st.Pain;
+                }
+                Console.WriteLine($"  p14 blocked RollTuck timeout: untuckTicks={untuckTicks}, max|Vy|={maxAbsVy:F3}, pain={maxPain:F4}");
+                Check(untuckTicks > 0, "blocked RollTuck test did not enter Untuck on timeout");
+                Check(maxAbsVy <= 2.0f && maxPain <= 0.001, $"blocked RollTuck timeout spiked or caused pain (max|Vy|={maxAbsVy:F3}, pain={maxPain:F4})");
+            }
+        }),
+
         ("sandbox p12: full-body Pain Box reacts on all unsevered parts with mass scaling and stays silent on severed limbs", () =>
         {
             // 1. Individual unsevered parts across Foot.Left, Shin.Right, Thigh.Left, Torso, UpperArm.Left, Pelvis, Head all raise Pain
