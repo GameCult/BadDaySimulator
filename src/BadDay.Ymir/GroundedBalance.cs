@@ -187,18 +187,19 @@ internal static class GroundedBalance
     private const int GetUpRollTuckTicks = 60;
     private const int MaxRollTuckTicks = 150;
     private const int GetUpPushUpTicks = 120;
-    private const int MaxPushUpTicks = 240;
+    private const int MaxPushUpTicks = 480;
     private const float RollTuckPelvisOffsetY = 0.52f;
-    private const float RollTuckMaxUpForce = 420f;
+    private const float RollTuckMaxUpForce = 600f;
     private const float RollTuckHipPitchX = -0.90f;
     private const float RollTuckKneeFlex = 1.65f;
     private const float RollTuckAnklePitch = -0.50f;
-    private const float PushUpMaxUpForce = 680f;
+    private const float PushUpMaxUpForce = 1050f;
     private const float PushUpMaxRiseVy = 1.05f;
     private const float PushUpVelDampKd = 420f;
     private const float PushUpVelDampMaxForce = 520f;
-    private const float GetUpDonePelvisY = 0.95f;
-    private const float GetUpDoneTiltDeg = 15f;
+    private const float PushUpCenterKd = 165f;
+    private const float GetUpDonePelvisY = 0.90f;
+    private const float GetUpDoneTiltDeg = 25f;
     private const float RollTuckDoneTiltDeg = 65f;
     private const float GetUpPelvisUprightKp = 185f;
     private const float GetUpPelvisUprightKd = 3.6f;
@@ -314,6 +315,7 @@ internal static class GroundedBalance
                 ragdoll,
                 physiology,
                 in view,
+                MathF.Max(MathF.Abs(gravity.Y), 0.1f),
                 pelvisLane,
                 torsoLane,
                 footLLane,
@@ -411,7 +413,8 @@ internal static class GroundedBalance
                 out float comY,
                 out float comZ,
                 out float comVx,
-                out float comVz))
+                out float comVz,
+                out _))
         {
             state.Reset();
             return;
@@ -789,7 +792,8 @@ internal static class GroundedBalance
         out float comY,
         out float comZ,
         out float comVx,
-        out float comVz)
+        out float comVz,
+        out float totalMass)
     {
         int partCount = rig.PartCount;
         Span<bool> attached = stackalloc bool[partCount];
@@ -802,7 +806,7 @@ internal static class GroundedBalance
                           (pj < 0 || (!ragdoll.IsSevered(pj) && (parentPart < 0 || attached[parentPart])));
         }
 
-        float totalMass = 0f;
+        totalMass = 0f;
         comX = 0f;
         comY = 0f;
         comZ = 0f;
@@ -1011,12 +1015,24 @@ internal static class GroundedBalance
         if (strengths[joint] > ceiling) strengths[joint] = ceiling;
     }
 
+    private static void TransitionToStanding(FellaBalanceState state, float footSupportY)
+    {
+        state.Mode = BalanceMode.Standing;
+        state.PhaseTicks = 0;
+        state.GroundedTicksRemaining = GroundHysteresisTicks;
+        state.SupportY = footSupportY;
+        state.SwingLeg = -1;
+        state.StepTimer = 0;
+        state.CooldownTicks = 0;
+    }
+
     private static void ApplyGetUp(
         FellaBalanceState state,
         in BalanceRig rig,
         Ragdoll ragdoll,
         Physiology physiology,
         in Box3DSoaView view,
+        float gravMag,
         int pelvisLane,
         int torsoLane,
         int footLLane,
@@ -1072,13 +1088,7 @@ internal static class GroundedBalance
             float relY = pelvisY - state.RestSupportY;
             if (relY >= GetUpDonePelvisY && pTiltDeg < GetUpDoneTiltDeg && (touchL || touchR))
             {
-                state.Mode = BalanceMode.Standing;
-                state.PhaseTicks = 0;
-                state.GroundedTicksRemaining = GroundHysteresisTicks;
-                state.SupportY = footSupportY;
-                state.SwingLeg = -1;
-                state.StepTimer = 0;
-                state.CooldownTicks = 0;
+                TransitionToStanding(state, footSupportY);
                 return;
             }
 
@@ -1151,6 +1161,22 @@ internal static class GroundedBalance
         }
 
         // BalanceMode.PushUp
+        if (!ComputeWholeBodyCom(
+                in rig,
+                ragdoll,
+                physiology,
+                in view,
+                out float comX,
+                out _,
+                out float comZ,
+                out float comVx,
+                out float comVz,
+                out float totalMass))
+        {
+            state.Reset();
+            return;
+        }
+
         state.PhaseTicks++;
         float pushT = Math.Clamp((float)state.PhaseTicks / GetUpPushUpTicks, 0f, 1f);
         float pushEase = pushT * pushT * (3f - 2f * pushT);
@@ -1178,9 +1204,12 @@ internal static class GroundedBalance
         float pushTargetPelvisY = state.RestSupportY + targetOffsetY;
         float pushRawUp = PelvisVerticalKp * (pushTargetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
         float riseVelScale = Math.Clamp((PushUpMaxRiseVy + 0.10f - pelvisVy) / 0.35f, 0f, 1f);
+        float attachedWeight = totalMass * gravMag;
+        float riseAuthority = Math.Clamp(scale / 0.45f, 0f, 1f);
+        float pushUpCap = MathF.Min(PushUpMaxUpForce, attachedWeight * (1.05f + 0.45f * scale)) * riseAuthority;
         if (pushRawUp > 0f && riseVelScale > 0f)
         {
-            float upForce = MathF.Min(pushRawUp * scale, PushUpMaxUpForce * scale) * riseVelScale;
+            float upForce = MathF.Min(pushRawUp * riseAuthority, pushUpCap) * riseVelScale;
             view.ForceY[pelvisLane] += upForce * 0.25f;
             view.ForceY[torsoLane] += upForce * 0.75f;
         }
@@ -1191,48 +1220,31 @@ internal static class GroundedBalance
             view.ForceY[torsoLane] += dampForce * 0.75f;
         }
 
-        if (!ComputeWholeBodyCom(
-                in rig,
-                ragdoll,
-                physiology,
-                in view,
-                out float comX,
-                out _,
-                out float comZ,
-                out float comVx,
-                out float comVz))
-        {
-            state.Reset();
-            return;
-        }
-
         float footMidX = 0.5f * (view.PositionX[footLLane] + view.PositionX[footRLane]);
         float footMidZ = 0.5f * (view.PositionZ[footLLane] + view.PositionZ[footRLane]);
         float centerScale = scale * pushEase;
-        float centerFx = Math.Clamp((CenterKp * (footMidX - comX) - CenterKd * comVx) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
-        float centerFz = Math.Clamp((CenterKp * (footMidZ - comZ) - CenterKd * comVz) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
-        view.ForceX[pelvisLane] += centerFx * 0.25f;
-        view.ForceZ[pelvisLane] += centerFz * 0.25f;
-        view.ForceX[torsoLane] += centerFx * 0.75f;
-        view.ForceZ[torsoLane] += centerFz * 0.75f;
+        float centerFx = Math.Clamp((CenterKp * (footMidX - comX) - PushUpCenterKd * comVx) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+        float centerFz = Math.Clamp((CenterKp * (footMidZ - comZ) - PushUpCenterKd * comVz) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+        view.ForceX[pelvisLane] += centerFx * 0.60f;
+        view.ForceZ[pelvisLane] += centerFz * 0.60f;
+        view.ForceX[torsoLane] += centerFx * 0.40f;
+        view.ForceZ[torsoLane] += centerFz * 0.40f;
 
-        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, scale, state.RollSign);
-        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, scale, state.RollSign);
+        float uprightScale = MathF.Sqrt(scale);
+        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, uprightScale, state.RollSign);
+        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, uprightScale, state.RollSign);
 
         float pushRelY = pelvisY - state.RestSupportY;
         if (state.RiseBlend >= 0.98f && pushRelY >= GetUpDonePelvisY && pTiltDeg < GetUpDoneTiltDeg && (touchL || touchR))
         {
-            state.Mode = BalanceMode.Standing;
-            state.PhaseTicks = 0;
-            state.GroundedTicksRemaining = GroundHysteresisTicks;
-            state.SupportY = footSupportY;
-            state.SwingLeg = -1;
-            state.StepTimer = 0;
-            state.CooldownTicks = 0;
+            TransitionToStanding(state, footSupportY);
         }
         else if (state.PhaseTicks >= MaxPushUpTicks)
         {
-            state.Reset();
+            if (pushRelY >= 0.75f && pTiltDeg < TiltFadeStartDeg && (touchL || touchR))
+                TransitionToStanding(state, footSupportY);
+            else
+                state.Reset();
         }
     }
 

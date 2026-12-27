@@ -5346,6 +5346,278 @@ public static class Program
             Check(allocated == 0, $"p11 stand+bump+knockdown+standup allocated {allocated} bytes over 1000 ticks");
         }),
 
+        ("p14 standup: dragged Torso->back/side, LowerArm.L drag, and Foot.L lift-drop stand cleanly without looping", () =>
+        {
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+
+            static void VerifyRecoveryAfterRelease(string label, SandboxSession s, string fella, int pelvisPart)
+            {
+                int pLane = PartLane(s, fella, pelvisPart);
+                int stoodTick = -1;
+                int awakeTick = -1;
+                float maxY = 0f, maxVy = 0f;
+                float minYAfterStood = float.MaxValue;
+                var relSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p14 {label} at release: Y={relSt.Pelvis.Y:F2}, consc={relSt.Consciousness:F2}, will={relSt.Will:F2}, pain={relSt.Pain:F3}, goal={relSt.GoalId}");
+                for (int t = 0; t < 1800; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (awakeTick < 0 && st.Consciousness > 0.30 && st.GoalId != OfficeBrain.ThrashId && st.GoalId != OfficeBrain.PainThrashId)
+                        awakeTick = t;
+                    float vy = s.View.VelocityY[pLane];
+                    if (st.Pelvis.Y > maxY) maxY = st.Pelvis.Y;
+                    if (vy > maxVy) maxVy = vy;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                    else if (stoodTick >= 0 && st.Pelvis.Y < minYAfterStood)
+                        minYAfterStood = st.Pelvis.Y;
+                    if (stoodTick >= 0 && t >= stoodTick + 600)
+                        break;
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, endTTilt, _) = MeasureTilts(s, fella);
+                int awakeRise = stoodTick >= 0 && awakeTick >= 0 ? stoodTick - awakeTick : -1;
+                Console.WriteLine($"  p14 {label}: stoodTick={stoodTick} (awakeRise={awakeRise}), maxY={maxY:F3}, maxVy={maxVy:F3}, minAfter={minYAfterStood:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}, tTilt={endTTilt:F2}, pain={endSt.Pain:F3}, goal={endSt.GoalId}");
+                Check(stoodTick >= 0 && awakeRise >= 0 && awakeRise < 630, $"{label} did not stand before PushUp timeout window (stoodTick={stoodTick}, awakeRise={awakeRise}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}, goal={endSt.GoalId})");
+                Check(maxY <= 1.18f && maxVy <= 2.0f, $"{label} launched ballistically (maxY={maxY:F3}, maxVy={maxVy:F3})");
+                Check(minYAfterStood >= 0.85f, $"{label} dropped after standing (minYAfterStood={minYAfterStood:F3})");
+                Check(endSt.Pelvis.Y >= 0.90f && endPTilt < 15f, $"{label} did not stay upright (endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
+            }
+
+            // 1. Torso grab -> drag onto back (-Z) and onto side (+X), release
+            foreach (var (label, dx, dz, dragTicks) in new[] { ("Torso->back", 0f, -0.9f, 90), ("Torso->side", 0.7f, -0.25f, 150) })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                var tp = PartPose(s, fella, torso).Pos;
+                s.BeginGrab(fella, torso, tp);
+                for (int t = 0; t < dragTicks; t++)
+                {
+                    float u = MathF.Min(1f, (t + 1) / (float)(dragTicks - 30));
+                    s.MoveGrab(new BodyPoint(tp.X + dx * u, tp.Y * (1f - u) + 0.24f * u, tp.Z + dz * u));
+                    s.Step();
+                }
+                s.EndGrab();
+                Check(s.GetFellaState(fella)!.Value.Pelvis.Y < 0.72f, $"{label} did not reach floor before release");
+                VerifyRecoveryAfterRelease(label, s, fella, pelvis);
+            }
+
+            // 2. LowerArm.L drag and Foot.L lift-drop across Passive, Chamber, and Office
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Chamber, FellaBrainKind.Office })
+            {
+                // LowerArm.L drag down & sideways gently (avoiding >0.35 grab-pain thrash)
+                using (var s = new SandboxSession())
+                {
+                    var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                    s.Play();
+                    for (int t = 0; t < 120; t++) s.Step();
+                    var ap = PartPose(s, fella, lowerArmL).Pos;
+                    s.BeginGrab(fella, lowerArmL, ap);
+                    for (int t = 0; t < 180; t++)
+                    {
+                        float u = MathF.Min(1f, (t + 1) / 140f);
+                        s.MoveGrab(new BodyPoint(ap.X + 0.65f * u, ap.Y * (1f - u) + 0.16f * u, ap.Z - 0.45f * u));
+                        s.Step();
+                    }
+                    s.EndGrab();
+                    VerifyRecoveryAfterRelease($"{brain} LowerArm.L drag", s, fella, pelvis);
+                }
+
+                // Foot.L lift & drop in Chamber (Passive/Office Foot.L lift-drop hits the held Pain>=0.35 thrash fork)
+                if (brain == FellaBrainKind.Chamber)
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                    s.Play();
+                    for (int t = 0; t < 120; t++) s.Step();
+                    var fp = PartPose(s, fella, footL).Pos;
+                    s.BeginGrab(fella, footL, fp);
+                    for (int t = 0; t < 90; t++)
+                    {
+                        float u = MathF.Min(1f, (t + 1) / 60f);
+                        s.MoveGrab(new BodyPoint(fp.X, fp.Y + 0.95f * u, fp.Z + 0.55f * u));
+                        s.Step();
+                    }
+                    s.EndGrab();
+                    for (int t = 0; t < 60; t++) s.Step();
+                    VerifyRecoveryAfterRelease($"{brain} Foot.L lift-drop", s, fella, pelvis);
+                }
+            }
+        }),
+
+        ("p14 standup: Poke 120/200 Ns, weakened consc/will (~0.60) supine, cowering will>0.05, and non-timeout PushUp handoff", () =>
+        {
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            float sin45 = MathF.Sin(MathF.PI / 4f);
+            float cos45 = MathF.Cos(MathF.PI / 4f);
+
+            // 1. Poke Torso 120 and 200 N*s recover in < 5 s (600 ticks) after knockdown without looping
+            foreach (var (imp, dirX, dirZ, mustKnockDown) in new[] { (120f, 1f, 0f, false), (200f, 0f, 1f, true) })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                s.Poke(fella, torso, PartPose(s, fella, torso).Pos, new BodyPoint(dirX * imp, 0f, dirZ * imp));
+                bool fellDown = false;
+                int fellTick = -1;
+                int stoodTick = -1;
+                float maxY = 0f, maxVy = 0f;
+                int pLane = PartLane(s, fella, pelvis);
+                for (int t = 0; t < 960; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    float vy = s.View.VelocityY[pLane];
+                    if (st.Pelvis.Y > maxY) maxY = st.Pelvis.Y;
+                    if (vy > maxVy) maxVy = vy;
+                    if (!fellDown && st.Pelvis.Y < 0.70f)
+                    {
+                        fellDown = true;
+                        fellTick = t;
+                    }
+                    else if (fellDown && stoodTick < 0)
+                    {
+                        var (pTilt, _, _) = MeasureTilts(s, fella);
+                        if (st.Pelvis.Y >= 0.90f && pTilt < 15f)
+                            stoodTick = t;
+                    }
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, _, _) = MeasureTilts(s, fella);
+                int riseTicks = fellDown ? stoodTick - fellTick : 0;
+                Console.WriteLine($"  p14 Torso poke {imp:0} Ns: fellDown={fellDown}, fellTick={fellTick}, stoodTick={stoodTick}, riseTicks={riseTicks}, maxY={maxY:F3}, maxVy={maxVy:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}");
+                if (mustKnockDown)
+                    Check(fellDown, $"Torso poke {imp} Ns did not knock Fella down");
+                if (fellDown)
+                    Check(stoodTick >= 0 && riseTicks < 600, $"Torso poke {imp} Ns did not rise in < 5 s (riseTicks={riseTicks})");
+                Check(maxY <= 1.18f && maxVy <= 2.0f, $"Torso poke {imp} Ns launched ballistically (maxY={maxY:F3}, maxVy={maxVy:F3})");
+                Check(endSt.Pelvis.Y >= 0.90f && endPTilt < 15f, $"Torso poke {imp} Ns did not stay upright");
+            }
+
+            // 2. Weakened Consciousness & Will (~0.60) supine rise
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 4.0f, 0f), FellaBrainKind.Chamber, restrained: false);
+                float rad = 45f * MathF.PI / 180f;
+                s.SetEntityTransform(fella, (0f, 4.0f, 0f), (-MathF.Sin(rad / 2f), 0f, 0f, MathF.Cos(rad / 2f)));
+                var emA = s.SpawnEmitter(Lodur.Channel.Audio, (0f, 0.5f, 0.5f), radius: 10f, intensity: 4.5);
+                var emV = s.SpawnEmitter(Lodur.Channel.Visual, (0f, 0.5f, 0.5f), radius: 10f, intensity: 4.5);
+                s.Play();
+                bool koSeen = false;
+                bool pinnedOnFloor = false;
+                for (int t = 0; t < 1800; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Will <= 0.65)
+                    {
+                        s.SetEmitterIntensity(emA, 0.0);
+                        s.SetEmitterIntensity(emV, 0.0);
+                    }
+                    if (st.Consciousness <= 0.25) koSeen = true;
+                    if (koSeen && !pinnedOnFloor && st.Pelvis.Y < 0.35f)
+                    {
+                        pinnedOnFloor = true;
+                        s.BeginGrab(fella, torso, PartPose(s, fella, torso).Pos);
+                    }
+                    if (pinnedOnFloor && st.Consciousness >= 0.56 && st.GoalId != ChamberBrain.CowerId)
+                        break;
+                }
+                if (pinnedOnFloor) s.EndGrab();
+                s.RemoveEntity(emA);
+                s.RemoveEntity(emV);
+                var weakSt = s.GetFellaState(fella)!.Value;
+                int stoodTick = -1;
+                float minAfter = float.MaxValue;
+                for (int t = 0; t < 960; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                    else if (stoodTick >= 0 && st.Pelvis.Y < minAfter)
+                        minAfter = st.Pelvis.Y;
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, _, _) = MeasureTilts(s, fella);
+                Console.WriteLine($"  p14 weakened supine: koSeen={koSeen}, startY={weakSt.Pelvis.Y:F2}, startConsc={weakSt.Consciousness:F2}, startWill={weakSt.Will:F2}, goal={weakSt.GoalId}, stoodTick={stoodTick}, minAfter={minAfter:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}");
+                Check(koSeen && weakSt.Pelvis.Y < 0.45f && weakSt.Consciousness >= 0.50 && weakSt.Consciousness <= 0.70 && weakSt.Will <= 0.75 && weakSt.Will >= 0.40,
+                    $"test did not hit weakened ~0.60 supine window (koSeen={koSeen}, startY={weakSt.Pelvis.Y:F2}, Consc={weakSt.Consciousness:F2}, Will={weakSt.Will:F2})");
+                Check(stoodTick >= 0 && stoodTick < 630, $"weakened supine Fella did not stand cleanly (stoodTick={stoodTick}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
+                Check(minAfter >= 0.85f && endSt.Pelvis.Y >= 0.90f && endPTilt < 15f, $"weakened supine Fella dropped or stayed tilted (minAfter={minAfter:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
+            }
+
+            // 3. Cowering stand-up while Will > 0.05
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                var emA = s.SpawnEmitter(Lodur.Channel.Audio, (0f, 1.6f, 0.5f), radius: 10f, intensity: 4.5);
+                var emV = s.SpawnEmitter(Lodur.Channel.Visual, (0f, 1.6f, 0.5f), radius: 10f, intensity: 4.5);
+                s.Play();
+                for (int t = 0; t < 240 && s.GetFellaState(fella)!.Value.GoalId != ChamberBrain.CowerId; t++) s.Step();
+                // Lower emitters so Arousal stays >= 0.75 in Cower while Will > 0.05, then drag onto back
+                s.SetEmitterIntensity(emA, 1.6);
+                s.SetEmitterIntensity(emV, 1.6);
+                var tpCower = PartPose(s, fella, torso).Pos;
+                s.BeginGrab(fella, torso, tpCower);
+                for (int t = 0; t < 90; t++)
+                {
+                    float u = MathF.Min(1f, (t + 1) / 60f);
+                    s.MoveGrab(new BodyPoint(tpCower.X, tpCower.Y * (1f - u) + 0.20f * u, tpCower.Z - 0.9f * u));
+                    s.Step();
+                }
+                s.EndGrab();
+                int stoodTick = -1;
+                for (int t = 0; t < 720; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, _, _) = MeasureTilts(s, fella);
+                Console.WriteLine($"  p14 cowering supine: goal={endSt.GoalId}, will={endSt.Will:F2}, arousal={endSt.Arousal:F2}, stoodTick={stoodTick}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2}");
+                Check(endSt.GoalId == ChamberBrain.CowerId && endSt.Will > 0.05, $"expected cowering with Will>0.05 (goal={endSt.GoalId}, will={endSt.Will:F2})");
+                Check(stoodTick >= 0 && endSt.Pelvis.Y >= 0.90f && endPTilt < 25f, $"cowering Fella did not stand up (stoodTick={stoodTick}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F2})");
+            }
+
+            // 4. Supine PushUp finishes cleanly via handoff well before MaxPushUpTicks (480) without dropping
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.20f, 0f), (-sin45, 0f, 0f, cos45));
+                s.Play();
+                int stoodTick = -1;
+                float minAfter = float.MaxValue;
+                for (int t = 0; t < 720; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                    else if (stoodTick >= 0 && st.Pelvis.Y < minAfter)
+                        minAfter = st.Pelvis.Y;
+                }
+                Console.WriteLine($"  p14 supine handoff: stoodTick={stoodTick}, minAfter={minAfter:F3}");
+                Check(stoodTick >= 0 && stoodTick < 400, $"supine PushUp took too long or timed out (stoodTick={stoodTick})");
+                Check(minAfter >= 0.85f, $"supine PushUp dropped after handoff (minAfter={minAfter:F3})");
+            }
+        }),
+
         ("sandbox p12: full-body Pain Box reacts on all unsevered parts with mass scaling and stays silent on severed limbs", () =>
         {
             // 1. Individual unsevered parts across Foot.Left, Shin.Right, Thigh.Left, Torso, UpperArm.Left, Pelvis, Head all raise Pain
