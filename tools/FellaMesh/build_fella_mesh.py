@@ -5,11 +5,9 @@ Pipeline (each step reads only the pinned inputs in tools/FellaMesh/input and th
   1. verify the pinned MakeHuman files by size and SHA-256;
   2. take the base mesh at the macro values (only MakeHuman's neutral ones: see MACROS), keep the body group, scale
      the whole body so its crown meets the plan's crown, soles on y = 0;
-  3. Blender pre-remesh hand/foot shaping (finger convex-hull mittens +3 mm, thumb +3 mm, barefoot toe-bridges),
-     voxel remesh (0.007 m), keep largest connected component, SMOOTH (0.5 x 4), symmetric Collapse decimate
-     weighted against forearm/shin cross-section collapse, beautify_fill (ANGLE), and normal recalculation on the scaled
-     unposed MakeHuman A-pose, run headless with private user folders; each surviving vertex takes k=6 inverse-distance
-     part weights and nearest-vertex UV;
+  3. symmetric Collapse decimate on the raw unposed MakeHuman A-pose (weighted by a 116-vertex ankle band to preserve
+     ankle cross-section rings without pinching), beautify_fill (ANGLE), and normal recalculation, run headless with
+     private user folders; each surviving vertex takes k=6 inverse-distance part weights and nearest-vertex UV;
   4. per plan part, an affine map from the MakeHuman bones it owns to the plan's creation pose using chain-composed
      twist-free swing rotations on the limbs (UpperArm->LowerArm->Palm->{Thumb,Fingers} and Thigh->Shin), a smooth
      partial downward rotation on clavicle.L/R and shoulder01.L/R into UpperArm.L/R's angle (keeping Torso/UpperArm
@@ -57,7 +55,7 @@ MAKEHUMAN_COMMIT = "a8bc2d54ff0ac92e78ff71431b1023eda42bf482"
 # until the follow-up fella-body-variety pins the macrodetails targets and ports their weighting.
 MACROS = {"gender": 0.5, "age": 0.5, "muscle": 0.5, "weight": 0.5, "height": 0.5, "proportions": 0.5}
 
-TARGET_VERTICES = 950  # about the whole body after decimation, before joint rings are copied per part
+TARGET_VERTICES = 1700  # about the whole body after decimation, before joint rings are copied per part
 RING_PASSES = 8  # rounds of moving faces off a third part at a vertex; a vertex where three still meet is weighted to its two heaviest
 RING = 0.5  # a joint-ring vertex's weight on each of its two parts
 CLAVICLE_BLEND = 0.85  # fraction of UpperArm's downward rotation applied to clavicle.L/R and shoulder01.L/R during DQS
@@ -359,27 +357,16 @@ def knn_weights(src_pos, src_w, dst_pos, k=6):
 
 
 def decimate(plan, pos, tris, w, w_skin, uv, target):
-    """Blender pre-remesh hand/foot shaping, voxel remesh (0.007 m), largest component, SMOOTH (0.5 x 4), symmetric Collapse
-    decimate (weighted to preserve forearm/shin/hand cross-sections) to about `target` vertices, beautify_fill (ANGLE),
-    and normal recalculation on the unposed body; each surviving vertex takes k=6 inverse-distance part/skin weights and
-    nearest-vertex UV. Returns the Blender version used."""
-    finger_mask = (w[:, plan.index[("Fingers", "Left")]] > 0.35) | (w[:, plan.index[("Fingers", "Right")]] > 0.35)
-    thumb_mask = (w[:, plan.index[("Thumb", "Left")]] > 0.45) | (w[:, plan.index[("Thumb", "Right")]] > 0.45)
-    toe_mask = (((w[:, plan.index[("Foot", "Left")]] > 0.5) | (w[:, plan.index[("Foot", "Right")]] > 0.5))
-                & (pos[:, 2] > 0.075) & (pos[:, 1] < 0.055))
-    limb_w = (w[:, plan.index[("LowerArm", "Left")]] + w[:, plan.index[("LowerArm", "Right")]]
-              + w[:, plan.index[("Shin", "Left")]] + w[:, plan.index[("Shin", "Right")]])
-    hand_w = (w[:, plan.index[("Thumb", "Left")]] + w[:, plan.index[("Thumb", "Right")]]
-              + w[:, plan.index[("Fingers", "Left")]] + w[:, plan.index[("Fingers", "Right")]])
-    protect_mask = np.clip(limb_w + 0.5 * hand_w, 0.0, 1.0)
+    """Symmetric Collapse decimate on the raw unposed body (weighted by a 116-vertex ankle band to preserve ankle
+    cross-section rings) to about `target` vertices, beautify_fill (ANGLE), and normal recalculation; each surviving
+    vertex takes k=6 inverse-distance part/skin weights and nearest-vertex UV. Returns the Blender version used."""
+    ankle_mask = ((w[:, plan.index[("Shin", "Left")]] + w[:, plan.index[("Shin", "Right")]] > 0.3)
+                  & (pos[:, 1] >= 0.14) & (pos[:, 1] <= 0.28)).astype(np.float64)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.save(tmp / "pos.npy", pos)
         np.save(tmp / "tris.npy", tris)
-        np.save(tmp / "finger_mask.npy", finger_mask)
-        np.save(tmp / "thumb_mask.npy", thumb_mask)
-        np.save(tmp / "toe_mask.npy", toe_mask)
-        np.save(tmp / "protect_mask.npy", protect_mask)
+        np.save(tmp / "ankle_mask.npy", ankle_mask)
         env = dict(os.environ)
         for name in ("CONFIG", "EXTENSIONS", "SCRIPTS"):  # Blender never reads or writes the operator's user folders
             (tmp / name).mkdir()

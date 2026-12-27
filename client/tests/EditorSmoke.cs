@@ -1258,7 +1258,7 @@ public partial class EditorSmoke : Godot.Node
         await Frames(2);
         InvokeCmd(ui, "cmd.tool.weld");
         var palmPose = _editor.Bodies.EntityPoseOf(fellaId, palmL)!.Value;
-        var palmScreen = _editor.Camera.UnprojectPosition(palmPose * new Vector3(0.014f, 0f, -0.02f));
+        var palmScreen = _editor.Camera.UnprojectPosition(palmPose * new Vector3(0f, 0.02f, -0.025f));
         torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fellaId, torso)!.Value.Origin);
         int jointsBeforeWeld = session.Joints.Count;
         PushClick(palmScreen);
