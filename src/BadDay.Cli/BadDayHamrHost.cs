@@ -286,8 +286,18 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
 
             case TacticalIntentKind.MoveTo:
             {
-                Vector3 nextPos = SanitizeVec(intent.TargetPosition);
-                _operatorVelocity = (nextPos - _operatorPos) / (float)SandboxSession.TickSeconds;
+                if (!IsFiniteVec(intent.TargetPosition))
+                {
+                    EmitRefusal("move_refused", intent.TargetHandle, "MoveTo target position must be finite.");
+                    feedback = EinheriExecutionFeedback.Blocked(
+                        TacticalIntentKind.MoveTo,
+                        intent.TargetHandle,
+                        failureReason: EinheriFailureReason.InvalidTarget,
+                        isTerminal: true);
+                    break;
+                }
+                Vector3 nextPos = intent.TargetPosition;
+                _operatorVelocity = SanitizeVec((nextPos - _operatorPos) / (float)SandboxSession.TickSeconds);
                 _operatorPos = nextPos;
                 if (_grabEntityId is not null)
                 {
@@ -299,9 +309,21 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
 
             case TacticalIntentKind.RawOverride:
             {
-                Vector3 delta = SanitizeVec(intent.RawInput.MoveAxis) * (float)SandboxSession.TickSeconds;
-                _operatorVelocity = SanitizeVec(intent.RawInput.MoveAxis);
-                _operatorPos += delta;
+                Vector3 moveAxis = intent.RawInput.MoveAxis;
+                Vector3 delta = moveAxis * (float)SandboxSession.TickSeconds;
+                Vector3 nextPos = _operatorPos + delta;
+                if (!IsFiniteVec(moveAxis) || !IsFiniteVec(nextPos))
+                {
+                    EmitRefusal("move_refused", intent.TargetHandle, "RawOverride move axis must be finite.");
+                    feedback = EinheriExecutionFeedback.Blocked(
+                        TacticalIntentKind.RawOverride,
+                        intent.TargetHandle,
+                        failureReason: EinheriFailureReason.InvalidTarget,
+                        isTerminal: true);
+                    break;
+                }
+                _operatorVelocity = moveAxis;
+                _operatorPos = nextPos;
                 if (_grabEntityId is not null)
                 {
                     _session.MoveGrab(new BodyPoint(_operatorPos.X, _operatorPos.Y, _operatorPos.Z));
@@ -1113,7 +1135,18 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
                     double? period = cur.PeriodSeconds;
                     if (hasPeriodKey)
                     {
-                        period = periodEl.ValueKind == JsonValueKind.Null ? null : periodEl.GetDouble();
+                        if (periodEl.ValueKind == JsonValueKind.Null)
+                        {
+                            period = null;
+                        }
+                        else if (periodEl.ValueKind == JsonValueKind.Number)
+                        {
+                            period = GetFiniteDouble(periodEl, "period_seconds");
+                        }
+                        else
+                        {
+                            throw new ArgumentException("Property 'period_seconds' must be a finite number or null.");
+                        }
                     }
                     _session.SetEmitterSchedule(
                         id,
@@ -1263,6 +1296,17 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             case "wound":
             {
                 string id = RequireTargetEntityId(targetEntityId, hasRoot, root);
+                SandboxEntityDef def = FindEntityDef(id) ?? throw new ArgumentException($"Unknown entity '{id}'.");
+                if (def.Kind != SandboxEntityKind.Fella)
+                {
+                    return FailRefusal(
+                        verb,
+                        ResolveHandle(id),
+                        id,
+                        $"wound requires a Fella entity ('{id}' is {def.Kind}).",
+                        EinheriFailureReason.InvalidTarget,
+                        out failureReason);
+                }
                 int partIndex = ResolvePartArg(id, hasRoot, root, "part", "part_index", defaultForFella: "Torso");
                 var (defaultPt, defaultNormal) = GetDefaultSurfaceHit(id, partIndex);
                 (float X, float Y, float Z) pt = TryGetVec3(hasRoot, root, "point", "position") ?? defaultPt;
@@ -1686,6 +1730,10 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
 
     private ((float X, float Y, float Z) Point, (float X, float Y, float Z) Normal) GetDefaultSurfaceHit(string entityId, int partIndex)
     {
+        if ((uint)partIndex >= (uint)_session.FellaPlan.Parts.Count)
+        {
+            throw new ArgumentException($"wound requires a Fella entity with a valid part index (got {partIndex} for '{entityId}').");
+        }
         Box3DSoaView v = _session.View;
         for (int lane = 0; lane < v.Count; lane++)
         {
@@ -2018,7 +2066,7 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         if (!hasRoot) return false;
         if (TryFindProperty(root, out JsonElement el, names) && el.ValueKind == JsonValueKind.Number)
         {
-            value = el.GetSingle();
+            value = GetFiniteSingle(el, names[0]);
             return true;
         }
         return false;
@@ -2030,7 +2078,7 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         if (!hasRoot) return false;
         if (TryFindProperty(root, out JsonElement el, names) && el.ValueKind == JsonValueKind.Number)
         {
-            value = el.GetDouble();
+            value = GetFiniteDouble(el, names[0]);
             return true;
         }
         return false;
@@ -2053,7 +2101,10 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         if (!TryFindProperty(root, out JsonElement el, names) || el.ValueKind != JsonValueKind.Array) return null;
         int len = el.GetArrayLength();
         if (len < 3) throw new ArgumentException($"Property '{names[0]}' must be a 3-element array [x,y,z].");
-        return (el[0].GetSingle(), el[1].GetSingle(), el[2].GetSingle());
+        return (
+            GetFiniteSingle(el[0], names[0]),
+            GetFiniteSingle(el[1], names[0]),
+            GetFiniteSingle(el[2], names[0]));
     }
 
     private static (float X, float Y, float Z, float W)? TryGetQuat(bool hasRoot, JsonElement root, params string[] names)
@@ -2062,8 +2113,35 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         if (!TryFindProperty(root, out JsonElement el, names) || el.ValueKind != JsonValueKind.Array) return null;
         int len = el.GetArrayLength();
         if (len < 4) throw new ArgumentException($"Property '{names[0]}' must be a 4-element array [x,y,z,w].");
-        return (el[0].GetSingle(), el[1].GetSingle(), el[2].GetSingle(), el[3].GetSingle());
+        return (
+            GetFiniteSingle(el[0], names[0]),
+            GetFiniteSingle(el[1], names[0]),
+            GetFiniteSingle(el[2], names[0]),
+            GetFiniteSingle(el[3], names[0]));
     }
+
+    private static float GetFiniteSingle(JsonElement el, string propName)
+    {
+        float v = el.GetSingle();
+        if (!float.IsFinite(v))
+        {
+            throw new ArgumentException($"Property '{propName}' must be a finite number.");
+        }
+        return v;
+    }
+
+    private static double GetFiniteDouble(JsonElement el, string propName)
+    {
+        double v = el.GetDouble();
+        if (!double.IsFinite(v))
+        {
+            throw new ArgumentException($"Property '{propName}' must be a finite number.");
+        }
+        return v;
+    }
+
+    private static bool IsFiniteVec(Vector3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     private static float F(float v) => float.IsFinite(v) ? v : 0f;
     private static double D(double v) => double.IsFinite(v) ? v : 0.0;

@@ -6561,6 +6561,81 @@ public static class Program
             Check(doc.RootElement.GetProperty("parts").GetArrayLength() == SeatedPuppet.Plan.Parts.Count, "plan parts mismatch");
             Check(doc.RootElement.GetProperty("joints").GetArrayLength() == SeatedPuppet.Plan.Joints.Count, "plan joints mismatch");
         }),
+
+        ("hamr non-finite float overflow and MoveTo target fail closed without crashing", () =>
+        {
+            using var session = new SandboxSession();
+            session.LoadScene(SandboxPresets.PainBoxChamber());
+            session.Play();
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "Pain Box Chamber", ownsSession: false);
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_prop", CustomPayload = "{\"id\":\"p1\",\"position\":[1e40,0,0]}" });
+            Check(session.Entities.All(e => e.Id != "p1"), "spawn_prop with 1e40 position must fail closed");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_prop", CustomPayload = "{\"id\":\"p1\",\"position\":[1.5,1.0,0.0]}" });
+            Check(session.Entities.Any(e => e.Id == "p1"), "valid spawn_prop should succeed");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "set_transform", CustomPayload = "{\"id\":\"p1\",\"position\":[1e40,0,0]}" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "set_transform", CustomPayload = "{\"id\":\"p1\",\"position\":[1.5,1.0,0.0],\"rotation\":[0,0,0,1e40]}" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "poke", CustomPayload = "{\"id\":\"p1\",\"impulse\":[1e40,0,0]}" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_emitter", CustomPayload = "{\"id\":\"em_bad\",\"radius\":1e40}" });
+            Check(session.Entities.All(e => e.Id != "em_bad"), "spawn_emitter with 1e40 radius must fail closed");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "begin_grab", CustomPayload = "{\"id\":\"fella-1\"}" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "move_grab", CustomPayload = "{\"point\":[1e40,0,0]}" });
+
+            var events = new List<string>();
+            host.DrainEvents(events);
+            Check(events.Count(e => e.StartsWith("custom_op_error:", StringComparison.Ordinal)) == 6,
+                $"expected 6 custom_op_error events, got: {string.Join(" | ", events)}");
+            Check(events.All(e => e.Contains("finite", StringComparison.OrdinalIgnoreCase)),
+                $"expected finite-number errors, got: {string.Join(" | ", events)}");
+
+            var infFb = host.Execute(TacticalIntent.MoveTo(new System.Numerics.Vector3(float.PositiveInfinity, 0f, 0f)));
+            Check(infFb.Status == EinheriIntentStatus.Blocked && infFb.FailureReason == EinheriFailureReason.InvalidTarget,
+                "MoveTo with PositiveInfinity must fail closed as Blocked/InvalidTarget");
+            var nanFb = host.Execute(TacticalIntent.MoveTo(new System.Numerics.Vector3(float.NaN, 0f, 0f)));
+            Check(nanFb.Status == EinheriIntentStatus.Blocked && nanFb.FailureReason == EinheriFailureReason.InvalidTarget,
+                "MoveTo with NaN must fail closed as Blocked/InvalidTarget");
+
+            // Subsequent ticks must step Box3DSoa cleanly without crashing.
+            long tickBefore = session.TickIndex;
+            var holdFb = host.Execute(TacticalIntent.Hold());
+            Check(holdFb.Status == EinheriIntentStatus.Completed, "Hold after rejected non-finite ops should complete");
+            Check(session.TickIndex == tickBefore + 1, "TickIndex should advance cleanly after rejected non-finite ops");
+        }),
+
+        ("hamr wound on non-Fella prop fails closed cleanly without OOB", () =>
+        {
+            using var session = new SandboxSession();
+            session.LoadScene(SandboxPresets.EmptyFloor());
+            session.Play();
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "Empty Floor", ownsSession: false);
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_prop", CustomPayload = "{\"id\":\"p1\",\"position\":[0,1,0]}" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "wound", CustomPayload = "{\"id\":\"p1\"}" });
+
+            host.SyncPauseState(true);
+            var events = new List<string>();
+            host.DrainEvents(events);
+            Check(events.Any(e => e.Contains("wound requires a Fella entity", StringComparison.Ordinal)),
+                $"expected clean non-Fella refusal, got: {string.Join(" | ", events)}");
+            Check(events.All(e => !e.Contains("Index was out of range", StringComparison.Ordinal)),
+                $"unexpected OOB exception in events: {string.Join(" | ", events)}");
+
+            string bdsLine = events.First(x => x.StartsWith("bds_state:", StringComparison.Ordinal));
+            using var bdsDoc = JsonDocument.Parse(bdsLine["bds_state:".Length..]);
+            var lastRes = bdsDoc.RootElement.GetProperty("last_action_result");
+            Check(!lastRes.GetProperty("ok").GetBoolean(), "expected last_action_result.ok=false");
+            Check(lastRes.GetProperty("message").GetString()!.Contains("wound requires a Fella entity", StringComparison.Ordinal),
+                "expected clean message in last_action_result");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "wound", CustomPayload = "{\"id\":\"p1\",\"point\":[0,1,0]}" });
+            events.Clear();
+            host.DrainEvents(events);
+            Check(events.Any(e => e.Contains("wound requires a Fella entity", StringComparison.Ordinal)),
+                "expected clean non-Fella refusal even with explicit point");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
