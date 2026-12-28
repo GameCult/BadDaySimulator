@@ -19,6 +19,7 @@ internal sealed class FellaTouchState
     public readonly long[] HitCooldownUntilTick;
     public readonly double[] PendingTear;
     public double TouchStimulus;
+    public double LastMovementPain;
     public double Horny;
     public long SpawnTick;
 
@@ -40,6 +41,7 @@ internal sealed class FellaTouchState
     {
         SpawnTick = spawnTick;
         TouchStimulus = 0.0;
+        LastMovementPain = 0.0;
         Horny = 0.0;
         Array.Clear(EmaAccelX);
         Array.Clear(EmaAccelY);
@@ -517,10 +519,15 @@ internal static class BodyTouch
         if (physiology.Dead)
         {
             touch.TouchStimulus = 0.0;
+            touch.LastMovementPain = 0.0;
             touch.Horny = 0.0;
             UpdatePrevVelocities(touch, ragdoll, view, partCount);
             return;
         }
+
+        double hitPainAdded = 0.0;
+        double accelPainAdded = 0.0;
+        double pullPainAdded = 0.0;
 
         if (p.TouchStimulusDecaySeconds > 0.0 && touch.TouchStimulus > 0.0)
         {
@@ -603,7 +610,9 @@ internal static class BodyTouch
                 }
             }
 
-            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + blunt * 0.45);
+            double hitPain = blunt * 0.45;
+            hitPainAdded += hitPain;
+            touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + hitPain);
         }
 
         // 2. Smoothed proper acceleration (dv/dt - g) -> violent-motion pain (free fall reads 0; 1-tick solver spikes are attenuated).
@@ -634,6 +643,7 @@ internal static class BodyTouch
             if (maxExcessAccel > 0.0 && p.ViolentMotionAccelScale > 0.0)
             {
                 double add = (maxExcessAccel / p.ViolentMotionAccelScale) * 2.5 * dt;
+                accelPainAdded = add;
                 touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + add);
             }
         }
@@ -682,9 +692,11 @@ internal static class BodyTouch
         if (maxPullExcess > 0.0 && p.PullPainForceScale > 0.0)
         {
             double add = (maxPullExcess / p.PullPainForceScale) * 2.5 * dt;
+            pullPainAdded = add;
             touch.TouchStimulus = Math.Min(p.MaxTouchStimulus, touch.TouchStimulus + add);
         }
 
+        touch.LastMovementPain = hitPainAdded + accelPainAdded + pullPainAdded;
         UpdatePrevVelocities(touch, ragdoll, view, partCount);
     }
 

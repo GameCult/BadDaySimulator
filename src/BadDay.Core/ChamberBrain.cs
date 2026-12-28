@@ -86,6 +86,7 @@ public static class ChamberBrain
                 Id = PainThrashId,
                 Priority = 2.0,
                 Pull = 0.0,
+                GuardedByMovementPain = true,
                 When = new[] { new Condition(DriveQuantity.TissuePain, ConditionOp.AtLeast, thrashTissuePain) },
                 InvoluntarySeconds = double.PositiveInfinity,
                 Behaviour = new PoseBehaviour
