@@ -59,7 +59,8 @@ public readonly record struct SandboxFellaState(
     int Wounds = 0,
     double Horny = 0.0,
     double Analgesia = 0.0,
-    double Clotting = 0.0);
+    double Clotting = 0.0,
+    bool PainGuarding = false);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -1421,7 +1422,8 @@ public sealed class SandboxSession : IDisposable
             Wounds: fella.WoundCount,
             Horny: p.Dead ? 0.0 : fella.Touch.Horny,
             Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0),
-            Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0));
+            Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0),
+            PainGuarding: d.PainGuarding);
     }
 
     internal int FellaPhysiologyRefused(string id)
@@ -1523,7 +1525,7 @@ public sealed class SandboxSession : IDisposable
                 ref _fellaBoxScratch);
 
             double extOcclusion = ComputeNeckRopeOcclusion(fella);
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway, externalOcclusion: extOcclusion);
+            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway, externalOcclusion: extOcclusion, movementPain: fella.Touch.LastMovementPain);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
 
             int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
@@ -2005,6 +2007,7 @@ public sealed class SandboxSession : IDisposable
                             Id = "thrash",
                             Priority = 1.0,
                             Pull = 0.0,
+                            GuardedByMovementPain = true,
                             When = new[] { new Condition(DriveQuantity.Pain, ConditionOp.AtLeast, _touchParameters.PainThrashThreshold) },
                             InvoluntarySeconds = double.PositiveInfinity,
                             Behaviour = new PoseBehaviour

@@ -139,6 +139,7 @@ public static class OfficeBrain
             {
                 Id = PainThrashId,
                 Priority = 2.5,
+                GuardedByMovementPain = true,
                 When = new[] { new Condition(DriveQuantity.Pain, ConditionOp.AtLeast, p.PainThrashThreshold) },
                 InvoluntarySeconds = double.PositiveInfinity,
                 Behaviour = new PoseBehaviour

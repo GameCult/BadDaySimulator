@@ -2874,7 +2874,7 @@ public static class Program
             {
                 if (t < 40) s.MoveGrab(new BodyPoint(0f, 1.5f, 0.3f));
                 else if (t < 75) s.MoveGrab(new BodyPoint(0f, -0.5f, 0.3f));
-                else if (t < 115) s.MoveGrab(new BodyPoint(0f, 1.5f, 0.3f));
+                else if (t < 115) s.MoveGrab(new BodyPoint(0f, 1.65f, 0.3f));
                 else if (t < 150) s.MoveGrab(new BodyPoint(0f, -0.5f, 0.3f));
                 else if (t == 150) s.EndGrab();
                 s.Step();
@@ -2973,6 +2973,9 @@ public static class Program
                 var cutHands = new List<BodyPoint>();
                 string lastGoal = string.Empty;
                 double maxPain = 0.0;
+                bool sawThrash = false;
+                bool sawGuard = false;
+                string expectedGoal = brain == FellaBrainKind.Passive ? "thrash" : "pain-thrash";
                 for (int t = 0; t < 120; t++)
                 {
                     s.Step();
@@ -2980,6 +2983,8 @@ public static class Program
                     cutHands.Add(st.HandL);
                     lastGoal = st.GoalId;
                     if (st.Pain > maxPain) maxPain = st.Pain;
+                    if (st.GoalId == expectedGoal) sawThrash = true;
+                    if (st.PainGuarding) sawGuard = true;
                 }
 
                 double Rms(List<BodyPoint> pts, int from, int to)
@@ -2994,10 +2999,13 @@ public static class Program
                 }
                 double idleRms = Rms(idleHands, 24, 120);
                 double cutRms = Rms(cutHands, 24, 120);
-                string expectedGoal = brain == FellaBrainKind.Passive ? "thrash" : "pain-thrash";
-                Console.WriteLine($"  knife thrash {brain}: maxPain={maxPain:0.000}, goal={lastGoal}, idleRms={idleRms:0.000}, cutRms={cutRms:0.000}");
+                Console.WriteLine($"  knife thrash {brain}: maxPain={maxPain:0.000}, goal={lastGoal}, sawThrash={sawThrash}, guard={sawGuard}, idleRms={idleRms:0.000}, cutRms={cutRms:0.000}");
                 Check(maxPain >= 0.35, $"{brain}: Pain did not reach 0.35 after knife cut ({maxPain:0.000})");
-                Check(lastGoal == expectedGoal, $"{brain}: expected GoalId '{expectedGoal}', got '{lastGoal}'");
+                Check(sawThrash, $"{brain}: never entered '{expectedGoal}' after knife cut");
+                if (!sawGuard)
+                {
+                    Check(lastGoal == expectedGoal, $"{brain}: expected GoalId '{expectedGoal}', got '{lastGoal}'");
+                }
                 Check(cutRms > Math.Max(0.4, idleRms * 3.0), $"{brain}: hand RMS speed did not jump sharply ({idleRms:0.000} -> {cutRms:0.000})");
             }
         }),
@@ -5294,30 +5302,75 @@ public static class Program
             Check(vy <= expected + 0.10f, $"standing hysteresis slowed box-removal freefall (vy={vy:F3}, expected={expected:F3})");
         }),
 
-        ("p11 balance: upright Office Fella entering PainThrash collapses instead of staying rigidly upright", () =>
+        ("p11 balance: upright Office Fella entering PainThrash guards when lucid and collapses when mindless", () =>
         {
-            using var s = new SandboxSession();
-            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
             int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
-            s.Play();
-            for (int t = 0; t < 120; t++) s.Step();
-            var armPos = PartPose(s, fella, armL).Pos;
-            for (int k = 0; k < 4; k++)
+
+            // Lucid: enters PainThrash, feels own movement/self-hit pain, latches PainGuarding and stops thrashing.
+            using (var s = new SandboxSession())
             {
-                s.Wound(fella, armL, new BodyPoint(armPos.X, armPos.Y + 0.04f, armPos.Z), new BodyPoint(0f, 1f, 0f), new WoundTool(0.01, 10.0));
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                var armPos = PartPose(s, fella, armL).Pos;
+                for (int k = 0; k < 4; k++)
+                {
+                    s.Wound(fella, armL, new BodyPoint(armPos.X, armPos.Y + 0.04f, armPos.Z), new BodyPoint(0f, 1f, 0f), new WoundTool(0.01, 10.0));
+                }
+                bool sawPainThrash = false;
+                bool sawGuard = false;
+                for (int t = 0; t < 480; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.GoalId == OfficeBrain.PainThrashId) sawPainThrash = true;
+                    if (st.PainGuarding) sawGuard = true;
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p11 standing PainThrash (lucid): sawPainThrash={sawPainThrash}, sawGuard={sawGuard}, endGoal={endSt.GoalId}, endY={endSt.Pelvis.Y:F3}");
+                Check(sawPainThrash, "Office Fella did not enter PainThrash");
+                Check(sawGuard && endSt.GoalId != OfficeBrain.PainThrashId, $"lucid Office Fella did not guard out of self-hurting PainThrash (sawGuard={sawGuard}, endGoal={endSt.GoalId})");
             }
-            bool sawPainThrash = false;
-            float minPelvisY = float.MaxValue;
-            for (int t = 0; t < 480; t++)
+
+            // Mindless (Will <= GuardMinWill via brain bruise): stays unguarded through movement pain and collapses instead of balancing upright.
+            using (var s = new SandboxSession())
             {
-                s.Step();
-                var st = s.GetFellaState(fella)!.Value;
-                if (st.GoalId == OfficeBrain.PainThrashId) sawPainThrash = true;
-                if (st.Pelvis.Y < minPelvisY) minPelvisY = st.Pelvis.Y;
+                var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var physPlan = Lodur.PhysiologyPlans.Humanoid();
+                int bruiseIdx = physPlan.AfflictionIndex("Bruise");
+                int headPart = SeatedPuppet.Plan.PartIndex("Head");
+                int brainLayer = physPlan.Parts[physPlan.Resolve(SeatedPuppet.Plan)[headPart]].Tissues.ToList().FindIndex(t => t.Label == "Brain");
+
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var phys = (Lodur.Physiology)args[1]!.GetType().GetField("Physiology")!.GetValue(args[1]!)!;
+                phys.Afflict(bruiseIdx, headPart, brainLayer, 7.1); // Consciousness -> 0.29 <= GuardMinWill (0.30), above 0.25 KO
+
+                var armPos = PartPose(s, fella, armL).Pos;
+                for (int k = 0; k < 4; k++)
+                {
+                    s.Wound(fella, armL, new BodyPoint(armPos.X, armPos.Y + 0.04f, armPos.Z), new BodyPoint(0f, 1f, 0f), new WoundTool(0.01, 10.0));
+                }
+                bool sawPainThrash = false;
+                bool sawGuard = false;
+                float minPelvisY = float.MaxValue;
+                for (int t = 0; t < 480; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.GoalId == OfficeBrain.PainThrashId) sawPainThrash = true;
+                    if (st.PainGuarding) sawGuard = true;
+                    if (st.Pelvis.Y < minPelvisY) minPelvisY = st.Pelvis.Y;
+                }
+                Console.WriteLine($"  p11 standing PainThrash (mindless): sawPainThrash={sawPainThrash}, sawGuard={sawGuard}, minPelvisY={minPelvisY:F3}");
+                Check(sawPainThrash, "mindless Office Fella did not enter PainThrash");
+                Check(!sawGuard, "mindless Office Fella unexpectedly latched PainGuarding");
+                Check(minPelvisY < 0.50f, $"mindless standing PainThrash Fella stayed upright instead of collapsing (minPelvisY={minPelvisY:F3})");
             }
-            Console.WriteLine($"  p11 standing PainThrash: sawPainThrash={sawPainThrash}, minPelvisY={minPelvisY:F3}");
-            Check(sawPainThrash, "Office Fella did not enter PainThrash");
-            Check(minPelvisY < 0.50f, $"standing PainThrash Fella stayed upright instead of collapsing (minPelvisY={minPelvisY:F3})");
         }),
 
         ("p11 balance: 1000 stand + bump + knockdown + standup ticks allocate 0 bytes", () =>
@@ -5435,8 +5488,7 @@ public static class Program
                     VerifyRecoveryAfterRelease($"{brain} LowerArm.L drag", s, fella, pelvis);
                 }
 
-                // Foot.L lift & drop in Chamber (Passive/Office Foot.L lift-drop hits the held Pain>=0.35 thrash fork)
-                if (brain == FellaBrainKind.Chamber)
+                // Foot.L lift & drop across Passive, Chamber, and Office
                 {
                     using var s = new SandboxSession();
                     var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
@@ -6635,6 +6687,140 @@ public static class Program
             host.DrainEvents(events);
             Check(events.Any(e => e.Contains("wound requires a Fella entity", StringComparison.Ordinal)),
                 "expected clean non-Fella refusal even with explicit point");
+        }),
+
+        ("p16 pain guarding: 1.5 m drop on Passive and Office recovers without floor-thrash loop", () =>
+        {
+            float sin45 = MathF.Sin(MathF.PI / 4f);
+            float cos45 = MathF.Cos(MathF.PI / 4f);
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office })
+            {
+                foreach (var (poseLabel, tilted) in new[] { ("upright", false), ("tilted", true) })
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 1.5f, 0f), brain, restrained: false);
+                    if (tilted) s.SetEntityTransform(fella, (0f, 1.5f, 0f), (sin45, 0f, 0f, cos45));
+                    s.Play();
+                    int stoodTick = -1;
+                    float minAfterStood = float.MaxValue;
+                    for (int t = 0; t < 2600; t++)
+                    {
+                        s.Step();
+                        var st = s.GetFellaState(fella)!.Value;
+                        var (pTilt, _, _) = MeasureTilts(s, fella);
+                        if (stoodTick < 0 && t > 60 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                            stoodTick = t;
+                        else if (stoodTick >= 0 && st.Pelvis.Y < minAfterStood)
+                            minAfterStood = st.Pelvis.Y;
+                        if (stoodTick >= 0 && t >= stoodTick + 240)
+                            break;
+                    }
+                    var endSt = s.GetFellaState(fella)!.Value;
+                    var (endPTilt, _, _) = MeasureTilts(s, fella);
+                    Console.WriteLine($"  p16 1.5m drop ({brain}, {poseLabel}): stoodTick={stoodTick}, minAfter={minAfterStood:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, goal={endSt.GoalId}");
+                    Check(stoodTick >= 0, $"{brain} {poseLabel} 1.5 m drop remained trapped instead of standing");
+                    Check(minAfterStood >= 0.85f && endSt.Pelvis.Y >= 0.90f && endPTilt < 25f,
+                        $"{brain} {poseLabel} 1.5 m drop did not stay upright (minAfter={minAfterStood:F3}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1})");
+                }
+            }
+        }),
+
+        ("p16 pain guarding: unwounded PainBox lucid exit stands up cleanly; stay-in until WillBroken or low Consciousness resumes thrashing", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var physPlan = Lodur.PhysiologyPlans.Humanoid();
+            int bruiseIdx = physPlan.AfflictionIndex("Bruise");
+            int headPart = SeatedPuppet.Plan.PartIndex("Head");
+            int brainLayer = physPlan.Parts[physPlan.Resolve(SeatedPuppet.Plan)[headPart]].Tissues.ToList().FindIndex(t => t.Label == "Brain");
+
+            // 1. Lucid exit from unwounded PainBox: guards out of floor-slap thrash and stands upright cleanly.
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                var pb = s.SpawnPainBox((0f, 1.0f, 0f), (1.2f, 2.2f, 1.2f), intensity: 0.45, rampSeconds: 0.0);
+                s.Play();
+                bool sawThrash = false, sawGuard = false;
+                for (int t = 0; t < 480; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.GoalId == "thrash" || st.GoalId == OfficeBrain.PainThrashId) sawThrash = true;
+                    if (st.PainGuarding) { sawGuard = true; break; }
+                }
+                s.RemoveEntity(pb);
+                int stoodTick = -1;
+                float minAfter = float.MaxValue;
+                for (int t = 0; t < 1800; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.PainGuarding) sawGuard = true;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                    else if (stoodTick >= 0 && st.Pelvis.Y < minAfter)
+                        minAfter = st.Pelvis.Y;
+                    if (stoodTick >= 0 && t >= stoodTick + 240)
+                        break;
+                }
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, _, _) = MeasureTilts(s, fella);
+                Console.WriteLine($"  p16 PainBox lucid exit ({brain}): thrash={sawThrash}, guard={sawGuard}, stoodTick={stoodTick}, minAfter={minAfter:F3}, endY={endSt.Pelvis.Y:F2}, endPain={endSt.Pain:F3}, endGuard={endSt.PainGuarding}");
+                Check(sawThrash && sawGuard, $"{brain} unwounded PainBox lucid exit did not enter thrash and latch PainGuarding (thrash={sawThrash}, guard={sawGuard})");
+                Check(stoodTick >= 0 && minAfter >= 0.85f && endSt.Pelvis.Y >= 0.90f && endPTilt < 25f,
+                    $"{brain} unwounded PainBox lucid exit did not stand upright cleanly (stoodTick={stoodTick}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1})");
+            }
+
+            // 2. Stay inside unwounded PainBox until WillBroken / Will <= GuardMinWill: clears PainGuarding and resumes thrashing.
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                s.SpawnPainBox((0f, 1.0f, 0f), (1.4f, 2.2f, 1.4f), intensity: 1.5, rampSeconds: 0.0);
+                s.Play();
+                bool sawMindless = false;
+                bool thrashingWhileMindless = false;
+                for (int t = 0; t < 1800; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.WillBroken || st.Will <= 0.30)
+                    {
+                        sawMindless = true;
+                        Check(!st.PainGuarding, $"{brain} PainGuarding stayed true in mindless state (WillBroken={st.WillBroken}, Will={st.Will:F3})");
+                        if (st.GoalId == "thrash" || st.GoalId == OfficeBrain.PainThrashId)
+                            thrashingWhileMindless = true;
+                    }
+                }
+                Console.WriteLine($"  p16 PainBox mindless stay-in ({brain}): sawMindless={sawMindless}, thrashingWhileMindless={thrashingWhileMindless}");
+                Check(sawMindless && thrashingWhileMindless, $"{brain} did not keep/resume thrashing when mindless inside PainBox");
+            }
+
+            // 3. Low-Consciousness (<= 0.30 GuardMinWill, > 0.25 KO) bypasses PainGuarding through floor hits.
+            foreach (var brain in new[] { FellaBrainKind.Passive, FellaBrainKind.Office })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var phys = (Lodur.Physiology)args[1]!.GetType().GetField("Physiology")!.GetValue(args[1]!)!;
+                phys.Afflict(bruiseIdx, headPart, brainLayer, 7.1); // Consciousness -> 0.29 <= 0.30
+                s.SpawnPainBox((0f, 1.0f, 0f), (1.4f, 2.2f, 1.4f), intensity: 0.55, rampSeconds: 0.0);
+                bool sawThrash = false;
+                for (int t = 0; t < 360; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    Check(!st.PainGuarding, $"{brain} low-Consciousness Fella latched PainGuarding (Consc={st.Consciousness:F3}, Will={st.Will:F3})");
+                    if (st.GoalId == "thrash" || st.GoalId == OfficeBrain.PainThrashId) sawThrash = true;
+                }
+                Console.WriteLine($"  p16 low-Consciousness bypass ({brain}): sawThrash={sawThrash}");
+                Check(sawThrash, $"{brain} low-Consciousness Fella did not enter thrash");
+            }
         }),
     };
 
