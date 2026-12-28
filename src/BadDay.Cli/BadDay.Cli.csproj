@@ -9,5 +9,9 @@
   <ItemGroup>
     <ProjectReference Include="..\BadDay.Core\BadDay.Core.csproj" />
     <ProjectReference Include="..\BadDay.Ymir\BadDay.Ymir.csproj" />
+    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Hamr\GameCult.Hamr.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BadDay.Tests" />
   </ItemGroup>
 </Project>

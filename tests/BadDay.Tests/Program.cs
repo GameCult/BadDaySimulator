@@ -2,8 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using BadDay.Cli;
 using BadDay.Core;
 using BadDay.Ymir;
+using GameCult.Einherjar;
+using GameCult.Hamr;
 using Quat = Lodur.Quat;
 
 namespace BadDay.Tests;
@@ -6183,6 +6188,379 @@ public static class Program
             Console.WriteLine($"  p12 PainBox+Rope+Clotting 1000 ticks allocated: {allocated} bytes");
             Check(allocated == 0, $"p12 tick loop allocated {allocated} bytes over 1000 ticks");
         }),
+
+        ("hamr ready/schema handshake and visionless telemetry", () =>
+        {
+            string sessionDir = Path.Combine(Path.GetTempPath(), "bds-hamr-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var stdout = new StringWriter();
+                var stderr = new StringWriter();
+                Task<int> hostTask = Task.Run(() => HamrCommand.Run(
+                    new[] { "--preset", "pain-box-chamber", "--seed", "1", "--session-dir", sessionDir },
+                    stdout,
+                    stderr));
+
+                string readyPath = Path.Combine(sessionDir, "ready.json");
+                string schemaPath = Path.Combine(sessionDir, "schema.json");
+                string state0Path = Path.Combine(sessionDir, "state_0000.json");
+                WaitForFile(readyPath);
+                WaitForFile(schemaPath);
+                WaitForFile(state0Path);
+
+                using (var readyDoc = JsonDocument.Parse(File.ReadAllText(readyPath)))
+                {
+                    var root = readyDoc.RootElement;
+                    Check(root.GetProperty("default_capture_mode").GetString() == "none", "expected default_capture_mode=none");
+                    Check(root.GetProperty("frame_path").ValueKind == JsonValueKind.Null, "expected null frame_path");
+                    var affs = root.GetProperty("registered_affordances").EnumerateArray().Select(x => x.GetString()).ToList();
+                    Check(affs.Contains("inject_painkiller") && affs.Contains("wound_fella") && affs.Contains("poke_fella"), "missing expected affordances");
+                }
+
+                using (var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath)))
+                {
+                    var archs = schemaDoc.RootElement.GetProperty("ontology_archetypes").EnumerateArray().ToList();
+                    Check(archs.Count >= 4, $"expected >= 4 archetypes, got {archs.Count}");
+                }
+
+                using (var state0Doc = JsonDocument.Parse(File.ReadAllText(state0Path)))
+                {
+                    var root = state0Doc.RootElement;
+                    Check(root.GetProperty("last_frame_path").ValueKind == JsonValueKind.Null, "expected null last_frame_path");
+                    Check(root.GetProperty("clip_path").ValueKind == JsonValueKind.Null, "expected null clip_path");
+                    using var bds = ExtractBdsState(root);
+                    var br = bds.RootElement;
+                    Check(br.GetProperty("mode").GetString() == "play", "expected mode=play");
+                    Check(br.GetProperty("tick_index").GetInt64() == 0, "expected tick_index=0");
+                    Check(br.GetProperty("entities").GetArrayLength() == 2, "expected 2 entities in pain-box-chamber");
+                    var fella = br.GetProperty("fellas")[0];
+                    Check(fella.GetProperty("parts").GetArrayLength() == 19, "expected 19 parts in bds_state");
+                    Check(fella.GetProperty("severed_joint_mask").GetUInt32() == 0u, "expected 0 severed mask");
+                    Check(fella.GetProperty("severed_joints").GetArrayLength() == 0, "expected empty severed_joints");
+                    Check(br.GetProperty("blood").TryGetProperty("static_pool_count", out _), "missing blood.static_pool_count");
+                }
+
+                WriteCmd(sessionDir, 1, new { duration_s = 0.1 });
+                string state1Path = Path.Combine(sessionDir, "state_0001.json");
+                WaitForFile(state1Path);
+                using (var state1Doc = JsonDocument.Parse(File.ReadAllText(state1Path)))
+                {
+                    var root = state1Doc.RootElement;
+                    Check(root.GetProperty("last_frame_path").ValueKind == JsonValueKind.Null, "expected null last_frame_path on step 1");
+                    Check(root.GetProperty("clip_path").ValueKind == JsonValueKind.Null, "expected null clip_path on step 1");
+                    Check(root.GetProperty("window_digest").GetProperty("ticks").GetInt32() == 12, "expected 12 ticks in 0.1s");
+                    using var bds = ExtractBdsState(root);
+                    Check(bds.RootElement.GetProperty("tick_index").GetInt64() == 12, "expected tick_index=12");
+                }
+
+                WriteCmd(sessionDir, 2, new { quit = true, duration_s = 0.0 });
+                string state2Path = Path.Combine(sessionDir, "state_0002.json");
+                WaitForFile(state2Path);
+                Check(hostTask.Wait(TimeSpan.FromSeconds(10)), "hamr host did not exit");
+                Check(hostTask.Result == 0, $"expected exit 0, got {hostTask.Result}: {stderr}");
+            }
+            finally
+            {
+                if (Directory.Exists(sessionDir)) Directory.Delete(sessionDir, recursive: true);
+            }
+        }),
+
+        ("hamr harness pause does not clobber SandboxMode.Play", () =>
+        {
+            string sessionDir = Path.Combine(Path.GetTempPath(), "bds-hamr-pause-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var stdout = new StringWriter();
+                var stderr = new StringWriter();
+                Task<int> hostTask = Task.Run(() => HamrCommand.Run(
+                    new[] { "--preset", "pain-box-chamber", "--seed", "1", "--start-mode", "play", "--session-dir", sessionDir },
+                    stdout,
+                    stderr));
+
+                WaitForFile(Path.Combine(sessionDir, "ready.json"));
+
+                // duration_s=0 while harness is paused: SandboxMode.Play must remain intact so inject_painkiller succeeds.
+                WriteCmd(sessionDir, 1, new
+                {
+                    duration_s = 0.0,
+                    dev_ops = new[]
+                    {
+                        new { custom_op = "inject_painkiller", custom_payload = "{\"id\":\"fella-1\"}" }
+                    }
+                });
+                string s1Path = Path.Combine(sessionDir, "state_0001.json");
+                WaitForFile(s1Path);
+                using (var s1 = JsonDocument.Parse(File.ReadAllText(s1Path)))
+                using (var bds = ExtractBdsState(s1.RootElement))
+                {
+                    var br = bds.RootElement;
+                    Check(br.GetProperty("mode").GetString() == "play", "harness pause clobbered SandboxMode.Play");
+                    Check(br.GetProperty("last_action_result").GetProperty("ok").GetBoolean(), "inject_painkiller failed while harness-paused");
+                }
+
+                // Explicit pause verb transitions SandboxSession to Pause; stepping 0.1s does not advance TickIndex and emits sandbox:mode_not_play.
+                WriteCmd(sessionDir, 2, new
+                {
+                    duration_s = 0.0,
+                    dev_ops = new[] { new { custom_op = "pause" } }
+                });
+                WaitForFile(Path.Combine(sessionDir, "state_0002.json"));
+
+                WriteCmd(sessionDir, 3, new { duration_s = 0.1 });
+                string s3Path = Path.Combine(sessionDir, "state_0003.json");
+                WaitForFile(s3Path);
+                using (var s3 = JsonDocument.Parse(File.ReadAllText(s3Path)))
+                {
+                    var evs = s3.RootElement.GetProperty("events").EnumerateArray().Select(x => x.GetString()).ToList();
+                    Check(evs.Contains("sandbox:mode_not_play"), "expected sandbox:mode_not_play event when stepping in Pause mode");
+                    using var bds = ExtractBdsState(s3.RootElement);
+                    Check(bds.RootElement.GetProperty("tick_index").GetInt64() == 0, "TickIndex advanced while SandboxMode.Pause");
+                    Check(bds.RootElement.GetProperty("mode").GetString() == "pause", "expected mode=pause");
+                }
+
+                // Explicit play + step_once advances exactly 1 tick and Physiology ticks analgesia > 0.
+                WriteCmd(sessionDir, 4, new
+                {
+                    duration_s = 0.0,
+                    dev_ops = new[]
+                    {
+                        new { custom_op = "play" },
+                        new { custom_op = "step_once" },
+                    }
+                });
+                string s4Path = Path.Combine(sessionDir, "state_0004.json");
+                WaitForFile(s4Path);
+                using (var s4 = JsonDocument.Parse(File.ReadAllText(s4Path)))
+                using (var bds = ExtractBdsState(s4.RootElement))
+                {
+                    var br = bds.RootElement;
+                    Check(br.GetProperty("tick_index").GetInt64() == 1, "step_once did not advance tick to 1");
+                    Check(br.GetProperty("fellas")[0].GetProperty("analgesia").GetDouble() > 0.0, "analgesia did not rise after tick");
+                }
+
+                WriteCmd(sessionDir, 5, new { quit = true, duration_s = 0.0 });
+                WaitForFile(Path.Combine(sessionDir, "state_0005.json"));
+                Check(hostTask.Wait(TimeSpan.FromSeconds(10)), "hamr host did not exit");
+                Check(hostTask.Result == 0, $"expected exit 0, got {hostTask.Result}");
+            }
+            finally
+            {
+                if (Directory.Exists(sessionDir)) Directory.Delete(sessionDir, recursive: true);
+            }
+        }),
+
+        ("hamr preset, spawn, transform, brain, release, joint, rope, grab, poke, wound, syringe roundtrip", () =>
+        {
+            string storePath = Path.Combine(Path.GetTempPath(), $"bds-hamr-store-{Guid.NewGuid():N}.cc");
+            try
+            {
+                using var store = new SandboxSceneStore(storePath);
+                using var session = new SandboxSession(store: store);
+                using var host = new BadDayHamrHost(session, seed: 42, sceneName: "Empty Floor", ownsSession: false);
+
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "list_presets" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "list_parts" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "load_preset", CustomPayload = "{\"preset\":\"empty-floor\",\"play\":false}" });
+
+                // Spawn all 4 entity kinds + prop operations in Edit mode.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_fella", CustomPayload = "{\"id\":\"f1\",\"brain\":\"office\",\"restrained\":true}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_prop", CustomPayload = "{\"id\":\"p1\",\"shape\":\"box\",\"position\":[1.0,0.5,0.0],\"size\":[0.2,0.2,0.2]}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_pain_box", CustomPayload = "{\"id\":\"pb1\",\"intensity\":0.5}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_emitter", CustomPayload = "{\"id\":\"em1\",\"channel\":\"audio\",\"intensity\":0.4}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "duplicate_entity", CustomPayload = "{\"id\":\"p1\",\"new_id\":\"p2\",\"offset\":[0.5,0.0,0.0]}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "rename_entity", CustomPayload = "{\"id\":\"p2\",\"name\":\"Crate Two\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_transform", CustomPayload = "{\"id\":\"p2\",\"position\":[2.0,0.5,0.0]}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_prop_size", CustomPayload = "{\"id\":\"p2\",\"size\":[0.3,0.3,0.3]}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_frozen", CustomPayload = "{\"id\":\"p2\",\"frozen\":true}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_pain_box", CustomPayload = "{\"id\":\"pb1\",\"intensity\":0.7}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_emitter", CustomPayload = "{\"id\":\"em1\",\"intensity\":0.6,\"radius\":12.0}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "remove_entity", CustomPayload = "{\"id\":\"p2\"}" });
+
+                // Joints: weld + rope, save/list/load scene roundtrip.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "create_joint", CustomPayload = "{\"id\":\"j_weld\",\"kind\":\"weld\",\"entity_a\":\"p1\",\"anchor\":[1.0,0.5,0.0]}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "create_joint", CustomPayload = "{\"id\":\"j_rope\",\"kind\":\"rope\",\"entity_a\":\"f1\",\"part_a\":\"Palm.Left\",\"entity_b\":\"p1\",\"rest_length\":1.2}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "save_scene", CustomPayload = "{\"key\":\"saved-1\",\"name\":\"Saved Scene\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "list_saved_scenes" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "remove_joint", CustomPayload = "{\"id\":\"j_weld\"}" });
+
+                // Enter Play mode.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "play" });
+                var obs = host.Observe();
+                ulong f1Handle = 0;
+                ulong p1Handle = 0;
+                foreach (var c in obs.Contacts)
+                {
+                    if (c.Kind == EinheriContactKind.AlliedCombatant) f1Handle = c.HandleId;
+                    if (c.Kind == EinheriContactKind.Obstacle) p1Handle = c.HandleId;
+                }
+                Check(f1Handle != 0 && p1Handle != 0, "expected f1 and p1 contact handles");
+
+                // Grab prop and drive MoveTo via IEinheri.Execute.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "begin_grab", CustomPayload = "{\"id\":\"p1\"}" });
+                float p1BeforeX = session.Entities.First(e => e.Id == "p1").X;
+                for (int i = 0; i < 20; i++)
+                {
+                    var fb = host.Execute(TacticalIntent.MoveTo(new System.Numerics.Vector3(2.2f, 1.0f, 0.0f), targetHandle: p1Handle));
+                    Check(fb.Status == EinheriIntentStatus.Completed, "MoveTo while grabbing should complete");
+                }
+                float p1AfterX = session.Entities.First(e => e.Id == "p1").X;
+                Check(p1AfterX > p1BeforeX + 0.05f, $"grabbed prop did not move toward target ({p1BeforeX} -> {p1AfterX})");
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "end_grab" });
+
+                // InteractObjective affordance routing through the same single dispatcher.
+                Check(host.Ontology!.TryResolveAffordanceWireName("poke_fella", out AffordanceHandle pokeAff), "missing poke_fella affordance");
+                var pokeFb = host.Execute(TacticalIntent.InteractObjective(f1Handle, System.Numerics.Vector3.Zero, affordance: pokeAff));
+                Check(pokeFb.Status == EinheriIntentStatus.Completed, "InteractObjective poke_fella failed");
+
+                // Switch brain first (SetFellaBrain resets Physiology/WoundCount), then release, wound, and inject syringes.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "set_fella_brain", CustomPayload = "{\"id\":\"f1\",\"brain\":\"chamber\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "release_restraints", CustomPayload = "{\"id\":\"f1\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "wound", CustomPayload = "{\"id\":\"f1\",\"part\":\"LowerArm.Left\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "inject_painkiller", CustomPayload = "{\"id\":\"f1\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "inject_horny", CustomPayload = "{\"id\":\"f1\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "inject_clotting", CustomPayload = "{\"id\":\"f1\"}" });
+
+                host.Execute(TacticalIntent.Hold());
+
+                var fs = session.GetFellaState("f1")!.Value;
+                Check(fs.Wounds >= 1, "expected wound count >= 1");
+                Check(fs.Analgesia > 0.0, "expected analgesia > 0");
+                Check(fs.Horny > 0.0, "expected horny > 0");
+                Check(fs.Clotting > 0.0, "expected clotting > 0");
+                Check(!fs.Restrained, "expected restrained=false after release_restraints");
+                Check(fs.Brain == FellaBrainKind.Chamber, "expected brain=Chamber");
+
+                var structured = new List<HamrDigestEventDto>();
+                host.DrainStructuredEvents(structured);
+                Check(structured.Any(e => e.Kind == "poke") && structured.Any(e => e.Kind == "wound"), "expected poke and wound in structured events");
+
+                // Check bds_state includes rope_points and live_origin.
+                host.SyncPauseState(true);
+                var events = new List<string>();
+                host.DrainEvents(events);
+                string? bdsLine = events.FirstOrDefault(x => x.StartsWith("bds_state:", StringComparison.Ordinal));
+                Check(bdsLine is not null, "missing bds_state");
+                using (var bdsDoc = JsonDocument.Parse(bdsLine!["bds_state:".Length..]))
+                {
+                    var joints = bdsDoc.RootElement.GetProperty("joints");
+                    Check(joints.GetArrayLength() == 1, $"expected 1 live joint (j_rope), got {joints.GetArrayLength()} (session.Joints={session.Joints.Count}; errors={string.Join(" | ", events.Where(e => e.Contains("error") || e.Contains("refused")))})");
+                    var rope = joints[0];
+                    Check(rope.GetProperty("rope_points").GetArrayLength() == SandboxSession.RopeParticles, "expected 12 rope_points");
+                    Check(rope.GetProperty("live_origin").GetArrayLength() == 3, "expected live_origin");
+                }
+
+                // Load saved scene + delete + reset_to_setup.
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "load_saved_scene", CustomPayload = "{\"key\":\"saved-1\",\"play\":true}" });
+                Check(session.Joints.Count == 2, "expected 2 joints after load_saved_scene");
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "delete_saved_scene", CustomPayload = "{\"key\":\"saved-1\"}" });
+                host.ApplyDevOp(new HamrDevOp { CustomOp = "reset_to_setup" });
+                Check(session.TickIndex == 0 && session.Mode == SandboxMode.Edit, "reset_to_setup did not reset tick and Edit mode");
+            }
+            finally
+            {
+                if (File.Exists(storePath)) File.Delete(storePath);
+            }
+        }),
+
+        ("hamr dead fella fail-closed and severed joint telemetry", () =>
+        {
+            using var session = new SandboxSession();
+            session.LoadScene(SandboxPresets.PainBoxChamber());
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "Pain Box Chamber", ownsSession: false);
+
+            var obsEdit = host.Observe();
+            ulong fellaHandle = obsEdit.Contacts[0].HandleId;
+            Check(host.Ontology!.TryResolveAffordanceWireName("inject_painkiller", out AffordanceHandle injAff), "missing inject_painkiller");
+            var editIntent = TacticalIntent.InteractObjective(fellaHandle, System.Numerics.Vector3.Zero, affordance: injAff);
+            var estEdit = host.EstimateAffordance(in editIntent);
+            Check(!estEdit.IsExecutable && estEdit.Reason == EinheriFailureReason.PreconditionNotMet, "expected PreconditionNotMet in Edit mode");
+            var fbEdit = host.Execute(in editIntent);
+            Check(fbEdit.Status == EinheriIntentStatus.Blocked && fbEdit.FailureReason == EinheriFailureReason.PreconditionNotMet, "Execute should fail closed in Edit mode");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "play" });
+            // Deep severe cut on Head (>= 180 SeverThreshold, SeverKills=true) severs Neck and kills Fella.
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "wound", CustomPayload = "{\"id\":\"fella-1\",\"part\":\"Head\",\"depth\":0.03,\"severity\":220.0}" });
+            host.Execute(TacticalIntent.Hold());
+
+            var fs = session.GetFellaState("fella-1")!.Value;
+            Check(fs.Dead, "expected Fella dead after decapitating cut");
+            Check(session.SeveredJointMask("fella-1") != 0u, "expected non-zero SeveredJointMask");
+
+            // Syringe injection on dead Fella must fail closed on both InteractObjective and CustomOp.
+            var obsDead = host.Observe();
+            var estDead = host.EstimateAffordance(in editIntent);
+            Check(!estDead.IsExecutable && estDead.Reason == EinheriFailureReason.PreconditionNotMet, "expected PreconditionNotMet on dead Fella");
+            var fbDead = host.Execute(in editIntent);
+            Check(fbDead.Status == EinheriIntentStatus.Blocked && fbDead.FailureReason == EinheriFailureReason.PreconditionNotMet, "Execute must fail closed on dead Fella");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "inject_horny", CustomPayload = "{\"id\":\"fella-1\"}" });
+            host.SyncPauseState(true);
+            var events = new List<string>();
+            host.DrainEvents(events);
+            Check(events.Any(e => e.Contains("refused", StringComparison.OrdinalIgnoreCase)), "expected explicit refusal event for dead Fella syringe");
+
+            var structured = new List<HamrDigestEventDto>();
+            host.DrainStructuredEvents(structured);
+            Check(structured.Any(e => e.Kind == "joint_severed"), "expected joint_severed in structured events");
+            Check(structured.Any(e => e.Kind == "syringe_refused" || e.Kind == "affordance_refused"), "expected refusal in structured events");
+
+            string bdsLine = events.First(x => x.StartsWith("bds_state:", StringComparison.Ordinal));
+            using var bdsDoc = JsonDocument.Parse(bdsLine["bds_state:".Length..]);
+            var fellaJson = bdsDoc.RootElement.GetProperty("fellas")[0];
+            var severedList = fellaJson.GetProperty("severed_joints").EnumerateArray().Select(x => x.GetString()).ToList();
+            Check(severedList.Contains("Neck"), $"expected 'Neck' in severed_joints, got [{string.Join(", ", severedList)}]");
+        }),
+
+        ("hamr fog-of-war DescribeContact and DescribeSelf", () =>
+        {
+            using var session = new SandboxSession();
+            session.LoadScene(SandboxPresets.PainBoxChamber());
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "Pain Box Chamber", ownsSession: false);
+
+            var selfDesc = HamrContactDescriptor.Sanitize(host.DescribeSelf());
+            Check(selfDesc is not null && selfDesc.Category == "operator" && selfDesc.Stats!.Count <= HamrContactDescriptor.MaxStats, "invalid DescribeSelf");
+
+            var obs = host.Observe();
+            ulong fellaHandle = obs.Contacts[0].HandleId;
+            var contactDesc = HamrContactDescriptor.Sanitize(host.DescribeContact(fellaHandle));
+            Check(contactDesc is not null && contactDesc.Category == "fella" && contactDesc.Stats!.Count == HamrContactDescriptor.MaxStats, "invalid DescribeContact for fella");
+            Check(host.DescribeContact(999999UL) is null, "fog-of-war violation: unknown handle must return null");
+        }),
+
+        ("hamr invalid CLI and malformed custom_op fail closed", () =>
+        {
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+
+            Check(HamrCommand.Run(Array.Empty<string>(), stdout, stderr) == 2, "missing --session-dir should return 2");
+            string tmpDir = Path.Combine(Path.GetTempPath(), "bds-hamr-bad-" + Guid.NewGuid().ToString("N"));
+            Check(HamrCommand.Run(new[] { "--session-dir", tmpDir, "--preset", "empty-floor", "--scene", "x", "--store", "s.cc" }, stdout, stderr) == 2, "exclusive --preset+--scene should return 2");
+            Check(HamrCommand.Run(new[] { "--session-dir", tmpDir, "--scene", "x" }, stdout, stderr) == 2, "--scene without --store should return 2");
+            Check(HamrCommand.Run(new[] { "--session-dir", tmpDir, "--preset", "nonexistent" }, stdout, stderr) == 2, "unknown preset should return 2");
+            Check(HamrCommand.Run(new[] { "--session-dir", tmpDir, "--start-mode", "bogus" }, stdout, stderr) == 2, "bad start-mode should return 2");
+
+            using var session = new SandboxSession();
+            session.LoadScene(SandboxPresets.EmptyFloor());
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "Empty Floor", ownsSession: false);
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "spawn_prop", CustomPayload = "{not-valid-json" });
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "unknown_verb_xyz", CustomPayload = "{}" });
+            Check(session.Entities.Count == 0, "malformed custom_op mutated scene");
+
+            var events = new List<string>();
+            host.DrainEvents(events);
+            Check(events.Any(e => e.StartsWith("custom_op_error:", StringComparison.Ordinal)), "expected custom_op_error event");
+            Check(events.Any(e => e.StartsWith("action_error:", StringComparison.Ordinal)), "expected action_error event");
+        }),
+
+        ("hamr existing BadDay.Cli subcommands unchanged", () =>
+        {
+            var sw = new StringWriter();
+            int rc = BadDay.Cli.Program.Execute(new[] { "plan" }, sw);
+            Check(rc == 0, $"plan exited {rc}");
+            using var doc = JsonDocument.Parse(sw.ToString());
+            Check(doc.RootElement.GetProperty("parts").GetArrayLength() == SeatedPuppet.Plan.Parts.Count, "plan parts mismatch");
+            Check(doc.RootElement.GetProperty("joints").GetArrayLength() == SeatedPuppet.Plan.Joints.Count, "plan joints mismatch");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
@@ -6436,5 +6814,47 @@ public static class Program
     private static void Check(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
+    }
+
+    private static void WaitForFile(string path, int timeoutMs = 10000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    using var _ = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    return;
+                }
+                catch (IOException)
+                {
+                }
+            }
+            System.Threading.Thread.Sleep(20);
+        }
+        throw new TimeoutException($"Timed out waiting for file '{path}'.");
+    }
+
+    private static void WriteCmd(string sessionDir, int step, object payload)
+    {
+        string path = Path.Combine(sessionDir, $"cmd_{step:D4}.json");
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(payload));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private static JsonDocument ExtractBdsState(JsonElement stepStateRoot)
+    {
+        foreach (var el in stepStateRoot.GetProperty("events").EnumerateArray())
+        {
+            string? s = el.GetString();
+            if (s is not null && s.StartsWith("bds_state:", StringComparison.Ordinal))
+            {
+                return JsonDocument.Parse(s["bds_state:".Length..]);
+            }
+        }
+        throw new InvalidOperationException("step state events did not contain bds_state");
     }
 }

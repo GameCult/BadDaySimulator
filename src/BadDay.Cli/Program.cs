@@ -21,6 +21,8 @@ public static class Program
         baddaysim office       --seed N --body [office options]   the same run on the Ymir ragdoll: rage time and strikes
         baddaysim office-sweep --seed N --count M [office options]
 
+        baddaysim hamr --session-dir DIR [--seed N] [--preset NAME | --store PATH --scene KEY] [--start-mode play|edit] [--idle-timeout-s S] [--capture-mode none|frame_only|video_and_frame]
+
         options (all numbers, seconds unless noted):
           --intensity X   box intensity 0..1            (default 0.8)
           --pay DOLLARS   what the volunteer is paid: the pull is pay / (pay + 100)  (default 100, pull 0.5)
@@ -54,8 +56,9 @@ public static class Program
     public static int Execute(string[] args, System.IO.TextWriter output)
     {
         if (args.Length == 1 && args[0] == "plan") { output.Write(PlanJson()); return 0; }
+        if (args.Length > 0 && args[0] == "hamr") return HamrCommand.Run(args[1..], output, Console.Error);
         if (args.Length == 0 || (args[0] != "run" && args[0] != "sweep" && args[0] != "office" && args[0] != "office-sweep"))
-            throw new ArgumentException("expected 'run', 'sweep', 'office' or 'office-sweep'");
+            throw new ArgumentException("expected 'run', 'sweep', 'office', 'office-sweep' or 'hamr'");
         var opts = ParseOptions(args);
         ulong seed = opts.TryGetValue("seed", out var s) ? ulong.Parse(s, CultureInfo.InvariantCulture)
             : throw new ArgumentException("--seed is required");
