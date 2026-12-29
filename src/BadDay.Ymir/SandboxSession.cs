@@ -1112,6 +1112,74 @@ public sealed class SandboxSession : IDisposable
         }
     }
 
+    public void SitFellaOn(string fellaId, string seatEntityId)
+    {
+        Live();
+        if (!_fellas.TryGetValue(fellaId, out var fella))
+            throw new ArgumentException($"Unknown Fella '{fellaId}'.", nameof(fellaId));
+        if (!_props.TryGetValue(seatEntityId, out var seat))
+            throw new ArgumentException($"Unknown seat prop '{seatEntityId}'.", nameof(seatEntityId));
+
+        ReleaseStoolRestraint(fella);
+        bool wasFrozen = fella.Def.Frozen;
+        if (wasFrozen) UnfreezeBody(ref fella.FreezeAnchor, ref fella.FreezeJoint);
+
+        var v = _world.View;
+        int seatLane = seat.Body.Lane;
+        float seatX = v.PositionX[seatLane];
+        float seatY = v.PositionY[seatLane];
+        float seatZ = v.PositionZ[seatLane];
+        float seatTopY = seatY + seat.Def.SizeY;
+
+        int pelvisLane = fella.PartBodies[_pelvisPart].Lane;
+        float dx = seatX - v.PositionX[pelvisLane];
+        float dy = (seatTopY + 0.14f) - v.PositionY[pelvisLane];
+        float dz = seatZ - v.PositionZ[pelvisLane];
+
+        for (int p = 0; p < fella.PartBodies.Length; p++)
+        {
+            var handle = fella.PartBodies[p];
+            int lane = handle.Lane;
+            _world.SetBodyMotion(
+                handle,
+                position: (v.PositionX[lane] + dx, v.PositionY[lane] + dy, v.PositionZ[lane] + dz),
+                linearVelocity: (0f, 0f, 0f),
+                angularVelocity: (0f, 0f, 0f));
+        }
+
+        float targetX = seatX;
+        float targetY = seatTopY + 0.14f;
+        float targetZ = seatZ;
+        ulong stoolStableId = _nextStableId++;
+        var stoolBody = _world.AddStaticBox(stoolStableId, (targetX, targetY, targetZ - 0.115f), (0.05f, 0.05f, 0.025f), friction: 0.8f);
+        var stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, stoolBody.Lane, pelvisLane, (targetX, targetY, targetZ - 0.09f), (0f, 1f, 0f));
+        _blood.AddInternalSupport(stoolStableId);
+
+        fella.StoolBody = stoolBody;
+        fella.StoolStableId = stoolStableId;
+        fella.StoolJoint = stoolJoint;
+        fella.LiveRestrained = true;
+        fella.Def.Restrained = true;
+        fella.Balance.Reset();
+
+        if (wasFrozen) FreezeBody(fella.PartBodies[_pelvisPart], ref fella.FreezeAnchor, ref fella.FreezeJoint);
+
+        if (Mode == SandboxMode.Edit)
+        {
+            fella.Def.X += dx;
+            fella.Def.Y += dy;
+            fella.Def.Z += dz;
+            var s = FindSetupEntity(fellaId);
+            if (s is not null)
+            {
+                s.X = fella.Def.X;
+                s.Y = fella.Def.Y;
+                s.Z = fella.Def.Z;
+                s.Restrained = true;
+            }
+        }
+    }
+
     public string CreateJoint(
         SandboxJointKind kind,
         string entityAId,

@@ -8056,6 +8056,32 @@ public static class Program
             Check(stReset.Wounds == 0 && stReset.WoundedPartMask == 0UL && stReset.SeveredJointMask == 0u,
                 $"ResetToSetup did not clear masks (wounds={stReset.Wounds}, wounded=0x{stReset.WoundedPartMask:X}, severed=0x{stReset.SeveredJointMask:X})");
         }),
+
+        ("sandbox: SitFellaOn seats Fella over office chair and keeps him restrained until released", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.ReleaseFellaRestraints("fella-1");
+            s.Play();
+            for (int t = 0; t < 15; t++) s.Step();
+
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var seated = s.GetFellaState("fella-1")!.Value;
+            var chair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            float expectedY = chair.Y + chair.SizeY + 0.14f;
+            Check(MathF.Abs(seated.Pelvis.X - chair.X) < 0.01f && MathF.Abs(seated.Pelvis.Z - chair.Z) < 0.01f,
+                $"pelvis XZ not centered on chair ({seated.Pelvis.X:0.00}, {seated.Pelvis.Z:0.00} vs {chair.X:0.00}, {chair.Z:0.00})");
+            Check(MathF.Abs(seated.Pelvis.Y - expectedY) < 0.01f,
+                $"pelvis Y not seated on chair ({seated.Pelvis.Y:0.00} vs {expectedY:0.00})");
+
+            for (int t = 0; t < 60; t++) s.Step();
+            var held = s.GetFellaState("fella-1")!.Value;
+            Check(MathF.Abs(held.Pelvis.Z - chair.Z) < 0.08f && MathF.Abs(held.Pelvis.Y - expectedY) < 0.08f,
+                $"pelvis drifted off chair while seated ({held.Pelvis.Y:0.00}, {held.Pelvis.Z:0.00})");
+
+            s.ReleaseFellaRestraints("fella-1");
+            Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "ReleaseFellaRestraints did not clear Restrained flag");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

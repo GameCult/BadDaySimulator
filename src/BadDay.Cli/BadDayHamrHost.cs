@@ -1186,6 +1186,17 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
                 return true;
             }
 
+            case "sit":
+            {
+                string id = RequireTargetEntityId(targetEntityId, hasRoot, root);
+                string seatId = RequireString(hasRoot, root, "seat", "seat_id", "prop_id");
+                _session.SitFellaOn(id, seatId);
+                ulong h = ResolveHandle(id);
+                RecordActionResult(true, verb, entityId: id, message: $"Seated '{id}' on '{seatId}'.");
+                AddStructuredEvent(verb, h, detail: $"{id}->{seatId}");
+                return true;
+            }
+
             case "create_joint":
             {
                 string kindStr = RequireString(hasRoot, root, "kind");
