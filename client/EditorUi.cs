@@ -11,6 +11,20 @@ using static BadDay.Client.ThingV2Native;
 
 namespace BadDay.Client;
 
+internal static class DeathCauseFormatter
+{
+    public static string Format(in SandboxFellaState st) => st.DeathCause switch
+    {
+        DeathCause.VitalTissue => "Fatal Tissue Trauma",
+        DeathCause.BloodLoss => "Blood Loss",
+        DeathCause.Stroke => "Stroke",
+        DeathCause.Consciousness => (st.Occlusion >= 0.5 || st.AirwayLiquid > 1e-6)
+            ? "Asphyxiation / Hypoxia"
+            : "Loss of Consciousness",
+        _ => st.DeathCause.ToString(),
+    };
+}
+
 /// <summary>
 /// Thing 2.1 <c>surface.v2</c> + <c>hb-gpu</c> 3D scene-editor UI (<c>CanvasLayer.Layer = 1</c>).
 /// Projects <see cref="SandboxSession"/> and <see cref="EditorMain"/> into <see cref="EditorUiState"/>
@@ -515,6 +529,9 @@ public partial class EditorUi : ThingV2Canvas
         var session = _main.Session;
         var blood = session.BloodView;
         _state.ModeAndStatusBadge = $"{session.Mode.ToString().ToUpperInvariant()} | t={session.TickIndex} | Blood: {blood.LiveDrops} drops, {blood.WetCount} wet";
+        _state.DeathPopupVisible = _main.DeathPopupVisible;
+        _state.DeathPopupTitle = _main.DeathPopupTitle;
+        _state.DeathPopupCause = _main.DeathPopupCause;
 
         bool selectedPinned = _main.SelectedEntityId is not null &&
                               string.Equals(_main.SelectedEntityId, _main.PinnedFellaId, StringComparison.Ordinal);
@@ -527,7 +544,7 @@ public partial class EditorUi : ThingV2Canvas
         {
             _state.HasPinnedFella = true;
             _state.PinnedFellaName = string.IsNullOrWhiteSpace(pinnedDef.Name) ? pinnedId : pinnedDef.Name;
-            string pStatus = pst.Dead ? $"DEAD ({pst.DeathCause})" : (pst.WillBroken ? "BROKEN" : "Intact");
+            string pStatus = pst.Dead ? $"DEAD ({DeathCauseFormatter.Format(in pst)})" : (pst.WillBroken ? "BROKEN" : "Intact");
             _state.PinnedFellaStatus = $"{pst.GoalId} | {pStatus} | W:{pst.Wounds}";
             _state.PinnedPainPips = EditorUiState.PipsFor(pst.Pain);
             _state.PinnedPainValue = Fmt2(pst.Pain);
@@ -580,7 +597,7 @@ public partial class EditorUi : ThingV2Canvas
                     _state.BloodLossPips = EditorUiState.PipsFor(st.BloodLoss);
                     _state.BloodLossValue = Fmt2(st.BloodLoss);
 
-                    string status = st.Dead ? $"DEAD ({st.DeathCause})" : (st.WillBroken ? "BROKEN" : "Intact");
+                    string status = st.Dead ? $"DEAD ({DeathCauseFormatter.Format(in st)})" : (st.WillBroken ? "BROKEN" : "Intact");
                     string analgesiaText = st.Analgesia > 0.01 ? $" | Analgesia: {Fmt2(st.Analgesia)}" : string.Empty;
                     string clottingText = st.Clotting > 0.01 ? $" | Clot: {Fmt2(st.Clotting)}" : string.Empty;
                     _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}{clottingText}";
@@ -648,6 +665,54 @@ public partial class EditorUi : ThingV2Canvas
             }, id: "middle-row");
 
             BuildAssetBrowser(root, st);
+
+            root.Row(popupHost =>
+            {
+                popupHost.Column(card =>
+                {
+                    card.Row(hdr =>
+                    {
+                        hdr.Text(st.Bind(s => s.DeathPopupTitle), HeadingFont, wrap: false, id: "death-popup-title");
+                        hdr.Spacer(grow: 1.0);
+                        hdr.Command("cmd.death_popup.dismiss", (self, _) =>
+                        {
+                            self._main.DismissDeathPopup();
+                            return Reply.Complete();
+                        });
+                        PaddedTextButton(hdr, "Dismiss", (self, _) =>
+                        {
+                            self._main.DismissDeathPopup();
+                            return Reply.Complete();
+                        }, id: "btn-death-popup-dismiss");
+                    }, new LayoutStyle
+                    {
+                        Width = Dim.Percent(100),
+                        AlignItems = new ItemAlignCenter(),
+                        Gap = 8,
+                    });
+
+                    card.Text(st.Bind(s => s.DeathPopupCause), ValueFont, wrap: true, id: "death-popup-cause");
+                }, new LayoutStyle
+                {
+                    Width = Dim.Px(320),
+                    Background = new SolidFill(PanelBgOpaque),
+                    Border = new Border(new SolidFill(PainBoxBadgeColor), 1.5),
+                    Radii = CornerRadii.Uniform(4),
+                    Padding = Pad.Symmetric(10, 7),
+                    Gap = 4,
+                    Shadow = new GameCult.Thing.Contract.DropShadow(0, 4, 12, ColorToken.FromRgba(0, 0, 0, 200)),
+                }, id: "death-popup-card");
+            }, new LayoutStyle
+            {
+                Position = new PositionAbsolute(),
+                Inset = new Edges(
+                    top: Dim.Auto,
+                    right: Dim.Px(EditorLayoutMetrics.InspectorWidth),
+                    bottom: Dim.Px(EditorLayoutMetrics.AssetBrowserHeight + 8f),
+                    left: Dim.Px(EditorLayoutMetrics.HierarchyWidth)),
+                JustifyContent = new ContentAlignCenter(),
+                AlignItems = new ItemAlignEnd(),
+            }, id: "death-popup-host").Visible(st.Bind(s => s.DeathPopupVisible));
         }, new LayoutStyle
         {
             Width = Dim.Percent(100),

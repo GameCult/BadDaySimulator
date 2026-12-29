@@ -48,6 +48,7 @@ public partial class EditorMain : Node3D
         float Distance);
 
     private readonly List<SandboxEvent> _events = new();
+    private readonly HashSet<string> _reportedDeadFellas = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _painBoxRestoreIntensity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _emitterRestoreIntensity = new(StringComparer.Ordinal);
     private readonly SandboxEvent[] _eventScratch = new SandboxEvent[16];
@@ -88,9 +89,13 @@ public partial class EditorMain : Node3D
     private ulong _lastKnifeSoundMsec;
 
     private int _spawnRingIndex;
+    private string? _deathPopupEntityId;
 
     public string? StorePath { get; set; }
     public string? Failure { get; private set; }
+    public bool DeathPopupVisible { get; private set; }
+    public string DeathPopupTitle { get; private set; } = string.Empty;
+    public string DeathPopupCause { get; private set; } = string.Empty;
     public SandboxSession Session => _session ?? throw new InvalidOperationException($"EditorMain has no session ({Failure ?? "before _Ready"}).");
     public BodyRenderer Bodies => _bodies;
     public BloodRenderer Blood => _blood;
@@ -452,6 +457,26 @@ public partial class EditorMain : Node3D
         SetStatus($"Stepped to tick {_session.TickIndex}");
     }
 
+    public void DismissDeathPopup()
+    {
+        if (!DeathPopupVisible && string.IsNullOrEmpty(DeathPopupTitle) && string.IsNullOrEmpty(DeathPopupCause))
+            return;
+        DeathPopupVisible = false;
+        DeathPopupTitle = string.Empty;
+        DeathPopupCause = string.Empty;
+        _deathPopupEntityId = null;
+        _ui?.Refresh();
+    }
+
+    private void ClearDeathState()
+    {
+        _reportedDeadFellas.Clear();
+        DeathPopupVisible = false;
+        DeathPopupTitle = string.Empty;
+        DeathPopupCause = string.Empty;
+        _deathPopupEntityId = null;
+    }
+
     public void ResetScene()
     {
         if (_session is null) return;
@@ -459,6 +484,7 @@ public partial class EditorMain : Node3D
         _audio.StopAll();
         _session.ResetToSetup();
         _events.Clear();
+        ClearDeathState();
         EnsureValidSelection();
         Present(teleport: true);
         SetStatus("Reset to Edit setup");
@@ -493,6 +519,7 @@ public partial class EditorMain : Node3D
         _painBoxRestoreIntensity.Clear();
         _emitterRestoreIntensity.Clear();
         _events.Clear();
+        ClearDeathState();
         var def = found.Build();
         _session.LoadScene(def);
         _spawnRingIndex = 0;
@@ -539,6 +566,7 @@ public partial class EditorMain : Node3D
             _painBoxRestoreIntensity.Clear();
             _emitterRestoreIntensity.Clear();
             _events.Clear();
+            ClearDeathState();
             var exported = _session.ExportScene();
             PinnedFellaId = null;
             SelectedJointId = null;
@@ -688,6 +716,14 @@ public partial class EditorMain : Node3D
                 bool ok = _session.RemoveEntity(eid);
                 if (ok)
                 {
+                    _reportedDeadFellas.Remove(eid);
+                    if (_deathPopupEntityId == eid)
+                    {
+                        DeathPopupVisible = false;
+                        DeathPopupTitle = string.Empty;
+                        DeathPopupCause = string.Empty;
+                        _deathPopupEntityId = null;
+                    }
                     if (PinnedFellaId == eid) PinnedFellaId = null;
                     SelectedEntityId = null;
                     Present(teleport: true);
@@ -891,6 +927,14 @@ public partial class EditorMain : Node3D
         try
         {
             _session.SetFellaBrain(id, brain);
+            _reportedDeadFellas.Remove(id);
+            if (_deathPopupEntityId == id)
+            {
+                DeathPopupVisible = false;
+                DeathPopupTitle = string.Empty;
+                DeathPopupCause = string.Empty;
+                _deathPopupEntityId = null;
+            }
             Present(teleport: false);
             SetStatus($"{id} Brain={brain}");
         }
@@ -1475,11 +1519,12 @@ public partial class EditorMain : Node3D
             return;
         }
 
+        bool causedStroke = false;
         bool ok = tool switch
         {
             EditorTool.PainkillerSyringe => _session.InjectPainkiller(hit.EntityId),
             EditorTool.HornySyringe => _session.InjectHorny(hit.EntityId),
-            EditorTool.ClottingSyringe => _session.InjectClotting(hit.EntityId),
+            EditorTool.ClottingSyringe => _session.InjectClotting(hit.EntityId, out causedStroke),
             _ => false,
         };
         if (!ok)
@@ -1504,7 +1549,9 @@ public partial class EditorMain : Node3D
         };
         _audio.PlayOneShot(OneShotSoundKind.SyringeInject, hit.Point, pitch: pitch);
         Present(teleport: false);
-        SetStatus($"Injected {label} into {hit.EntityId}");
+        SetStatus(causedStroke
+            ? $"Injected Clotting into {hit.EntityId} — no active bleed, triggered STROKE!"
+            : $"Injected {label} into {hit.EntityId}");
     }
 
     private void HandleMouseMove(Vector2 screenPos, bool shiftPressed, MouseButtonMask buttonMask)
@@ -1863,6 +1910,19 @@ public partial class EditorMain : Node3D
                     }
                     if (SelectedJointId == broken) SelectedJointId = null;
                     SetStatus($"Joint broken: {broken}");
+                }
+                if ((ev.Events & TickEvents.Died) != 0 && _reportedDeadFellas.Add(ev.EntityId))
+                {
+                    if (_session.GetFellaState(ev.EntityId) is { Dead: true } deadSt)
+                    {
+                        string displayName = GetEntityLiveDef(ev.EntityId) is { } def && !string.IsNullOrWhiteSpace(def.Name)
+                            ? def.Name
+                            : ev.EntityId;
+                        _deathPopupEntityId = ev.EntityId;
+                        DeathPopupTitle = $"{displayName} Died";
+                        DeathPopupCause = $"Cause of death: {DeathCauseFormatter.Format(in deadSt)}";
+                        DeathPopupVisible = true;
+                    }
                 }
             }
         }

@@ -124,6 +124,10 @@ public partial class EditorOverlays : CanvasLayer
     private Vector2 _dot2Center;
     private float _dot2Radius;
     private bool _hasDots;
+    private bool _thoughtIsSpeech;
+    private bool _hasTail;
+    private Vector2 _tailTip;
+    private float _tailBaseX;
 
     public string? ActiveTooltipStat { get; private set; }
     public string TooltipText { get; private set; } = string.Empty;
@@ -153,10 +157,25 @@ public partial class EditorOverlays : CanvasLayer
         AddChild(_canvas);
     }
 
+    public static bool IsSpeechLine(in SandboxFellaState st)
+    {
+        if (st.Dead || st.Consciousness <= 0.25) return false;
+        if (st.Stroking) return true;
+        if (st.AirHunger >= 0.45) return true;
+        if (st.GoalId == ChamberBrain.CowerId || st.GoalId == OfficeBrain.RageId) return true;
+        if (st.Analgesia > 0.25 && (st.Wounds > 0 || st.BloodLoss > 0.05)) return false;
+        if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
+            return true;
+        if (st.Pain >= 0.20) return true;
+        if (st.Horny >= 0.30) return true;
+        return false;
+    }
+
     public static string? ThoughtTextFor(in SandboxFellaState st)
     {
         if (st.Dead) return null;
         if (st.Consciousness <= 0.25) return "...";
+        if (st.Stroking) return "My head... can't... move...";
         if (st.AirHunger >= 0.45) return "Can't... breathe!";
         if (st.GoalId == ChamberBrain.CowerId) return "Too much! Stop it!";
         if (st.GoalId == OfficeBrain.RageId) return "Enough of this!";
@@ -164,9 +183,11 @@ public partial class EditorOverlays : CanvasLayer
             return "Wait... I don't feel that?";
         if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
             return "Make it stop!";
+        if (st.Pain >= 0.50) return "Ow!! That hurts!";
+        if (st.Horny >= 0.70) return "Ngh... ah... stop...";
+        if (st.Horny >= 0.30) return "Hmm... ngh...";
         if (st.Pain >= 0.20) return "Ow!! That hurts!";
         if (st.Arousal >= 0.50) return "So loud... my head...";
-        if (st.Horny >= 0.40) return "Whoa... what's happening to me?";
         if (st.BloodLoss >= 0.15) return "Feeling dizzy...";
         if (st.GoalId == OfficeBrain.CalmId) return "Finally... quiet.";
         if (st.GoalId == ChamberBrain.WithdrawId) return "Keep the money. I'm out.";
@@ -205,6 +226,8 @@ public partial class EditorOverlays : CanvasLayer
         ActiveThoughtText = string.Empty;
         ThoughtRect = default;
         _hasDots = false;
+        _thoughtIsSpeech = false;
+        _hasTail = false;
         _canvas.QueueRedraw();
     }
 
@@ -250,6 +273,8 @@ public partial class EditorOverlays : CanvasLayer
             ActiveThoughtText = string.Empty;
             ThoughtRect = default;
             _hasDots = false;
+            _thoughtIsSpeech = false;
+            _hasTail = false;
             return;
         }
 
@@ -260,6 +285,8 @@ public partial class EditorOverlays : CanvasLayer
             ActiveThoughtText = string.Empty;
             ThoughtRect = default;
             _hasDots = false;
+            _thoughtIsSpeech = false;
+            _hasTail = false;
             return;
         }
 
@@ -274,6 +301,8 @@ public partial class EditorOverlays : CanvasLayer
             ActiveThoughtText = string.Empty;
             ThoughtRect = default;
             _hasDots = false;
+            _thoughtIsSpeech = false;
+            _hasTail = false;
             return;
         }
 
@@ -293,6 +322,7 @@ public partial class EditorOverlays : CanvasLayer
         ThoughtVisible = true;
         ActiveThoughtText = thought;
         ThoughtRect = new Rect2(rx, ry, w, h);
+        _thoughtIsSpeech = IsSpeechLine(in st);
 
         if (!cam.IsPositionBehind(dotAnchorWorld))
         {
@@ -300,25 +330,38 @@ public partial class EditorOverlays : CanvasLayer
             Vector2 dotBase = new(
                 Math.Clamp(rawDotBase.X, safeMin.X + 4f, safeMax.X - 4f),
                 Math.Clamp(rawDotBase.Y, safeMin.Y + 4f, safeMax.Y - 4f));
-            Vector2 pillTail = new(
-                Math.Clamp(dotBase.X, ThoughtRect.Position.X + 14f, ThoughtRect.End.X - 14f),
-                ThoughtRect.End.Y + 2f);
+            if (_thoughtIsSpeech)
+            {
+                _hasDots = false;
+                float margin = MathF.Min(16f, ThoughtRect.Size.X * 0.35f);
+                _tailBaseX = Math.Clamp(dotBase.X, ThoughtRect.Position.X + margin, ThoughtRect.End.X - margin);
+                _tailTip = dotBase;
+                _hasTail = _tailTip.Y > ThoughtRect.End.Y + 3f;
+            }
+            else
+            {
+                _hasTail = false;
+                Vector2 pillTail = new(
+                    Math.Clamp(dotBase.X, ThoughtRect.Position.X + 14f, ThoughtRect.End.X - 14f),
+                    ThoughtRect.End.Y + 2f);
 
-            _dot1Radius = 3.2f;
-            _dot2Radius = 5.0f;
-            _dot1Center = dotBase.Lerp(pillTail, 0.28f);
-            _dot2Center = dotBase.Lerp(pillTail, 0.64f);
-            _dot1Center = new Vector2(
-                Math.Clamp(_dot1Center.X, safeMin.X + _dot1Radius, safeMax.X - _dot1Radius),
-                Math.Clamp(_dot1Center.Y, safeMin.Y + _dot1Radius, safeMax.Y - _dot1Radius));
-            _dot2Center = new Vector2(
-                Math.Clamp(_dot2Center.X, safeMin.X + _dot2Radius, safeMax.X - _dot2Radius),
-                Math.Clamp(_dot2Center.Y, safeMin.Y + _dot2Radius, safeMax.Y - _dot2Radius));
-            _hasDots = _dot1Center.DistanceTo(_dot2Center) > 4f;
+                _dot1Radius = 3.2f;
+                _dot2Radius = 5.0f;
+                _dot1Center = dotBase.Lerp(pillTail, 0.28f);
+                _dot2Center = dotBase.Lerp(pillTail, 0.64f);
+                _dot1Center = new Vector2(
+                    Math.Clamp(_dot1Center.X, safeMin.X + _dot1Radius, safeMax.X - _dot1Radius),
+                    Math.Clamp(_dot1Center.Y, safeMin.Y + _dot1Radius, safeMax.Y - _dot1Radius));
+                _dot2Center = new Vector2(
+                    Math.Clamp(_dot2Center.X, safeMin.X + _dot2Radius, safeMax.X - _dot2Radius),
+                    Math.Clamp(_dot2Center.Y, safeMin.Y + _dot2Radius, safeMax.Y - _dot2Radius));
+                _hasDots = _dot1Center.DistanceTo(_dot2Center) > 4f;
+            }
         }
         else
         {
             _hasDots = false;
+            _hasTail = false;
         }
     }
 
@@ -337,6 +380,13 @@ public partial class EditorOverlays : CanvasLayer
         private readonly EditorOverlays _owner;
         private readonly StyleBoxFlat _pillStyle;
         private readonly StyleBoxFlat _tooltipStyle;
+        private readonly Vector2[] _tailPts = new Vector2[3];
+        private readonly Color[] _tailCols =
+        {
+            Color.Color8(0xf4, 0xf2, 0xea, 0xef),
+            Color.Color8(0xf4, 0xf2, 0xea, 0xef),
+            Color.Color8(0xf4, 0xf2, 0xea, 0xef),
+        };
 
         public OverlayCanvas(EditorOverlays owner)
         {
@@ -375,7 +425,7 @@ public partial class EditorOverlays : CanvasLayer
 
             if (_owner.ThoughtVisible && !string.IsNullOrEmpty(_owner.ActiveThoughtText))
             {
-                if (_owner._hasDots)
+                if (!_owner._thoughtIsSpeech && _owner._hasDots)
                 {
                     var fill = Color.Color8(0xf4, 0xf2, 0xea, 0xef);
                     var border = Color.Color8(0x28, 0x2c, 0x34, 0xff);
@@ -386,6 +436,22 @@ public partial class EditorOverlays : CanvasLayer
                 }
 
                 DrawStyleBox(_pillStyle, _owner.ThoughtRect);
+
+                if (_owner._thoughtIsSpeech && _owner._hasTail)
+                {
+                    var border = Color.Color8(0x28, 0x2c, 0x34, 0xff);
+                    float baseY = _owner.ThoughtRect.End.Y - 2f;
+                    var pLeft = new Vector2(_owner._tailBaseX - 6f, baseY);
+                    var pRight = new Vector2(_owner._tailBaseX + 6f, baseY);
+                    var tip = _owner._tailTip;
+                    _tailPts[0] = pLeft;
+                    _tailPts[1] = pRight;
+                    _tailPts[2] = tip;
+                    DrawPolygon(_tailPts, _tailCols);
+                    DrawLine(pLeft, tip, border, 2f, antialiased: true);
+                    DrawLine(pRight, tip, border, 2f, antialiased: true);
+                }
+
                 if (font is not null)
                 {
                     float textWidth = MathF.Max(20f, _owner.ThoughtRect.Size.X - ThoughtPadX * 2f);

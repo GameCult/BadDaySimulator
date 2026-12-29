@@ -212,6 +212,9 @@ public sealed class EditorUiState
     [Key(118)] public PipItem[] PinnedBloodLossPips { get; set; } = Array.Empty<PipItem>();
     [Key(119)] public string PinnedBloodLossValue { get; set; } = "0.00";
     [Key(120)] public bool ToolClottingActive { get; set; }
+    [Key(121)] public bool DeathPopupVisible { get; set; }
+    [Key(122)] public string DeathPopupTitle { get; set; } = string.Empty;
+    [Key(123)] public string DeathPopupCause { get; set; } = string.Empty;
 
     public ulong ComputeFingerprint()
     {
@@ -370,6 +373,9 @@ public sealed class EditorUiState
         fp.Add(PinnedConsciousnessValue);
         fp.Add(PinnedBloodLossPips.Length);
         fp.Add(PinnedBloodLossValue);
+        fp.Add(DeathPopupVisible);
+        fp.Add(DeathPopupTitle);
+        fp.Add(DeathPopupCause);
         return fp.Value;
     }
 
