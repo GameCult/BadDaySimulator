@@ -191,7 +191,7 @@ internal static class GroundedBalance
     private const float GetUpMaxStartPelvisY = 0.72f;
     private const float GetUpMaxStartSpeedSq = 0.85f * 0.85f;
     private const int GetUpSettleTicks = 90;
-    private const int GetUpAirborneGraceTicks = 12;
+    private const int GetUpAirborneGraceTicks = 36;
     private const int GetUpRollTuckTicks = 60;
     private const int MaxRollTuckTicks = 150;
     private const int GetUpUntuckTicks = 75;
@@ -199,7 +199,7 @@ internal static class GroundedBalance
     private const int MaxPushUpTicks = 480;
     private const float RollTuckPelvisOffsetY = 0.52f;
     private const float RollTuckMaxUpForce = 600f;
-    private const float RollTuckMaxRiseVy = 1.05f;
+    private const float RollTuckMaxRiseVy = 0.70f;
     private const float RollTuckHipPitchX = -0.90f;
     private const float RollTuckKneeFlex = 1.65f;
     private const float RollTuckAnklePitch = -0.50f;
@@ -1278,14 +1278,14 @@ internal static class GroundedBalance
             float targetPelvisY = state.RestSupportY + RollTuckPelvisOffsetY;
             float rawUp = PelvisVerticalKp * (targetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
             float upScale = authority * ease;
-            float rollRiseVelScale = Math.Clamp((RollTuckMaxRiseVy + 0.10f - pelvisVy) / 0.35f, 0f, 1f);
+            float rollRiseVelScale = Math.Clamp((RollTuckMaxRiseVy - pelvisVy) / 0.35f, 0f, 1f);
             if (rawUp > 0f && rollRiseVelScale > 0f)
             {
                 float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale) * rollRiseVelScale;
                 view.ForceY[pelvisLane] += upForce * 0.25f;
                 view.ForceY[torsoLane] += upForce * 0.75f;
             }
-            else if (pelvisVy > RollTuckMaxRiseVy && (touchL || touchR || bodySupport))
+            if (pelvisVy > RollTuckMaxRiseVy && (touchL || touchR || bodySupport))
             {
                 float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - RollTuckMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
                 view.ForceY[pelvisLane] += dampForce * 0.25f;
@@ -1336,7 +1336,7 @@ internal static class GroundedBalance
         // Advance leg extension smoothly while upward velocity stays below the rise cap,
         // so prone knee/hip extension cannot catapult Fella off the floor before handoff.
         float tiltGate = Math.Clamp((65f - pTiltDeg) / 35f, 0.20f, 1f);
-        float velGate = Math.Clamp((PushUpMaxRiseVy - pelvisVy) / 0.55f, 0f, 1f);
+        float velGate = Math.Clamp((PushUpMaxRiseVy - pelvisVy) / 0.55f, bodySupport ? 0f : 0.40f, 1f);
         state.RiseBlend = Math.Clamp(state.RiseBlend + (1f / 95f) * tiltGate * velGate, 0f, 1f);
         float legEase = state.RiseBlend * state.RiseBlend * (3f - 2f * state.RiseBlend);
         PlanCrouchOrRiseLegs(

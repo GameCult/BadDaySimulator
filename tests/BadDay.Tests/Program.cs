@@ -6844,6 +6844,7 @@ public static class Program
                 float maxVy = 0f;
                 int rollTuckAborts = 0;
                 int untuckTicks = 0;
+                int nonThrashUntucks = 0;
                 var prevMode = bal.Mode;
 
                 for (int t = 0; t < maxTicksAfterStart + 600; t++)
@@ -6853,6 +6854,9 @@ public static class Program
                     if (bal.Mode == BalanceMode.Untuck)
                     {
                         untuckTicks++;
+                        if (prevMode != BalanceMode.Untuck &&
+                            st.GoalId != OfficeBrain.ThrashId && st.GoalId != OfficeBrain.PainThrashId && st.GoalId != "air-thrash")
+                            nonThrashUntucks++;
                         if (prevMode == BalanceMode.RollTuck) rollTuckAborts++;
                     }
                     prevMode = bal.Mode;
@@ -6876,12 +6880,14 @@ public static class Program
                 var endSt = s.GetFellaState(fella)!.Value;
                 var (endPTilt, _, _) = MeasureTilts(s, fella);
                 int postWake = stoodTick >= 0 && awakeTick >= 0 ? Math.Max(0, stoodTick - awakeTick) : -1;
-                Console.WriteLine($"  p17 {label}: stoodTick={stoodTick}, postWake={postWake}, maxVy={maxVy:F3}, rollTuckAborts={rollTuckAborts}, untuckTicks={untuckTicks}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, pain={endSt.Pain:F3}");
+                Console.WriteLine($"  p17 {label}: stoodTick={stoodTick}, postWake={postWake}, maxVy={maxVy:F3}, rollTuckAborts={rollTuckAborts}, untuckTicks={untuckTicks}, nonThrashUntucks={nonThrashUntucks}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, pain={endSt.Pain:F3}");
                 Check(stoodTick >= 0 && postWake >= 0 && postWake < maxTicksAfterStart,
                     $"{label}: failed to stand in < {maxTicksAfterStart} ticks post-wake (stoodTick={stoodTick}, postWake={postWake}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, goal={endSt.GoalId})");
                 Check(maxVy <= 2.0f, $"{label}: exceeded MaxGroundedPelvisVy (maxVy={maxVy:F3})");
                 if (!allowUntuck)
-                    Check(rollTuckAborts == 0, $"{label}: RollTuck self-aborted {rollTuckAborts} times");
+                    Check(rollTuckAborts == 0 && untuckTicks == 0, $"{label}: self-aborted via Untuck (rollTuckAborts={rollTuckAborts}, untuckTicks={untuckTicks})");
+                else
+                    Check(nonThrashUntucks == 0, $"{label}: non-thrash self-aborted via Untuck (nonThrashUntucks={nonThrashUntucks}, untuckTicks={untuckTicks})");
                 Check(endSt.Pelvis.Y >= 0.90f && endPTilt < 25f, $"{label}: did not remain upright (endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1})");
             }
 
@@ -6901,7 +6907,7 @@ public static class Program
                 s.Play();
                 // Wait until landed before measuring post-wake standup
                 for (int t = 0; t < 180; t++) s.Step();
-                VerifyRecovery(label, s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: true);
+                VerifyRecovery(label, s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: label == "drop-upside-down-1.5m");
             }
 
             // 2. Crate-edge + tilted static platform (OBB DetectSupport)
@@ -6912,7 +6918,7 @@ public static class Program
                 s.SpawnProp(SandboxPropShape.Box, (0f, 0.25f, 0.35f), (0.35f, 0.25f, 0.35f), density: 400f, frozen: false);
                 s.Play();
                 for (int t = 0; t < 90; t++) s.Step();
-                VerifyRecovery("crate-edge", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+                VerifyRecovery("crate-edge", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: false);
             }
             {
                 using var s = new SandboxSession();
@@ -6924,7 +6930,30 @@ public static class Program
                 s.SetEntityTransform(fella, (0f, 0.85f, 0f), (-s45, 0f, 0f, c45));
                 s.Play();
                 for (int t = 0; t < 90; t++) s.Step();
-                VerifyRecovery("tilted-platform-18deg", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+                VerifyRecovery("tilted-platform-18deg", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: false);
+            }
+            {
+                using var s = new SandboxSession();
+                float t14 = 14f * MathF.PI / 180f;
+                float st = MathF.Sin(t14 * 0.5f), ct = MathF.Cos(t14 * 0.5f);
+                // 2-axis 14deg X + 14deg Z platform -> slides/rolls off edge to floor and recovers
+                var platRot = (st * ct, -st * st, ct * st, ct * ct);
+                var plat = s.SpawnProp(SandboxPropShape.Box, (0f, 0.45f, 0f), (0.65f, 0.12f, 0.65f), density: 1000f, frozen: true);
+                s.SetEntityTransform(plat, (0f, 0.45f, 0f), platRot);
+                var fella = s.SpawnFella((-0.52f, 0.85f, 0.52f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (-0.52f, 0.85f, 0.52f), (-s45, 0f, 0f, c45));
+                s.Play();
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var fbal = (FellaBalanceState)args[1]!.GetType().GetField("Balance")!.GetValue(args[1]!)!;
+                // Wait until Fella has fallen onto the floor and settled out of any airborne Untuck before measuring floor recovery
+                for (int t = 0; t < 360; t++)
+                {
+                    s.Step();
+                    if (t >= 180 && s.GetFellaState(fella)!.Value.Pelvis.Y < 0.30f && fbal.Mode != BalanceMode.Untuck) break;
+                }
+                VerifyRecovery("tilted-platform-2axis-14deg", s, fella, pelvis, maxTicksAfterStart: 1200, allowUntuck: false);
             }
 
             // 3. Crate knockback across Office & Passive (verifies PainDecay=0.25 prevents 16-20s thrash lock)
@@ -6944,7 +6973,7 @@ public static class Program
                 }
                 s.EndGrab();
                 for (int t = 0; t < 120; t++) s.Step();
-                VerifyRecovery($"crate-knockback-{brain}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+                VerifyRecovery($"crate-knockback-{brain}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: false);
             }
 
             // 4. Head + Foot poke knockdown
@@ -6957,7 +6986,7 @@ public static class Program
                 s.Poke(fella, footL, PartPose(s, fella, footL).Pos, new BodyPoint(0f, 40f, 160f));
                 for (int t = 0; t < 120; t++) s.Step();
                 Check(s.GetFellaState(fella)!.Value.Pelvis.Y < 0.75f, "head+foot poke did not knock Fella down");
-                VerifyRecovery("head+foot-poke", s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: true);
+                VerifyRecovery("head+foot-poke", s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: false);
             }
 
             // 5. PainBoxChamber release@0 & release@600 and Office release@0 & release@600
@@ -6978,7 +7007,7 @@ public static class Program
                         if (ent.Kind == SandboxEntityKind.PainBox)
                             s.SetPainBoxIntensity(ent.Id, 0.0);
                     }
-                    VerifyRecovery($"{brain}-release@{releaseTick}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+                    VerifyRecovery($"{brain}-release@{releaseTick}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: false);
                 }
             }
         }),
