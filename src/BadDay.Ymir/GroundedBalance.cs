@@ -30,6 +30,7 @@ internal sealed class FellaBalanceState
     public int PhaseTicks;
     public float RestSupportY;
     public float RollSign;
+    public float NextRollSign;
     public float RiseBlend;
     public float TuckScale;
 
@@ -48,6 +49,7 @@ internal sealed class FellaBalanceState
         PhaseTicks = 0;
         RestSupportY = 0f;
         RollSign = 1f;
+        NextRollSign = 1f;
         RiseBlend = 0f;
         TuckScale = 0f;
     }
@@ -197,6 +199,7 @@ internal static class GroundedBalance
     private const int MaxPushUpTicks = 480;
     private const float RollTuckPelvisOffsetY = 0.52f;
     private const float RollTuckMaxUpForce = 600f;
+    private const float RollTuckMaxRiseVy = 1.05f;
     private const float RollTuckHipPitchX = -0.90f;
     private const float RollTuckKneeFlex = 1.65f;
     private const float RollTuckAnklePitch = -0.50f;
@@ -764,11 +767,45 @@ internal static class GroundedBalance
             }
 
             float candSupportY;
-            if (otherKind == Box3DSoaKind.StaticBox || otherKind == Box3DSoaKind.Box)
+            if (otherKind == Box3DSoaKind.StaticBox)
             {
                 float boxTop = otherY + view.Size1[otherLane];
                 if (boxTop > partY + 0.05f) continue;
                 candSupportY = boxTop;
+            }
+            else if (otherKind == Box3DSoaKind.Box)
+            {
+                var q = new Quat(view.RotationX[otherLane], view.RotationY[otherLane], view.RotationZ[otherLane], view.RotationW[otherLane]);
+                q.Rotate(1f, 0f, 0f, out float u0x, out float u0y, out float u0z);
+                q.Rotate(0f, 1f, 0f, out float u1x, out float u1y, out float u1z);
+                q.Rotate(0f, 0f, 1f, out float u2x, out float u2y, out float u2z);
+                float ex = view.Size0[otherLane], ey = view.Size1[otherLane], ez = view.Size2[otherLane];
+                float boxTop = otherY + MathF.Abs(u0y) * ex + MathF.Abs(u1y) * ey + MathF.Abs(u2y) * ez;
+                float nx, ny, nz, en;
+                float a0 = MathF.Abs(u0y), a1 = MathF.Abs(u1y), a2 = MathF.Abs(u2y);
+                if (a1 >= a0 && a1 >= a2)
+                {
+                    float s = u1y >= 0f ? 1f : -1f;
+                    nx = u1x * s; ny = u1y * s; nz = u1z * s; en = ey;
+                }
+                else if (a0 >= a2)
+                {
+                    float s = u0y >= 0f ? 1f : -1f;
+                    nx = u0x * s; ny = u0y * s; nz = u0z * s; en = ex;
+                }
+                else
+                {
+                    float s = u2y >= 0f ? 1f : -1f;
+                    nx = u2x * s; ny = u2y * s; nz = u2z * s; en = ez;
+                }
+                float partX = view.PositionX[selfLane];
+                float partZ = view.PositionZ[selfLane];
+                float otherX = view.PositionX[otherLane];
+                float otherZ = view.PositionZ[otherLane];
+                float planeTop = otherY + (en - (partX - otherX) * nx - (partZ - otherZ) * nz) / MathF.Max(ny, 0.1f);
+                float supportTop = MathF.Min(boxTop, planeTop);
+                if (supportTop > partY + 0.05f) continue;
+                candSupportY = supportTop;
             }
             else if (otherKind == Box3DSoaKind.Sphere || otherKind == Box3DSoaKind.Capsule)
             {
@@ -1093,7 +1130,11 @@ internal static class GroundedBalance
             strengths,
             targets);
         if (state.PhaseTicks >= GetUpUntuckTicks)
+        {
+            float nextRollSign = state.NextRollSign;
             state.Reset();
+            state.NextRollSign = nextRollSign;
+        }
     }
 
     private static void TransitionToStanding(FellaBalanceState state, float footSupportY)
@@ -1105,6 +1146,7 @@ internal static class GroundedBalance
         state.SwingLeg = -1;
         state.StepTimer = 0;
         state.CooldownTicks = 0;
+        state.NextRollSign = 1f;
         state.TuckScale = 0f;
     }
 
@@ -1197,15 +1239,14 @@ internal static class GroundedBalance
             {
                 state.PhaseTicks++;
             }
-            else
+            else if (state.PhaseTicks > 0)
             {
-                state.PhaseTicks = 0;
+                state.PhaseTicks = Math.Max(0, state.PhaseTicks - 2);
             }
 
             if (state.PhaseTicks >= GetUpSettleTicks)
             {
-                pelvisQ.Rotate(1f, 0f, 0f, out _, out float pRightY, out _);
-                state.RollSign = pRightY >= 0f ? 1f : -1f;
+                state.RollSign = state.NextRollSign;
                 state.Mode = BalanceMode.RollTuck;
                 state.PhaseTicks = 0;
                 state.TuckScale = 0f;
@@ -1236,12 +1277,19 @@ internal static class GroundedBalance
 
             float targetPelvisY = state.RestSupportY + RollTuckPelvisOffsetY;
             float rawUp = PelvisVerticalKp * (targetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
-            if (rawUp > 0f)
+            float upScale = authority * ease;
+            float rollRiseVelScale = Math.Clamp((RollTuckMaxRiseVy + 0.10f - pelvisVy) / 0.35f, 0f, 1f);
+            if (rawUp > 0f && rollRiseVelScale > 0f)
             {
-                float upScale = authority * ease;
-                float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale);
+                float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale) * rollRiseVelScale;
                 view.ForceY[pelvisLane] += upForce * 0.25f;
                 view.ForceY[torsoLane] += upForce * 0.75f;
+            }
+            else if (pelvisVy > RollTuckMaxRiseVy && (touchL || touchR || bodySupport))
+            {
+                float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - RollTuckMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
+                view.ForceY[pelvisLane] += dampForce * 0.25f;
+                view.ForceY[torsoLane] += dampForce * 0.75f;
             }
 
             float rollScale = authority * ease;
@@ -1257,6 +1305,7 @@ internal static class GroundedBalance
             }
             else if (state.PhaseTicks >= MaxRollTuckTicks)
             {
+                state.NextRollSign = -state.RollSign;
                 state.Mode = BalanceMode.Untuck;
                 state.PhaseTicks = 0;
             }

@@ -28,12 +28,13 @@ public sealed record TouchParameters
     public double PullPainForceBase { get; init; } = 2800.0;
     public double PullPainForceScale { get; init; } = 4000.0;
     public double PullTearForceBase { get; init; } = 6000.0;
-    public double TearSeverityPerNewtonSecond { get; init; } = 0.10;
+    public double TearSeverityPerNewtonSecond { get; init; } = 0.22;
 
     public double ThumbFingersMultiplier { get; init; } = 0.5;
+    public double WristMultiplier { get; init; } = 0.467;
     public double WristAnkleMultiplier { get; init; } = 1.0;
     public double ElbowKneeMultiplier { get; init; } = 1.4;
-    public double ShoulderNeckMultiplier { get; init; } = 1.55;
+    public double ShoulderNeckMultiplier { get; init; } = 1.38;
     public double NeckMultiplier { get; init; } = 1.70;
     public double HipMultiplier { get; init; } = 1.55;
     public double SpineMultiplier { get; init; } = 2.8;
@@ -71,7 +72,8 @@ public sealed record TouchParameters
     public double JointTearMultiplier(string label) => label switch
     {
         "Thumb" or "Fingers" => ThumbFingersMultiplier,
-        "Wrist" or "Ankle" => WristAnkleMultiplier,
+        "Wrist" => WristMultiplier,
+        "Ankle" => WristAnkleMultiplier,
         "Elbow" or "Knee" => ElbowKneeMultiplier,
         "Neck" => NeckMultiplier,
         "Hip" => HipMultiplier,

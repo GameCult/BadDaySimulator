@@ -60,7 +60,8 @@ public readonly record struct SandboxFellaState(
     double Horny = 0.0,
     double Analgesia = 0.0,
     double Clotting = 0.0,
-    bool PainGuarding = false);
+    bool PainGuarding = false,
+    bool Stroking = false);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -166,7 +167,7 @@ public sealed class SandboxSession : IDisposable
     private readonly Box3DSoaBodyHandle _grabAnchor;
     private readonly PhysiologyPlan _physiologyPlan;
     private readonly int[] _stackOf;
-    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex, _clottingIndex;
+    private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex, _clottingIndex, _strokeIndex;
     private readonly int _pelvisPart, _torsoPart, _headPart, _neckJoint, _headSense, _handLSense, _handRSense;
     private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
@@ -207,6 +208,7 @@ public sealed class SandboxSession : IDisposable
 
     private Box3DSoaJointHandle? _grabJoint;
     private string? _grabEntityId;
+    private int _grabPartIndex = -1;
     private BodyPoint _grabTarget;
     private BodyPoint _grabAnchorOffset;
 
@@ -259,6 +261,7 @@ public sealed class SandboxSession : IDisposable
             _tearIndex = _physiologyPlan.AfflictionIndex("Tear");
             _analgesiaIndex = _physiologyPlan.AfflictionIndex("Analgesia");
             _clottingIndex = _physiologyPlan.AfflictionIndex("Clotting");
+            _strokeIndex = _physiologyPlan.AfflictionIndex("Stroke");
             _pelvisPart = plan.PartIndex("Pelvis");
             _torsoPart = plan.PartIndex("Torso");
             _headPart = plan.PartIndex("Head");
@@ -1241,18 +1244,35 @@ public sealed class SandboxSession : IDisposable
         if (_world.FreeJointSlots < 1) throw new InvalidOperationException("No free joint slots available for grab.");
 
         int targetLane = ResolveDynamicBodyLane(entityId, partIndex);
-        float resolvedMaxForce = maxForce ?? Math.Clamp(ComputeConnectedDynamicMass(targetLane) * GrabAccelBudget, MinGrabForce, MaxGrabForce);
         var v = _world.View;
+        FellaState? grabFella = null;
+        bool isFella = partIndex >= 0 && _fellas.TryGetValue(entityId, out grabFella);
+        bool isSeveredPart = isFella && grabFella!.Physiology.IsPartSevered(partIndex);
+        float resolvedStiffness = stiffness == DefaultGrabStiffness && isFella && !isSeveredPart
+            ? Math.Clamp(DefaultGrabStiffness * MathF.Sqrt(0.85f / MathF.Max(v.Mass[targetLane], 0.15f)), DefaultGrabStiffness, 56f)
+            : stiffness;
+        float resolvedMaxForce;
+        if (maxForce.HasValue)
+        {
+            resolvedMaxForce = maxForce.Value;
+        }
+        else
+        {
+            float connectedMass = ComputeConnectedDynamicMass(targetLane);
+            float minFloor = isFella && !isSeveredPart ? 11250f : (isSeveredPart ? 30f : MinGrabForce);
+            resolvedMaxForce = Math.Clamp(connectedMass * GrabAccelBudget, minFloor, MaxGrabForce);
+        }
         int anchorLane = _grabAnchor.Lane;
         float ax = v.PositionX[anchorLane], ay = v.PositionY[anchorLane], az = v.PositionZ[anchorLane];
         _grabAnchorOffset = new BodyPoint(ax - worldPoint.X, ay - worldPoint.Y, az - worldPoint.Z);
         _grabTarget = worldPoint;
         _grabEntityId = entityId;
+        _grabPartIndex = partIndex;
         _grabJoint = _world.AddMotorJoint(
             anchorLane,
             targetLane,
             (worldPoint.X, worldPoint.Y, worldPoint.Z),
-            (stiffness, damping, resolvedMaxForce),
+            (resolvedStiffness, damping, resolvedMaxForce),
             (0f, 0f, 0f));
     }
 
@@ -1272,6 +1292,7 @@ public sealed class SandboxSession : IDisposable
             _grabJoint = null;
         }
         _grabEntityId = null;
+        _grabPartIndex = -1;
     }
 
     public void Poke(string entityId, int partIndex, BodyPoint worldPoint, BodyPoint impulse)
@@ -1313,13 +1334,19 @@ public sealed class SandboxSession : IDisposable
         return fella.Physiology.AfflictRecycling(_analgesiaIndex, _pelvisPart, 0, 1.0);
     }
 
-    public bool InjectClotting(string entityId)
+    public bool InjectClotting(string entityId) => InjectClotting(entityId, out _);
+
+    public bool InjectClotting(string entityId, out bool causedStroke)
     {
+        causedStroke = false;
         Live();
         if (Mode != SandboxMode.Play) return false;
         if (!_fellas.TryGetValue(entityId, out var fella)) return false;
         if (fella.Physiology.Dead) return false;
-        return fella.Physiology.AfflictRecycling(_clottingIndex, _pelvisPart, 0, 1.0);
+        if (fella.Physiology.HasActiveBleed)
+            return fella.Physiology.AfflictRecycling(_clottingIndex, _pelvisPart, 0, 1.0);
+        causedStroke = fella.Physiology.AfflictRecycling(_strokeIndex, _headPart, 0, 1.0);
+        return causedStroke;
     }
 
     public bool InjectHorny(string entityId)
@@ -1423,7 +1450,8 @@ public sealed class SandboxSession : IDisposable
             Horny: p.Dead ? 0.0 : fella.Touch.Horny,
             Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0),
             Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0),
-            PainGuarding: d.PainGuarding);
+            PainGuarding: d.PainGuarding,
+            Stroking: p.Dead ? false : p.HasAffliction(_strokeIndex));
     }
 
     internal int FellaPhysiologyRefused(string id)
@@ -1534,6 +1562,15 @@ public sealed class SandboxSession : IDisposable
                 var jd = SeatedPuppet.Plan.Joints[_severScratch[si]];
                 string jointLabel = jd.Side == Side.Center ? jd.Label : $"{jd.Label}.{jd.Side}";
                 _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, TickEvents.None, $"{fella.Def.Id}:{jointLabel}"));
+            }
+            if (severedCount > 0 &&
+                _grabJoint is not null &&
+                _grabPartIndex >= 0 &&
+                string.Equals(_grabEntityId, fella.Def.Id, StringComparison.Ordinal) &&
+                fella.Physiology.IsPartSevered(_grabPartIndex))
+            {
+                // Release grab immediately when the held limb severs so the pull spring never catapults a detached 0.2 kg hand into blood drops.
+                EndGrab();
             }
 
             double taken = fella.Ragdoll.TakeDrawn(fella.Physiology.DrawnPooled);
@@ -1927,7 +1964,7 @@ public sealed class SandboxSession : IDisposable
                     plan.SensePoints.Count,
                     sp.Nerve,
                     sp.Reflex,
-                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4 },
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4, PainDecay = 0.25 },
                     OfficeBrain.Build(sp, OfficeBody.Poses),
                     sp.Character.Senses with { Gain = sp.Character.Senses.Gain * gainTrait },
                     _headSense,
@@ -2058,7 +2095,7 @@ public sealed class SandboxSession : IDisposable
                     plan.SensePoints.Count,
                     sp.Nerve with { Gain = sp.Nerve.Gain * gainTrait },
                     sp.Reflex,
-                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4 },
+                    sp.Drive with { DrainTrait = sp.Drive.DrainTrait * drainTrait, ZeroSnapEpsilon = 1e-4, PainDecay = 0.25 },
                     passiveBrain,
                     senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
                     senseRegion: _headSense,

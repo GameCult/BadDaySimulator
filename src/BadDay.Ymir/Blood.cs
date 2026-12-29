@@ -544,7 +544,10 @@ public sealed class Blood
                 ref var w = ref _points[(_cursor + k) % _pointCount];
                 if (w.Volume < _dropVolume) continue;
 
+                const float MaxSpawnSpeed = 10.0f;
                 int lane = w.Owner.BodyLane(w.Part);
+                float bvx = v.VelocityX[lane], bvy = v.VelocityY[lane], bvz = v.VelocityZ[lane];
+                if (bvx * bvx + bvy * bvy + bvz * bvz > MaxSpawnSpeed * MaxSpawnSpeed) continue;
                 var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
                 q.Rotate(w.Px, w.Py, w.Pz, out var px, out var py, out var pz);
                 q.Rotate(w.Nx, w.Ny, w.Nz, out var nx, out var ny, out var nz);
@@ -582,7 +585,6 @@ public sealed class Blood
                 if (w.Expel) Expelled += _dropVolume;
                 any = true;
                 const float MaxTangentialSpeed = 4.0f;
-                const float MaxSpawnSpeed = 10.0f;
                 float wx = v.AngularVelocityX[lane], wy = v.AngularVelocityY[lane], wz = v.AngularVelocityZ[lane];
                 float rvx = wy * pz - wz * py;
                 float rvy = wz * px - wx * pz;
