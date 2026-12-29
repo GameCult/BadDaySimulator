@@ -831,7 +831,9 @@ public static class Program
             Check(plain.Contains("stress (arousal)") && plain.Contains("time_ms kind audio visual interrupt load arousal resolve stress goal"), "no label or header");
             Check(plain.Contains("will broke at"), "seed 1 should break at the default settings");
             var quiet = Run("office", "--seed", "1", "--silence", "printer@0", "--silence", "desk-phone@0");
-            Check(quiet.Split('\n').Count(l => l.Contains(" Silenced ")) == 2, "two --silence options should give two Silenced rows");
+            var silencedLines = quiet.Split('\n').Where(l => l.Contains(" Silenced ")).ToArray();
+            Check(silencedLines.Length == 2, "two --silence options should give two Silenced rows");
+            Check(silencedLines.Any(l => l.EndsWith(" printer")) && silencedLines.Any(l => l.EndsWith(" desk-phone")), "Silenced rows should name the silenced stressor");
             Check(Run("office", "--seed", "1", "--scale", "0").Contains("will held to 180000 ms"), "--scale 0 should be a quiet office");
             Check(Run("office", "--seed", "1", "--pull", "1").Contains("will held to"), "--pull 1 never drains");
             Check(Run("office-sweep", "--seed", "1", "--count", "5").Contains("min resolve of endured runs:"), "no sweep summary");

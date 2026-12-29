@@ -100,7 +100,7 @@ public sealed class StressSession
         if (i < 0) throw new ArgumentException($"unknown stressor '{stressorId}'", nameof(stressorId));
         if (_silenced[i]) return;
         _silenced[i] = true;
-        Log(TickIndex, StressEntryKind.Silenced);
+        Log(TickIndex, StressEntryKind.Silenced, stressorId);
     }
 
     /// <summary>
@@ -167,12 +167,12 @@ public sealed class StressSession
         return -1;
     }
 
-    private void Log(long tick, StressEntryKind kind)
+    private void Log(long tick, StressEntryKind kind, string? stressorId = null)
     {
         var d = Actor.Drive;
         _timeline.Add(new StressEntry(Ms(tick), kind,
             Actor.ChannelStimulus(Channel.Audio), Actor.ChannelStimulus(Channel.Visual), Actor.ChannelStimulus(Channel.Interrupt),
             Actor.Load, d.Arousal, d.Resolve,
-            OfficeBrain.GoalAt(Actor.GoalIndex)));
+            OfficeBrain.GoalAt(Actor.GoalIndex), stressorId));
     }
 }

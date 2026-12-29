@@ -10,7 +10,7 @@ public enum StressEntryKind { Sample, Silenced, WillBroke, GoalChanged, Died }
 /// <summary>One timeline row: end-of-tick state read from the Actor. Audio, Visual and Interrupt are the stimulus that reached the head on each channel.</summary>
 public readonly record struct StressEntry(
     long TimeMs, StressEntryKind Kind, double Audio, double Visual, double Interrupt,
-    double Load, double Arousal, double Resolve, OfficeGoal Goal);
+    double Load, double Arousal, double Resolve, OfficeGoal Goal, string? StressorId = null);
 
 /// <summary>A player's command to silence one stressor from <see cref="AtSeconds"/> on.</summary>
 public readonly record struct SilenceCommand(string StressorId, double AtSeconds);
@@ -46,7 +46,10 @@ public sealed record StressResult(
             {
                 sb.Append(' ').Append(v.ToString("F3", CultureInfo.InvariantCulture));
             }
-            sb.Append(' ').Append(e.Goal).Append('\n');
+            sb.Append(' ').Append(e.Goal);
+            if (e.StressorId != null)
+                sb.Append(' ').Append(e.StressorId);
+            sb.Append('\n');
         }
         return sb.ToString();
     }
