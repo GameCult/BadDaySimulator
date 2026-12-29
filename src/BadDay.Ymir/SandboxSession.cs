@@ -253,7 +253,7 @@ public sealed class SandboxSession : IDisposable
             _blood = new Blood(_world, _bloodParameters);
 
             var plan = SeatedPuppet.Plan;
-            _physiologyPlan = PhysiologyPlans.Humanoid();
+            _physiologyPlan = BuildSandboxPhysiologyPlan();
             _stackOf = _physiologyPlan.Resolve(plan);
             _cutIndex = _physiologyPlan.AfflictionIndex("Cut");
             _bruiseIndex = _physiologyPlan.AfflictionIndex("Bruise");
@@ -1944,6 +1944,29 @@ public sealed class SandboxSession : IDisposable
 
         _fellas.Add(def.Id, state);
         _entityOrder.Add(def.Id);
+    }
+
+    private static PhysiologyPlan BuildSandboxPhysiologyPlan()
+    {
+        // Game-paced respiration constants for BDS sandbox play (Lodur.Core PhysiologyPlans.Humanoid stays untouched for GoldenParityTests).
+        var basePlan = PhysiologyPlans.Humanoid();
+        return new PhysiologyPlan(
+            basePlan.Parts,
+            basePlan.Afflictions,
+            basePlan.OrganismEffects,
+            basePlan.Blood,
+            new RespirationDef(
+                UptakePerSecond: 1.0,
+                BasalUsePerSecond: 0.010,
+                ArousalUse: 0.5,
+                EffortUse: 4.0,
+                BrainSeconds: 4.0,
+                CarbonDioxideRise: 1.0 / 45.0,
+                CarbonDioxideClear: 0.5,
+                UrgeByCarbonDioxide: new[] { (0.5, 0.0), (1.3, 1.0) },
+                UrgeByVentilationDeficit: new[] { (0.5, 0.0), (1.0, 0.75) }),
+            basePlan.Airway,
+            basePlan.AfflictionSlots);
     }
 
     private (Physiology Phys, Actor Actor) CreateFellaMind(SandboxEntityDef def, ulong traitSeed)

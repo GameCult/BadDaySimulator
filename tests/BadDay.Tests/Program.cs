@@ -6174,15 +6174,16 @@ public static class Program
             int head = SeatedPuppet.Plan.PartIndex("Head");
             int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
 
-            // Surface torso cut, throat/larynx airway cut, and severed WristLeft stump
+            // Surface torso cut and severed WristLeft stump first; add throat/larynx airway cut 0.25s before clotting so AirwayBleed is live without pre-drowning the airway.
             var torsoPt = PartPose(s, fella, torso).Pos;
             s.Wound(fella, torso, new BodyPoint(torsoPt.X, torsoPt.Y, torsoPt.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
-            var headPt = PartPose(s, fella, head).Pos;
-            s.Wound(fella, head, new BodyPoint(headPt.X, headPt.Y - 0.075f, headPt.Z + 0.06f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
             var palmPt = PartPose(s, fella, palmL).Pos;
             s.Wound(fella, palmL, palmPt, new BodyPoint(1f, 0f, 0f), new WoundTool(0.01, 140.0));
 
-            for (int t = 0; t < 240; t++) s.Step();
+            for (int t = 0; t < 210; t++) s.Step();
+            var headPt = PartPose(s, fella, head).Pos;
+            s.Wound(fella, head, new BodyPoint(headPt.X, headPt.Y - 0.075f, headPt.Z + 0.06f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+            for (int t = 0; t < 30; t++) s.Step();
             var preClot = s.GetFellaState(fella)!.Value;
             Check(preClot.BloodLoss > 0.01 && preClot.AirwayBleed > 0.0 && preClot.Wounds >= 3 && preClot.Pain > 0.3,
                 $"Expected active surface/airway/stump bleed before clotting (BloodLoss={preClot.BloodLoss:F4}, AirwayBleed={preClot.AirwayBleed:E2}, Wounds={preClot.Wounds}, Pain={preClot.Pain:F3})");
@@ -7329,6 +7330,139 @@ public static class Program
                                 $"{label} dt=36: did not abort out of {targetMode} after grace timer (mode={bal.Mode})");
                     }
                 }
+            }
+        }),
+
+        ("p18 airway timing: neck rope occlusion drives AirHunger>=0.99 <=15s, KO 10-20s, death 25-45s, release recovers, slack/non-neck stay 0", () =>
+        {
+            // 1. High-tension neck tether timing on Passive and Chamber
+            foreach (var kind in new[] { FellaBrainKind.Passive, FellaBrainKind.Chamber })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 1.5f, 0f), kind, restrained: false);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var torsoPos = PartPose(s, fella, torso).Pos;
+                s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    torso,
+                    null,
+                    null,
+                    (torsoPos.X, torsoPos.Y + 0.16f, torsoPos.Z),
+                    anchorB: (torsoPos.X, torsoPos.Y + 1.16f, torsoPos.Z));
+                s.Play();
+
+                double fullOccS = -1.0, airHunger99S = -1.0, koS = -1.0;
+                double maxAir = 0.0;
+                for (int t = 1; t <= 120 * 60 && !s.GetFellaState(fella)!.Value.Dead; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    double sec = t / (double)Hz;
+                    if (st.AirHunger > maxAir) maxAir = st.AirHunger;
+                    if (fullOccS < 0.0 && st.Occlusion >= 0.99) fullOccS = sec;
+                    if (airHunger99S < 0.0 && st.AirHunger >= 0.99) airHunger99S = sec;
+                    if (koS < 0.0 && st.Consciousness <= 0.25) koS = sec;
+                }
+                var finalSt = s.GetFellaState(fella)!.Value;
+                double deathS = s.TickIndex / (double)Hz;
+                Console.WriteLine($"  p18 neck occlusion ({kind}): occ1={fullOccS:F2}s, air99={airHunger99S:F2}s (maxAir={maxAir:F4}), ko={koS:F2}s, dead={finalSt.Dead} at {deathS:F2}s ({finalSt.DeathCause})");
+
+                Check(fullOccS >= 0.0 && fullOccS <= 2.0, $"p18 ({kind}): full occlusion took {fullOccS:F2}s");
+                Check(airHunger99S >= 0.0 && airHunger99S <= 15.0, $"p18 ({kind}): AirHunger>=0.99 took {airHunger99S:F2}s (expected <=15s)");
+                Check(koS >= 10.0 && koS <= 20.0, $"p18 ({kind}): KO (Consciousness<=0.25) at {koS:F2}s (expected 10-20s)");
+                Check(finalSt.Dead && finalSt.DeathCause == Lodur.DeathCause.Consciousness && deathS >= 25.0 && deathS <= 45.0,
+                    $"p18 ({kind}): death={finalSt.Dead} ({finalSt.DeathCause}) at {deathS:F2}s (expected Consciousness in 25-45s)");
+            }
+
+            // 2. Releasing tether after KO but before death clears ExternalOcclusion immediately and recovers AirHunger & Consciousness
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var torsoPos = PartPose(s, fella, torso).Pos;
+                string ropeId = s.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fella,
+                    torso,
+                    null,
+                    null,
+                    (torsoPos.X, torsoPos.Y + 0.16f, torsoPos.Z),
+                    anchorB: (torsoPos.X, torsoPos.Y + 1.16f, torsoPos.Z));
+                s.Play();
+
+                double koAtS = -1.0;
+                for (int t = 1; t <= 120 * 25; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (st.Consciousness <= 0.25)
+                    {
+                        koAtS = t / (double)Hz;
+                        break;
+                    }
+                }
+                Check(koAtS >= 10.0 && koAtS <= 20.0, $"p18 recovery setup: KO at {koAtS:F2}s");
+                var atKo = s.GetFellaState(fella)!.Value;
+                Check(!atKo.Dead && atKo.Occlusion >= 0.99 && atKo.AirHunger >= 0.95,
+                    $"p18 recovery pre-release: dead={atKo.Dead}, occ={atKo.Occlusion:F3}, air={atKo.AirHunger:F3}");
+
+                Check(s.RemoveJoint(ropeId), "p18 recovery: RemoveJoint failed");
+                s.Step();
+                var rightAfter = s.GetFellaState(fella)!.Value;
+                Check(rightAfter.Occlusion == 0.0, $"p18 recovery: Occlusion not cleared immediately after release ({rightAfter.Occlusion:F4})");
+
+                for (int t = 0; t < 120 * 20; t++) s.Step();
+                var recovered = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p18 recovery (released at {koAtS:F2}s): post20s dead={recovered.Dead}, occ={recovered.Occlusion:F4}, air={recovered.AirHunger:F4}, consc={recovered.Consciousness:F4}");
+                Check(!recovered.Dead && recovered.AirHunger < 0.01 && recovered.Consciousness > 0.95,
+                    $"p18 recovery failed: dead={recovered.Dead}, air={recovered.AirHunger:F4}, consc={recovered.Consciousness:F4}");
+            }
+
+            // 3. Slack neck tether and non-neck tether produce 0.0 occlusion and 0.0 AirHunger
+            {
+                using var sSlack = new SandboxSession();
+                var fSlack = sSlack.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                int head = SeatedPuppet.Plan.PartIndex("Head");
+                var headPos = PartPose(sSlack, fSlack, head).Pos;
+                sSlack.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fSlack,
+                    head,
+                    null,
+                    null,
+                    (headPos.X, headPos.Y - 0.05f, headPos.Z),
+                    anchorB: (headPos.X, headPos.Y + 0.5f, headPos.Z),
+                    restLength: 2.0f);
+                sSlack.Play();
+                for (int t = 0; t < 120 * 10; t++) sSlack.Step();
+                var stSlack = sSlack.GetFellaState(fSlack)!.Value;
+                Check(stSlack.Occlusion == 0.0 && stSlack.AirHunger == 0.0,
+                    $"p18 slack tether: occ={stSlack.Occlusion:F4}, air={stSlack.AirHunger:F4}");
+
+                using var sNonNeck = new SandboxSession();
+                var fNonNeck = sNonNeck.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Passive, restrained: false);
+                int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+                var palmPos = PartPose(sNonNeck, fNonNeck, palmL).Pos;
+                sNonNeck.CreateJoint(
+                    SandboxJointKind.Rope,
+                    fNonNeck,
+                    palmL,
+                    null,
+                    null,
+                    (palmPos.X, palmPos.Y, palmPos.Z),
+                    anchorB: (palmPos.X, palmPos.Y + 1.0f, palmPos.Z));
+                sNonNeck.Play();
+                double maxOcc = 0.0, maxAir = 0.0;
+                for (int t = 0; t < 120 * 10; t++)
+                {
+                    sNonNeck.Step();
+                    var st = sNonNeck.GetFellaState(fNonNeck)!.Value;
+                    if (st.Occlusion > maxOcc) maxOcc = st.Occlusion;
+                    if (st.AirHunger > maxAir) maxAir = st.AirHunger;
+                }
+                Check(maxOcc == 0.0 && maxAir == 0.0,
+                    $"p18 non-neck tether: maxOcc={maxOcc:F4}, maxAir={maxAir:F4}");
             }
         }),
     };
