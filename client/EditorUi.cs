@@ -545,7 +545,11 @@ public partial class EditorUi : ThingV2Canvas
             _state.HasPinnedFella = true;
             _state.PinnedFellaName = string.IsNullOrWhiteSpace(pinnedDef.Name) ? pinnedId : pinnedDef.Name;
             string pStatus = pst.Dead ? $"DEAD ({DeathCauseFormatter.Format(in pst)})" : (pst.WillBroken ? "BROKEN" : "Intact");
-            _state.PinnedFellaStatus = $"{pst.GoalId} | {pStatus} | W:{pst.Wounds}";
+            string pWoundParts = FormatWoundedParts(session.FellaPlan, pst.WoundedPartMask);
+            string pWoundText = pWoundParts.Length > 0 ? $"W:{pst.Wounds} ({pWoundParts})" : $"W:{pst.Wounds}";
+            string pSevered = FormatSeveredJoints(session.FellaPlan, pst.SeveredJointMask);
+            string pSeveredText = pSevered.Length > 0 ? $" | Sev: {pSevered}" : string.Empty;
+            _state.PinnedFellaStatus = $"{pst.GoalId} | {pStatus} | {pWoundText}{pSeveredText}";
             _state.PinnedPainPips = EditorUiState.PipsFor(pst.Pain);
             _state.PinnedPainValue = Fmt2(pst.Pain);
             _state.PinnedStrainPips = EditorUiState.PipsFor(pst.Strain);
@@ -600,7 +604,11 @@ public partial class EditorUi : ThingV2Canvas
                     string status = st.Dead ? $"DEAD ({DeathCauseFormatter.Format(in st)})" : (st.WillBroken ? "BROKEN" : "Intact");
                     string analgesiaText = st.Analgesia > 0.01 ? $" | Analgesia: {Fmt2(st.Analgesia)}" : string.Empty;
                     string clottingText = st.Clotting > 0.01 ? $" | Clot: {Fmt2(st.Clotting)}" : string.Empty;
-                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}{clottingText}";
+                    string woundedParts = FormatWoundedParts(session.FellaPlan, st.WoundedPartMask);
+                    string woundedText = woundedParts.Length > 0 ? $" ({woundedParts})" : string.Empty;
+                    string severedJoints = FormatSeveredJoints(session.FellaPlan, st.SeveredJointMask);
+                    string severedText = severedJoints.Length > 0 ? $"\nSevered: {severedJoints}" : string.Empty;
+                    _state.FellaStats = $"Goal: {st.GoalId} | Breaks: {st.Breaks} ({status})\nWounds: {st.Wounds}{woundedText} | BloodLoss: {Fmt2(st.BloodLoss)}{analgesiaText}\nAirway: Liq={Fmt2(st.AirwayLiquid)} Occ={Fmt2(st.Occlusion)}{clottingText}{severedText}";
                     _state.CanReleaseRestraints = st.Restrained;
 
                     if (session.Mode != SandboxMode.Edit)
@@ -2249,6 +2257,39 @@ public partial class EditorUi : ThingV2Canvas
     }
 
     private static string Fmt2(double v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+
+    private static string FormatLabelSide(string label, Lodur.Side side) =>
+        side == Lodur.Side.Center ? label : $"{label}.{side}";
+
+    private static string FormatWoundedParts(BodyPlan plan, ulong mask)
+    {
+        if (mask == 0UL) return string.Empty;
+        var sb = new System.Text.StringBuilder();
+        int count = Math.Min(plan.Parts.Count, 64);
+        for (int i = 0; i < count; i++)
+        {
+            if ((mask & (1UL << i)) == 0UL) continue;
+            if (sb.Length > 0) sb.Append(", ");
+            var part = plan.Parts[i];
+            sb.Append(FormatLabelSide(part.Label, part.Side));
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatSeveredJoints(BodyPlan plan, uint mask)
+    {
+        if (mask == 0u) return string.Empty;
+        var sb = new System.Text.StringBuilder();
+        int count = Math.Min(plan.Joints.Count, 32);
+        for (int i = 0; i < count; i++)
+        {
+            if ((mask & (1u << i)) == 0u) continue;
+            if (sb.Length > 0) sb.Append(", ");
+            var joint = plan.Joints[i];
+            sb.Append(FormatLabelSide(joint.Label, joint.Side));
+        }
+        return sb.ToString();
+    }
 
     private static bool TryParseFloat(string text, out float value) =>
         float.TryParse(text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);

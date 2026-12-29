@@ -1106,8 +1106,9 @@ public partial class EditorSmoke : Godot.Node
         await Frames(2);
         Check(audio.IsAmbientPlaying(audId), "Audio emitter did not play in Play mode");
         Check(!audio.IsAmbientPlaying(visId), "Visual emitter spawned an ambient audio slot");
-        Check(_editor.Markers.VisualParticleCount(visId) == 16,
-            $"Visual emitter particle count={_editor.Markers.VisualParticleCount(visId)}, expected 16");
+        int visSparks = _editor.Markers.VisualParticleCount(visId);
+        Check(visSparks >= 14 && visSparks <= 16,
+            $"Visual emitter particle count={visSparks}, expected 14..16 (intensity=0.8 with 0.1 jitter)");
         Check(_editor.Markers.SpotEnergy > 0f, $"Visual emitter SpotEnergy should be > 0 in Play, got {_editor.Markers.SpotEnergy}");
         var headPos = session.GetFellaState(fellaId)!.Value.Head;
         var expectedAim = (new Vector3(headPos.X, headPos.Y, headPos.Z) - new Vector3(0f, 1.9f, 1.2f)).Normalized();
@@ -1905,9 +1906,22 @@ public partial class EditorSmoke : Godot.Node
         await Frames(2);
         Check(!ui.CurrentState.DeathPopupVisible, "Reset did not keep DeathPopup hidden");
 
-        // 3. Neck slice death popup shows Fatal Tissue Trauma and resets cleanly
+        // 3. Neck slice death popup shows Fatal Tissue Trauma, UI surfaces wounded parts + severed joints, and resets cleanly
+        _editor.SelectEntity(fella);
+        InvokeCmd(ui, "cmd.inspector.toggle_pin");
+        await Frames(1);
+        Check(ui.CurrentState.FellaStats.Contains("Wounds: 0") && !ui.CurrentState.FellaStats.Contains("Severed:") &&
+              !ui.CurrentState.PinnedFellaStatus.Contains("Sev:"),
+            $"Unwounded/unsevered Fella UI should not show wound/severed names (Stats='{ui.CurrentState.FellaStats}', Pinned='{ui.CurrentState.PinnedFellaStatus}')");
+
         InvokeCmd(ui, "cmd.transport.play_pause");
         await PhysicsFrames(6);
+        int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+        var armPos = _editor.Bodies.EntityPoseOf(fella, lowerArmL)!.Value.Origin;
+        var armHit = session.Raycast(new BodyPoint(armPos.X + 0.4f, armPos.Y, armPos.Z), new BodyPoint(-1f, 0f, 0f));
+        Check(armHit.HasValue && session.Wound(fella, lowerArmL, armHit.Value.Point, armHit.Value.Normal, WoundTool.Knife),
+            "Failed to wound LowerArm.Left for UI readout smoke");
+
         int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
         InvokeCmd(ui, "cmd.tool.knife");
         for (int pass = 0; pass < 8 && (session.SeveredJointMask(fella) & (1u << neckJoint)) == 0u; pass++)
@@ -1919,11 +1933,23 @@ public partial class EditorSmoke : Godot.Node
             await PhysicsFrames(3);
         }
         await Frames(2);
+        var severedSt = session.GetFellaState(fella)!.Value;
+        Check((severedSt.WoundedPartMask & (1UL << lowerArmL)) != 0UL && (severedSt.SeveredJointMask & (1u << neckJoint)) != 0u,
+            $"Expected WoundedPartMask/SeveredJointMask bits set (wounded=0x{severedSt.WoundedPartMask:X}, severed=0x{severedSt.SeveredJointMask:X})");
+        Check(ui.CurrentState.FellaStats.Contains("LowerArm.Left") && ui.CurrentState.FellaStats.Contains("Severed:") && ui.CurrentState.FellaStats.Contains("Neck"),
+            $"Inspector FellaStats missing wounded part or severed joint names: '{ui.CurrentState.FellaStats}'");
+        Check(ui.CurrentState.PinnedFellaStatus.Contains("LowerArm.Left") && ui.CurrentState.PinnedFellaStatus.Contains("Sev:") && ui.CurrentState.PinnedFellaStatus.Contains("Neck"),
+            $"PinnedFellaStatus missing wounded part or severed joint names: '{ui.CurrentState.PinnedFellaStatus}'");
         Check(ui.CurrentState.DeathPopupVisible && ui.CurrentState.DeathPopupCause.Contains("Fatal Tissue Trauma"),
             $"Neck slice did not open Fatal Tissue Trauma popup (visible={ui.CurrentState.DeathPopupVisible}, cause='{ui.CurrentState.DeathPopupCause}')");
         InvokeCmd(ui, "cmd.transport.reset");
         await Frames(2);
         Check(!ui.CurrentState.DeathPopupVisible, "Reset after neck slice did not clear DeathPopup");
+        Check(ui.CurrentState.FellaStats.Contains("Wounds: 0") && !ui.CurrentState.FellaStats.Contains("Severed:") &&
+              !ui.CurrentState.PinnedFellaStatus.Contains("Sev:"),
+            $"Reset did not clear wounded/severed UI readouts (Stats='{ui.CurrentState.FellaStats}', Pinned='{ui.CurrentState.PinnedFellaStatus}')");
+        InvokeCmd(ui, "cmd.pinned.unpin");
+        await Frames(1);
 
         // 4. Horny speech balloon ('Hmm... ngh...' at >=0.30 even with Pain=0.25, 'Ngh... ah... stop...' at >=0.70, and live crotch poke)
         var mildHornySt = new SandboxFellaState(

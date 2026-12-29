@@ -62,7 +62,9 @@ public readonly record struct SandboxFellaState(
     double Clotting = 0.0,
     bool PainGuarding = false,
     bool Stroking = false,
-    bool SeesDeadBody = false);
+    bool SeesDeadBody = false,
+    ulong WoundedPartMask = 0,
+    uint SeveredJointMask = 0);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -120,6 +122,7 @@ public sealed class SandboxSession : IDisposable
         public bool LiveRestrained;
         public double Owed;
         public int WoundCount;
+        public ulong WoundedPartMask;
         public ulong TraitSeed;
         public bool SeesDeadBody;
     }
@@ -1073,6 +1076,7 @@ public sealed class SandboxSession : IDisposable
             fella.Actor = actor;
             fella.Owed = 0.0;
             fella.WoundCount = 0;
+            fella.WoundedPartMask = 0;
             _blood.ClearWounds(fella.Ragdoll);
             fella.Touch.Reset(_tickIndex, _world.View, fella.Ragdoll);
             fella.Balance.Reset();
@@ -1420,6 +1424,7 @@ public sealed class SandboxSession : IDisposable
 
         _blood.Open(fella.Ragdoll, partIndex, px, py, pz, nx, ny, nz);
         fella.WoundCount++;
+        fella.WoundedPartMask |= 1UL << partIndex;
         if (!fella.Physiology.Dead)
             fella.Touch.TouchStimulus = Math.Min(_touchParameters.MaxTouchStimulus, fella.Touch.TouchStimulus + _touchParameters.CutTouchStimulusBump);
         return true;
@@ -1469,7 +1474,9 @@ public sealed class SandboxSession : IDisposable
             Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0),
             PainGuarding: d.PainGuarding,
             Stroking: p.Dead ? false : p.HasAffliction(_strokeIndex),
-            SeesDeadBody: !p.Dead && p.Consciousness > _touchParameters.UnconsciousConsciousnessThreshold && fella.SeesDeadBody);
+            SeesDeadBody: !p.Dead && p.Consciousness > _touchParameters.UnconsciousConsciousnessThreshold && fella.SeesDeadBody,
+            WoundedPartMask: fella.WoundedPartMask,
+            SeveredJointMask: BodySeverance.SeveredJointMask(fella.Ragdoll));
     }
 
     internal int FellaPhysiologyRefused(string id)

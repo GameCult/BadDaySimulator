@@ -30,7 +30,7 @@ internal static class EditorLayoutMetrics
     public const float InspectorPinRowHeight = 24f;
     public const float InspectorBrainRowHeight = 24f;
     public const float InspectorReleaseBtnHeight = 24f;
-    public const float InspectorFellaStatsHeight = 46f;
+    public const float InspectorFellaStatsHeight = 64f;
     public const float InspectorBarHeight = 16f;
     public const float InspectorBarGap = 2f;
 

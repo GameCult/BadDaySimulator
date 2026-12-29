@@ -7972,6 +7972,82 @@ public static class Program
                 Check(!s.GetFellaState(observer)!.Value.SeesDeadBody, "Dead observer must have SeesDeadBody==false");
             }
         }),
+
+        ("p20 sandbox WoundedPartMask and SeveredJointMask: set on Wound, cleared on SetFellaBrain/ResetToSetup, 0 B alloc", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int thighR = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right);
+
+            var initSt = s.GetFellaState(fella)!.Value;
+            Check(initSt.WoundedPartMask == 0UL && initSt.SeveredJointMask == 0u,
+                $"Fresh Fella must start with zero masks (wounded=0x{initSt.WoundedPartMask:X}, severed=0x{initSt.SeveredJointMask:X})");
+
+            s.Play();
+            for (int t = 0; t < 10; t++) s.Step();
+
+            var armPos = PartPose(s, fella, lowerArmL).Pos;
+            var armHit = s.Raycast(new BodyPoint(armPos.X + 0.5f, armPos.Y, armPos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(armHit is { PartIndex: var pArm } && pArm == lowerArmL, "Raycast missed LowerArm.Left");
+            Check(s.Wound(fella, lowerArmL, armHit!.Value.Point, armHit.Value.Normal, WoundTool.Knife),
+                "Wound on LowerArm.Left failed");
+
+            var st1 = s.GetFellaState(fella)!.Value;
+            Check(st1.WoundedPartMask == (1UL << lowerArmL),
+                $"Expected WoundedPartMask=0x{1UL << lowerArmL:X}, got 0x{st1.WoundedPartMask:X}");
+
+            var thighPos = PartPose(s, fella, thighR).Pos;
+            var thighHit = s.Raycast(new BodyPoint(thighPos.X - 0.5f, thighPos.Y, thighPos.Z), new BodyPoint(1f, 0f, 0f));
+            Check(thighHit is { PartIndex: var pThigh } && pThigh == thighR, "Raycast missed Thigh.Right");
+            Check(s.Wound(fella, thighR, thighHit!.Value.Point, thighHit.Value.Normal, WoundTool.Knife),
+                "Wound on Thigh.Right failed");
+
+            ulong expectedTwo = (1UL << lowerArmL) | (1UL << thighR);
+            var st2 = s.GetFellaState(fella)!.Value;
+            Check(st2.WoundedPartMask == expectedTwo,
+                $"Expected combined WoundedPartMask=0x{expectedTwo:X}, got 0x{st2.WoundedPartMask:X}");
+
+            // Steady-state Step + DrainEvents/Impacts + GetFellaState with WoundedPartMask != 0 allocates 0 B
+            var evBuf = new SandboxEvent[16];
+            var impBuf = new SandboxImpactEvent[16];
+            for (int t = 0; t < 240; t++)
+            {
+                s.Step();
+                s.DrainEvents(evBuf);
+                s.DrainImpacts(impBuf);
+                _ = s.GetFellaState(fella);
+            }
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int t = 0; t < 300; t++)
+            {
+                s.Step();
+                s.DrainEvents(evBuf);
+                s.DrainImpacts(impBuf);
+                _ = s.GetFellaState(fella);
+            }
+            long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Console.WriteLine($"  p20 WoundedPartMask 300 ticks + GetFellaState allocated: {allocDelta} B");
+            Check(allocDelta == 0L, $"Steady-state Step+GetFellaState with WoundedPartMask allocated {allocDelta} B");
+
+            // SetFellaBrain clears WoundedPartMask in-place
+            s.SetFellaBrain(fella, FellaBrainKind.Chamber);
+            var stBrain = s.GetFellaState(fella)!.Value;
+            Check(stBrain.Wounds == 0 && stBrain.WoundedPartMask == 0UL,
+                $"SetFellaBrain did not clear WoundedPartMask (wounds={stBrain.Wounds}, mask=0x{stBrain.WoundedPartMask:X})");
+
+            // Re-wound then ResetToSetup clears WoundedPartMask
+            armPos = PartPose(s, fella, lowerArmL).Pos;
+            armHit = s.Raycast(new BodyPoint(armPos.X + 0.5f, armPos.Y, armPos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(armHit.HasValue && s.Wound(fella, lowerArmL, armHit.Value.Point, armHit.Value.Normal, WoundTool.Knife),
+                "Re-wound on LowerArm.Left failed");
+            Check(s.GetFellaState(fella)!.Value.WoundedPartMask == (1UL << lowerArmL), "Re-wound did not set WoundedPartMask");
+
+            s.ResetToSetup();
+            var stReset = s.GetFellaState(fella)!.Value;
+            Check(stReset.Wounds == 0 && stReset.WoundedPartMask == 0UL && stReset.SeveredJointMask == 0u,
+                $"ResetToSetup did not clear masks (wounds={stReset.Wounds}, wounded=0x{stReset.WoundedPartMask:X}, severed=0x{stReset.SeveredJointMask:X})");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
