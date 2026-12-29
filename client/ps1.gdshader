@@ -84,6 +84,8 @@ void fragment() {
 	c = mix(c, ps1_fog_color, fog);
 	ALBEDO = OUTPUT_IS_SRGB ? c : srgb_to_linear(c);
 #ifdef TRANSLUCENT
-	ALPHA = alpha;
+	float tex_a = texture(albedo_tex, auv.xy / auv.z).a;
+	if (tex_a < 0.5) discard;
+	ALPHA = alpha * tex_a;
 #endif
 }

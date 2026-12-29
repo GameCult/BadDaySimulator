@@ -140,7 +140,9 @@ public partial class EditorMain : Node3D
         {
             Name = "Blood",
             ExcludeWetBody = id => _session?.IsExcludedWetSupport(id) ?? false,
-            StaticPools = () => _session is not null ? _session.StaticBloodPools : default,
+            FilmNodes = () => _session is not null ? _session.BloodFilms : default,
+            SurfaceStains = () => _session is not null ? _session.SurfaceBloodStains : default,
+            Drips = () => _session is not null ? _session.BloodDrips : default,
         };
         AddChild(_blood);
 

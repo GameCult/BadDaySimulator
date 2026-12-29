@@ -37,7 +37,7 @@ public static class Look
     /// <summary>The chamber's light at full glow (it reaches 0.9 m): added per vertex to the key and the ambient.</summary>
     public const float GlowLightEnergy = 4f;
 
-    private static ImageTexture? _skinTexture, _tileTexture, _propTexture, _stumpTexture, _stumpExtremityTexture;
+    private static ImageTexture? _skinTexture, _tileTexture, _propTexture, _stumpTexture, _stumpExtremityTexture, _bloodSplatTexture;
 
     /// <summary>The skin: 8 x 8 texels of <see cref="Skin"/> with a little noise.</summary>
     public static ImageTexture SkinTexture => _skinTexture ??= Noise(8, 8, Skin, 0.035f, 7);
@@ -53,6 +53,9 @@ public static class Look
 
     /// <summary>Warm-grey tiled surface for non-Fella dynamic props.</summary>
     public static ImageTexture PropTexture => _propTexture ??= Noise(16, 16, new Color(0.76f, 0.72f, 0.65f), 0.03f, 13, (x, y) => x == 0 || y == 0, new Color(0.52f, 0.49f, 0.44f));
+
+    /// <summary>16 x 16 RGBA8 binary-alpha irregular multi-lobed PS1 blood blotch (unfiltered nearest-neighbor cutout).</summary>
+    public static ImageTexture BloodSplatTexture => _bloodSplatTexture ??= BuildBloodSplatTexture();
 
     /// <summary>The scene's environment: a colour background, linear, no sky and no glow. Every surface is unshaded, so it lights nothing.</summary>
     public static WorldEnvironment World() => new()
@@ -226,6 +229,41 @@ public static class Look
                 float k = rng.RandfRange(-spread, spread);
                 image.SetPixel(x, y, new Color(Math.Clamp(c.R + k, 0, 1), Math.Clamp(c.G + k, 0, 1), Math.Clamp(c.B + k, 0, 1)));
             }
+        }
+        return ImageTexture.CreateFromImage(image);
+    }
+
+    private static ImageTexture BuildBloodSplatTexture()
+    {
+        const int size = 16;
+        // 16x16 irregular multi-lobed blotch mask (1 = opaque white texel, 0 = transparent cutout; 1px transparent border).
+        ReadOnlySpan<string> rows = new[]
+        {
+            "................",
+            "......###.......",
+            "....#######.....",
+            "...#########..#.",
+            "..###########...",
+            ".#############..",
+            ".##############.",
+            "..#############.",
+            "..#############.",
+            ".##############.",
+            ".#############..",
+            "..###########...",
+            "...#########....",
+            "....####..##....",
+            "..#.............",
+            "................",
+        };
+        var image = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
+        var clear = new Color(1f, 1f, 1f, 0f);
+        var solid = new Color(1f, 1f, 1f, 1f);
+        for (int y = 0; y < size; y++)
+        {
+            string row = rows[y];
+            for (int x = 0; x < size; x++)
+                image.SetPixel(x, y, row[x] == '#' ? solid : clear);
         }
         return ImageTexture.CreateFromImage(image);
     }

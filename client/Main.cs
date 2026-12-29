@@ -100,7 +100,9 @@ public partial class Main : Node3D
         {
             Name = "Blood",
             ExcludeWetBody = id => _run?.IsExcludedWetSupport(id) ?? false,
-            StaticPools = () => _run is not null ? _run.StaticBloodPools : default,
+            FilmNodes = () => _run is not null ? _run.BloodFilms : default,
+            SurfaceStains = () => _run is not null ? _run.SurfaceBloodStains : default,
+            Drips = () => _run is not null ? _run.BloodDrips : default,
         };
         AddChild(_blood);
         _chamber = new Chamber { Name = "Chamber" };
