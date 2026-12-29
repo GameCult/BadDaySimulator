@@ -6282,7 +6282,7 @@ public static class Program
                     Check(root.GetProperty("default_capture_mode").GetString() == "none", "expected default_capture_mode=none");
                     Check(root.GetProperty("frame_path").ValueKind == JsonValueKind.Null, "expected null frame_path");
                     var affs = root.GetProperty("registered_affordances").EnumerateArray().Select(x => x.GetString()).ToList();
-                    Check(affs.Contains("inject_painkiller") && affs.Contains("wound_fella") && affs.Contains("poke_fella"), "missing expected affordances");
+                    Check(affs.Contains("inject_painkiller") && affs.Contains("wound_fella") && affs.Contains("poke_fella") && affs.Contains("sit"), "missing expected affordances");
                 }
 
                 using (var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath)))

@@ -58,6 +58,7 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         InjectClotting,
         GrabFella,
         ReleaseRestraints,
+        Sit,
         SetFellaBrain,
         FreezeFella,
         UnfreezeFella,
@@ -175,6 +176,9 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             FellaAffordance.ReleaseRestraints,
             when: _fellaRestraintVar.Is(FellaRestraintState.Restrained),
             then: _fellaRestraintVar.Set(FellaRestraintState.Free));
+        _fellaArchetype.AddAffordance(
+            FellaAffordance.Sit,
+            then: _fellaRestraintVar.Set(FellaRestraintState.Restrained));
         _fellaArchetype.AddAffordance(FellaAffordance.SetFellaBrain);
         _fellaArchetype.AddAffordance(FellaAffordance.FreezeFella);
         _fellaArchetype.AddAffordance(FellaAffordance.UnfreezeFella);
