@@ -61,7 +61,8 @@ public readonly record struct SandboxFellaState(
     double Analgesia = 0.0,
     double Clotting = 0.0,
     bool PainGuarding = false,
-    bool Stroking = false);
+    bool Stroking = false,
+    bool SeesDeadBody = false);
 
 /// <summary>
 /// Single-owner sandbox simulation over one <see cref="Box3DSoaWorld"/>, one <see cref="Blood"/> instance,
@@ -91,6 +92,10 @@ public sealed class SandboxSession : IDisposable
     public const float MinGrabForce = 2000f;
     public const float MaxGrabForce = 2000000f;
 
+    internal const float DeadBodySightRange = 10.0f;
+    internal const float DeadBodySightCosHalfFov = 0.5f;
+    internal const double DeadBodyExternalStrain = 0.85;
+
     private static readonly Quat[][] PassiveBreathingKeys = BuildPassiveBreathingKeys(SeatedPuppet.Plan);
 
     private const ulong GroundStableId = 1;
@@ -116,6 +121,7 @@ public sealed class SandboxSession : IDisposable
         public double Owed;
         public int WoundCount;
         public ulong TraitSeed;
+        public bool SeesDeadBody;
     }
 
     private sealed class PropState
@@ -1070,6 +1076,7 @@ public sealed class SandboxSession : IDisposable
             _blood.ClearWounds(fella.Ragdoll);
             fella.Touch.Reset(_tickIndex, _world.View, fella.Ragdoll);
             fella.Balance.Reset();
+            fella.SeesDeadBody = false;
         }
 
         if (Mode == SandboxMode.Edit)
@@ -1461,7 +1468,8 @@ public sealed class SandboxSession : IDisposable
             Analgesia: p.Dead ? 0.0 : Math.Clamp(1.0 - p.PainGain, 0.0, 1.0),
             Clotting: p.Dead ? 0.0 : Math.Clamp(1.0 - p.BleedGain, 0.0, 1.0),
             PainGuarding: d.PainGuarding,
-            Stroking: p.Dead ? false : p.HasAffliction(_strokeIndex));
+            Stroking: p.Dead ? false : p.HasAffliction(_strokeIndex),
+            SeesDeadBody: !p.Dead && p.Consciousness > _touchParameters.UnconsciousConsciousnessThreshold && fella.SeesDeadBody);
     }
 
     internal int FellaPhysiologyRefused(string id)
@@ -1563,7 +1571,25 @@ public sealed class SandboxSession : IDisposable
                 ref _fellaBoxScratch);
 
             double extOcclusion = ComputeNeckRopeOcclusion(fella);
-            var events = fella.Actor.Tick(_senseX, _senseY, _senseZ, fellaBoxes, _strengths, _targets, emitterSpan, airway, externalOcclusion: extOcclusion, movementPain: fella.Touch.LastMovementPain);
+            var obsPhys = fella.Physiology;
+            fella.SeesDeadBody = !obsPhys.Dead
+                && obsPhys.Consciousness > _touchParameters.UnconsciousConsciousnessThreshold
+                && EvaluateSeesDeadBody(fella);
+            double externalStrain = fella.SeesDeadBody
+                ? DeadBodyExternalStrain * fella.Actor.Drive.SensoryGain
+                : 0.0;
+            var events = fella.Actor.Tick(
+                _senseX,
+                _senseY,
+                _senseZ,
+                fellaBoxes,
+                _strengths,
+                _targets,
+                emitterSpan,
+                airway,
+                externalOcclusion: extOcclusion,
+                movementPain: fella.Touch.LastMovementPain,
+                externalStrain: externalStrain);
             if (events != TickEvents.None) _events.Enqueue(new SandboxEvent(tick, fella.Def.Id, events));
 
             int severedCount = BodySeverance.Apply(fella.Physiology, fella.Ragdoll, _blood, _world.View, _severScratch);
@@ -2843,6 +2869,186 @@ public sealed class SandboxSession : IDisposable
         k1[shoulderR] = Quat.FromAxisAngle(0f, 0f, 1f, -0.12f) * Quat.FromAxisAngle(1f, 0f, 0f, -0.04f);
 
         return new[] { k0, k1 };
+    }
+
+    private bool EvaluateSeesDeadBody(FellaState observer)
+    {
+        var v = _world.View;
+        int headLane = observer.Ragdoll.BodyLane(_headPart);
+        float ox = v.PositionX[headLane];
+        float oy = v.PositionY[headLane];
+        float oz = v.PositionZ[headLane];
+
+        var hq = new Quat(v.RotationX[headLane], v.RotationY[headLane], v.RotationZ[headLane], v.RotationW[headLane]);
+        hq.Rotate(0f, 0f, 1f, out float fx, out float fy, out float fz);
+        float fLenSq = fx * fx + fy * fy + fz * fz;
+        if (fLenSq <= 1e-12f) return false;
+        float invFLen = 1f / MathF.Sqrt(fLenSq);
+        fx *= invFLen;
+        fy *= invFLen;
+        fz *= invFLen;
+
+        float maxRangeSq = DeadBodySightRange * DeadBodySightRange;
+        foreach (var kv in _fellas)
+        {
+            var other = kv.Value;
+            if (ReferenceEquals(other, observer) || !other.Physiology.Dead) continue;
+
+            if (CanSeeBodyPoint(v, ox, oy, oz, fx, fy, fz, maxRangeSq, other.Ragdoll.BodyLane(_headPart)) ||
+                CanSeeBodyPoint(v, ox, oy, oz, fx, fy, fz, maxRangeSq, other.Ragdoll.BodyLane(_torsoPart)) ||
+                CanSeeBodyPoint(v, ox, oy, oz, fx, fy, fz, maxRangeSq, other.Ragdoll.BodyLane(_pelvisPart)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool CanSeeBodyPoint(
+        Box3DSoaView v,
+        float ox, float oy, float oz,
+        float fx, float fy, float fz,
+        float maxRangeSq,
+        int targetLane)
+    {
+        float tx = v.PositionX[targetLane];
+        float ty = v.PositionY[targetLane];
+        float tz = v.PositionZ[targetLane];
+
+        float dx = tx - ox;
+        float dy = ty - oy;
+        float dz = tz - oz;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > maxRangeSq) return false;
+        if (distSq < 1e-8f) return true;
+
+        float invDist = 1f / MathF.Sqrt(distSq);
+        float cosAngle = (dx * fx + dy * fy + dz * fz) * invDist;
+        if (cosAngle < DeadBodySightCosHalfFov) return false;
+
+        return IsLineOfSightClear(ox, oy, oz, tx, ty, tz);
+    }
+
+    private bool IsLineOfSightClear(float ox, float oy, float oz, float tx, float ty, float tz)
+    {
+        float dx = tx - ox;
+        float dy = ty - oy;
+        float dz = tz - oz;
+
+        // Ground static box: center (0, -0.5, 0), half-extents (20, 0.5, 20) -> [-20,20] x [-1,0] x [-20,20].
+        if (RayIntersectsBox(ox, oy, oz, dx, dy, dz, -20f, 20f, -1f, 0f, -20f, 20f))
+            return false;
+
+        var v = _world.View;
+        foreach (var kv in _props)
+        {
+            var prop = kv.Value;
+            int lane = prop.Body.Lane;
+            float px = v.PositionX[lane];
+            float py = v.PositionY[lane];
+            float pz = v.PositionZ[lane];
+
+            float qx = v.RotationX[lane];
+            float qy = v.RotationY[lane];
+            float qz = v.RotationZ[lane];
+            float qw = v.RotationW[lane];
+            float qLenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+            Quat qInv;
+            if (qLenSq > 1e-12f)
+            {
+                float invQ = 1f / MathF.Sqrt(qLenSq);
+                qInv = new Quat(-qx * invQ, -qy * invQ, -qz * invQ, qw * invQ);
+            }
+            else
+            {
+                qInv = Quat.Identity;
+            }
+
+            qInv.Rotate(ox - px, oy - py, oz - pz, out float lox, out float loy, out float loz);
+            qInv.Rotate(dx, dy, dz, out float ldx, out float ldy, out float ldz);
+
+            var def = prop.Def;
+            bool hit = def.Shape switch
+            {
+                SandboxPropShape.Sphere => RayIntersectsSphere(lox, loy, loz, ldx, ldy, ldz, def.SizeX),
+                SandboxPropShape.Capsule => RayIntersectsCapsuleY(lox, loy, loz, ldx, ldy, ldz, def.SizeX, def.SizeY),
+                _ => RayIntersectsBox(lox, loy, loz, ldx, ldy, ldz, -def.SizeX, def.SizeX, -def.SizeY, def.SizeY, -def.SizeZ, def.SizeZ),
+            };
+            if (hit) return false;
+        }
+
+        return true;
+    }
+
+    private static bool RayIntersectsBox(
+        float ox, float oy, float oz,
+        float dx, float dy, float dz,
+        float minX, float maxX,
+        float minY, float maxY,
+        float minZ, float maxZ)
+    {
+        float tMin = 0f;
+        float tMax = 1f;
+        if (!ClipSlab(ox, dx, minX, maxX, ref tMin, ref tMax)) return false;
+        if (!ClipSlab(oy, dy, minY, maxY, ref tMin, ref tMax)) return false;
+        if (!ClipSlab(oz, dz, minZ, maxZ, ref tMin, ref tMax)) return false;
+        return tMin <= tMax;
+    }
+
+    private static bool ClipSlab(float o, float d, float min, float max, ref float tMin, ref float tMax)
+    {
+        if (MathF.Abs(d) < 1e-8f)
+            return o >= min && o <= max;
+        float invD = 1f / d;
+        float t1 = (min - o) * invD;
+        float t2 = (max - o) * invD;
+        if (t1 > t2) (t1, t2) = (t2, t1);
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        return tMin <= tMax;
+    }
+
+    private static bool RayIntersectsSphere(
+        float ox, float oy, float oz,
+        float dx, float dy, float dz,
+        float radius)
+    {
+        float c = ox * ox + oy * oy + oz * oz - radius * radius;
+        if (c <= 0f) return true;
+        float a = dx * dx + dy * dy + dz * dz;
+        if (a < 1e-12f) return false;
+        float b = ox * dx + oy * dy + oz * dz;
+        float disc = b * b - a * c;
+        if (disc < 0f) return false;
+        float s = MathF.Sqrt(disc);
+        float t0 = (-b - s) / a;
+        float t1 = (-b + s) / a;
+        return t1 >= 0f && t0 <= 1f;
+    }
+
+    private static bool RayIntersectsCapsuleY(
+        float ox, float oy, float oz,
+        float dx, float dy, float dz,
+        float radius, float halfLength)
+    {
+        if (RayIntersectsSphere(ox, oy - halfLength, oz, dx, dy, dz, radius)) return true;
+        if (RayIntersectsSphere(ox, oy + halfLength, oz, dx, dy, dz, radius)) return true;
+
+        float tMin = 0f;
+        float tMax = 1f;
+        if (!ClipSlab(oy, dy, -halfLength, halfLength, ref tMin, ref tMax)) return false;
+
+        float c = ox * ox + oz * oz - radius * radius;
+        float a = dx * dx + dz * dz;
+        if (a < 1e-12f) return c <= 0f;
+        float b = ox * dx + oz * dz;
+        float disc = b * b - a * c;
+        if (disc < 0f) return false;
+        float s = MathF.Sqrt(disc);
+        float t0 = (-b - s) / a;
+        float t1 = (-b + s) / a;
+        return t1 >= tMin && t0 <= tMax;
     }
 
     private void Live() => ObjectDisposedException.ThrowIf(_disposed, this);

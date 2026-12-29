@@ -166,8 +166,10 @@ public partial class EditorOverlays : CanvasLayer
         if (st.Analgesia > 0.25 && (st.Wounds > 0 || st.BloodLoss > 0.05)) return false;
         if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
             return true;
-        if (st.Pain >= 0.20) return true;
+        if (st.Pain >= 0.50) return true;
+        if (st.SeesDeadBody) return true;
         if (st.Horny >= 0.30) return true;
+        if (st.Pain >= 0.20) return true;
         return false;
     }
 
@@ -177,13 +179,14 @@ public partial class EditorOverlays : CanvasLayer
         if (st.Consciousness <= 0.25) return "...";
         if (st.Stroking) return "My head... can't... move...";
         if (st.AirHunger >= 0.45) return "Can't... breathe!";
-        if (st.GoalId == ChamberBrain.CowerId) return "Too much! Stop it!";
+        if (st.GoalId == ChamberBrain.CowerId) return st.SeesDeadBody ? "No, no, no..." : "Too much! Stop it!";
         if (st.GoalId == OfficeBrain.RageId) return "Enough of this!";
         if (st.Analgesia > 0.25 && (st.Wounds > 0 || st.BloodLoss > 0.05))
             return "Wait... I don't feel that?";
         if (st.GoalId == "thrash" || st.GoalId == ChamberBrain.PainThrashId || st.GoalId == OfficeBrain.PainThrashId)
             return "Make it stop!";
         if (st.Pain >= 0.50) return "Ow!! That hurts!";
+        if (st.SeesDeadBody) return (st.Arousal >= 0.65 || st.Resolve <= 0.45) ? "No, no, no..." : "Oh god... is he dead?!";
         if (st.Horny >= 0.70) return "Ngh... ah... stop...";
         if (st.Horny >= 0.30) return "Hmm... ngh...";
         if (st.Pain >= 0.20) return "Ow!! That hurts!";

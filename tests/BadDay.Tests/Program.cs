@@ -7830,6 +7830,148 @@ public static class Program
             Console.WriteLine($"  p19 full-load Blood.AfterStep (StepFilmAndDrips)={msPerTick:F3} ms/tick (films={body.BloodFilms.Length}, stains={body.SurfaceBloodStains.Length})");
             Check(msPerTick < 1.0, $"full-load StepFilmAndDrips tick budget exceeded: {msPerTick:F3} ms/tick");
         }),
+
+        ("p20 dead-body sight reaction: FOV, LOS, Drive coupling, Cower, and 0 B steady-state alloc", () =>
+        {
+            static void KillByNeckCut(SandboxSession s, string id)
+            {
+                int head = SeatedPuppet.Plan.PartIndex("Head");
+                int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+                for (int k = 0; k < 12 && (s.SeveredJointMask(id) & (1u << neckJoint)) == 0u; k++)
+                {
+                    var hp = PartPose(s, id, head).Pos;
+                    var hit = s.Raycast(new BodyPoint(hp.X, hp.Y - 0.04f, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                    if (hit is { PartIndex: var pi } && pi == head)
+                        s.Wound(id, head, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                    s.Step();
+                }
+                for (int t = 0; t < 240 && !s.GetFellaState(id)!.Value.Dead; t++) s.Step();
+                Check(s.GetFellaState(id)!.Value.Dead, $"Fella '{id}' did not die from neck cut");
+            }
+
+            // 1. Facing pair -> SeesDeadBody==true, Strain/Arousal rise, Resolve drops, Passive enters Cower, 0 B steady-state alloc
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var target = s.SpawnFella((0f, 0f, 2.5f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 20; t++) s.Step();
+                Check(!s.GetFellaState(observer)!.Value.SeesDeadBody, "Living target should not trigger SeesDeadBody");
+
+                KillByNeckCut(s, target);
+                s.Step();
+                var initialObs = s.GetFellaState(observer)!.Value;
+                Check(initialObs.SeesDeadBody, "Facing observer did not see dead Fella");
+
+                // Warm up (let corpse settle) and verify 0 B steady-state allocation across 300 ticks while seeing dead body.
+                var evBuf = new SandboxEvent[16];
+                var impBuf = new SandboxImpactEvent[16];
+                for (int t = 0; t < 240; t++)
+                {
+                    s.Step();
+                    s.DrainEvents(evBuf);
+                    s.DrainImpacts(impBuf);
+                }
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int t = 0; t < 300; t++)
+                {
+                    s.Step();
+                    s.DrainEvents(evBuf);
+                    s.DrainImpacts(impBuf);
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                Console.WriteLine($"  p20 SeesDeadBody 300 ticks allocated: {allocDelta} B");
+                Check(allocDelta == 0L, $"Steady-state Step() with SeesDeadBody allocated {allocDelta} B over 300 ticks");
+
+                bool reachedCower = false;
+                for (int t = 0; t < 700; t++)
+                {
+                    s.Step();
+                    if (s.GetFellaState(observer)!.Value.GoalId == ChamberBrain.CowerId)
+                    {
+                        reachedCower = true;
+                        break;
+                    }
+                }
+                var obsSt = s.GetFellaState(observer)!.Value;
+                Check(obsSt.SeesDeadBody, "Observer lost SeesDeadBody unexpectedly");
+                Check(obsSt.Strain > 0.50, $"Expected Strain > 0.50, got {obsSt.Strain:F3}");
+                Check(obsSt.Arousal >= 0.75, $"Expected Arousal >= 0.75, got {obsSt.Arousal:F3}");
+                Check(obsSt.Resolve < 0.70, $"Expected Resolve < 0.70, got {obsSt.Resolve:F3}");
+                Check(reachedCower, $"Passive observer did not enter Cower (goal={obsSt.GoalId}, arousal={obsSt.Arousal:F3})");
+            }
+
+            // 2. Facing away (-Z) => SeesDeadBody==false
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.SetEntityTransform(observer, (0f, 0f, 0f), (0f, 1f, 0f, 0f));
+                var target = s.SpawnFella((0f, 0f, 2.5f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                KillByNeckCut(s, target);
+                for (int t = 0; t < 120; t++) s.Step();
+                var st = s.GetFellaState(observer)!.Value;
+                Check(!st.SeesDeadBody, "Observer facing away (-Z) must not see dead body");
+                Check(st.Strain == 0.0 && st.Arousal == 0.0, $"Observer facing away gained Strain={st.Strain:F3}/Arousal={st.Arousal:F3}");
+            }
+
+            // 3. Behind Box wall/crate => SeesDeadBody==false
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var target = s.SpawnFella((0f, 0f, 3.0f), FellaBrainKind.Passive, restrained: false);
+                s.SpawnProp(SandboxPropShape.Box, (0f, 1.0f, 1.5f), (2.0f, 2.0f, 0.2f), frozen: true);
+                s.Play();
+                KillByNeckCut(s, target);
+                for (int t = 0; t < 60; t++) s.Step();
+                Check(!s.GetFellaState(observer)!.Value.SeesDeadBody, "Box wall between observer and corpse must block SeesDeadBody");
+            }
+
+            // 4. Out of 10 m range => SeesDeadBody==false
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                var target = s.SpawnFella((0f, 0f, 12.0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                KillByNeckCut(s, target);
+                for (int t = 0; t < 60; t++) s.Step();
+                Check(!s.GetFellaState(observer)!.Value.SeesDeadBody, "Corpse beyond 10 m must not trigger SeesDeadBody");
+            }
+
+            // 5. Living bystander between observer and corpse does NOT block LOS => SeesDeadBody==true
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.SpawnFella((0f, 0f, 1.5f), FellaBrainKind.Passive, restrained: true);
+                var target = s.SpawnFella((0f, 0f, 3.5f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                KillByNeckCut(s, target);
+                for (int t = 0; t < 10; t++) s.Step();
+                Check(s.GetFellaState(observer)!.Value.SeesDeadBody, "Living bystander between observer and corpse must not block LOS");
+            }
+
+            // 6. Unconscious and dead observers => SeesDeadBody==false
+            using (var s = new SandboxSession())
+            {
+                var observer = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Chamber, restrained: true);
+                var target = s.SpawnFella((0f, 0f, 2.5f), FellaBrainKind.Passive, restrained: false);
+                var pb = s.SpawnPainBox((0f, 1.0f, 0f), (0.8f, 1.5f, 0.8f), intensity: 0.0, rampSeconds: 0.0);
+                s.Play();
+                KillByNeckCut(s, target);
+                for (int t = 0; t < 10; t++) s.Step();
+                Check(s.GetFellaState(observer)!.Value.SeesDeadBody, "Conscious Chamber observer should see corpse before KO");
+
+                s.SetPainBoxIntensity(pb, 6.0);
+                for (int t = 0; t < 1200 && s.GetFellaState(observer)!.Value.Consciousness > 0.25; t++) s.Step();
+                var koSt = s.GetFellaState(observer)!.Value;
+                Check(!koSt.Dead && koSt.Consciousness <= 0.25, $"Observer did not go non-lethally unconscious (dead={koSt.Dead}, consc={koSt.Consciousness:F3})");
+                Check(!koSt.SeesDeadBody, "Unconscious observer must have SeesDeadBody==false");
+
+                s.SetPainBoxIntensity(pb, 0.0);
+                KillByNeckCut(s, observer);
+                Check(!s.GetFellaState(observer)!.Value.SeesDeadBody, "Dead observer must have SeesDeadBody==false");
+            }
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

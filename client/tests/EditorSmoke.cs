@@ -1132,8 +1132,15 @@ public partial class EditorSmoke : Godot.Node
         await PhysicsFrames(2);
         await Frames(2);
         Check(_editor.Markers.SpotEnergy > 0f, "Visual emitter SpotEnergy did not resume on Play");
-        session.SetEmitterIntensity(visId, 0.0);
         session.SetEmitterIntensity(audId, 0.0);
+        session.SetEmitterIntensity(visId, 0.05);
+        await Frames(2);
+        Check(_editor.Markers.SpotEnergy > 0f && _editor.Markers.SpotEnergy < 0.4f,
+            $"Low Visual emitter SpotEnergy={_editor.Markers.SpotEnergy:F3} should scale below old 0.4 floor");
+        int lowSparks = _editor.Markers.VisualParticleCount(visId);
+        Check(lowSparks >= 1 && lowSparks < 16,
+            $"Low Visual emitter particle count={lowSparks}, expected scaled count in [1, 15]");
+        session.SetEmitterIntensity(visId, 0.0);
         await Frames(2);
         Check(_editor.Markers.SpotEnergy == 0f && _editor.Markers.VisualParticleCount(visId) == 0,
             "Silenced Visual emitter still driving strobe or particles");
@@ -1931,6 +1938,40 @@ public partial class EditorSmoke : Godot.Node
         var highHornySt = mildHornySt with { Horny = 0.72 };
         Check(EditorOverlays.ThoughtTextFor(in highHornySt) == "Ngh... ah... stop..." && EditorOverlays.IsSpeechLine(in highHornySt),
             $"Expected 'Ngh... ah... stop...' speech at Horny=0.72, got '{EditorOverlays.ThoughtTextFor(in highHornySt)}'");
+
+        // 5. SeesDeadBody speech balloon + escalation + precedence
+        var calmSeeDead = mildHornySt with { Pain = 0.0, Horny = 0.0, Arousal = 0.20, Resolve = 0.90, SeesDeadBody = true };
+        Check(EditorOverlays.ThoughtTextFor(in calmSeeDead) == "Oh god... is he dead?!" && EditorOverlays.IsSpeechLine(in calmSeeDead),
+            $"Expected calm SeesDeadBody speech, got '{EditorOverlays.ThoughtTextFor(in calmSeeDead)}'");
+        var highArousalSeeDead = calmSeeDead with { Arousal = 0.65 };
+        Check(EditorOverlays.ThoughtTextFor(in highArousalSeeDead) == "No, no, no..." && EditorOverlays.IsSpeechLine(in highArousalSeeDead),
+            $"Expected escalated SeesDeadBody speech at Arousal=0.65, got '{EditorOverlays.ThoughtTextFor(in highArousalSeeDead)}'");
+        var lowResolveSeeDead = calmSeeDead with { Resolve = 0.45 };
+        Check(EditorOverlays.ThoughtTextFor(in lowResolveSeeDead) == "No, no, no..." && EditorOverlays.IsSpeechLine(in lowResolveSeeDead),
+            $"Expected escalated SeesDeadBody speech at Resolve=0.45, got '{EditorOverlays.ThoughtTextFor(in lowResolveSeeDead)}'");
+        var cowerSeeDead = calmSeeDead with { GoalId = ChamberBrain.CowerId };
+        Check(EditorOverlays.ThoughtTextFor(in cowerSeeDead) == "No, no, no..." && EditorOverlays.IsSpeechLine(in cowerSeeDead),
+            $"Expected Cower+SeesDeadBody speech, got '{EditorOverlays.ThoughtTextFor(in cowerSeeDead)}'");
+        var cowerNoDead = cowerSeeDead with { SeesDeadBody = false };
+        Check(EditorOverlays.ThoughtTextFor(in cowerNoDead) == "Too much! Stop it!" && EditorOverlays.IsSpeechLine(in cowerNoDead),
+            $"Expected Cower without SeesDeadBody speech, got '{EditorOverlays.ThoughtTextFor(in cowerNoDead)}'");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { Dead = true }) is null && !EditorOverlays.IsSpeechLine(calmSeeDead with { Dead = true }),
+            "Dead state must suppress SeesDeadBody");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { Consciousness = 0.25 }) == "..." && !EditorOverlays.IsSpeechLine(calmSeeDead with { Consciousness = 0.25 }),
+            "Unconscious state must suppress SeesDeadBody");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { Stroking = true }) == "My head... can't... move...",
+            "Stroke must outrank SeesDeadBody");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { AirHunger = 0.45 }) == "Can't... breathe!",
+            "AirHunger must outrank SeesDeadBody");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { GoalId = OfficeBrain.RageId }) == "Enough of this!",
+            "Rage must outrank SeesDeadBody");
+        var analgesiaSeeDead = calmSeeDead with { Analgesia = 0.5, Wounds = 1 };
+        Check(EditorOverlays.ThoughtTextFor(analgesiaSeeDead) == "Wait... I don't feel that?" && !EditorOverlays.IsSpeechLine(analgesiaSeeDead),
+            "Analgesia+Wounds must outrank SeesDeadBody as thought");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { GoalId = "thrash" }) == "Make it stop!",
+            "Thrash must outrank SeesDeadBody");
+        Check(EditorOverlays.ThoughtTextFor(calmSeeDead with { Pain = 0.50 }) == "Ow!! That hurts!",
+            "Pain>=0.50 must outrank SeesDeadBody");
 
         InvokeCmd(ui, "cmd.transport.play_pause");
         await PhysicsFrames(6);

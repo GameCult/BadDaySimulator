@@ -183,27 +183,32 @@ public partial class EditorMarkers : Node3D
                     ? 0.25 + 0.75 * Math.Pow(0.5 + 0.5 * Math.Sin(timeSec * Math.PI * 10.0), 2.0)
                     : 0.0;
 
+                float level = active ? (float)Math.Clamp(live / 0.8, 0.0, 2.5) : 0f;
+                float normLevel = Math.Clamp(level, 0f, 1f);
                 Color baseColor = Color.Color8(0x38, 0xc8, 0xe8);
-                Color lensTint = active ? baseColor * (float)(0.55 + 0.9 * pulse) : baseColor * 0.25f;
+                Color lensTint = active
+                    ? baseColor * (0.25f + (float)(0.30 + 0.90 * pulse) * MathF.Min(level, 1.5f))
+                    : baseColor * 0.25f;
                 marker.LensMat!.SetShaderParameter("tint", Look.Rgb(lensTint));
-                marker.LensMat.SetShaderParameter("alpha", active ? 0.95f : 0.55f);
+                marker.LensMat.SetShaderParameter("alpha", active ? 0.55f + 0.40f * normLevel : 0.55f);
                 marker.LensMat.SetShaderParameter("emissive", active);
 
                 var mm = marker.Particles!.Multimesh;
                 if (active)
                 {
+                    int sparkCount = Math.Clamp((int)MathF.Ceiling(normLevel * VisualParticleSparkCount), 1, VisualParticleSparkCount);
                     float travel = nearestHead is { } target ? Math.Clamp(emitterPos.DistanceTo(target), 0.4f, 4.5f) : 1.6f;
-                    for (int i = 0; i < VisualParticleSparkCount; i++)
+                    for (int i = 0; i < sparkCount; i++)
                     {
-                        float u = (float)((timeSec * 1.8 + i / (double)VisualParticleSparkCount) % 1.0);
+                        float u = (float)((timeSec * 1.8 + i / (double)sparkCount) % 1.0);
                         float angle = i * 2.39996323f;
                         float spread = (0.04f + 0.20f * u) * (0.5f + 0.5f * ((i % 3) / 2f));
                         var localPos = new Vector3(MathF.Cos(angle) * spread, MathF.Sin(angle) * spread, -0.13f - u * travel);
-                        float scale = 1.0f - 0.5f * u;
+                        float scale = (1.0f - 0.5f * u) * (0.5f + 0.5f * normLevel);
                         var pBasis = new Basis(Vector3.Forward, angle) * Basis.FromScale(Vector3.One * scale);
                         mm.SetInstanceTransform(i, new Transform3D(pBasis, localPos));
                     }
-                    mm.VisibleInstanceCount = VisualParticleSparkCount;
+                    mm.VisibleInstanceCount = sparkCount;
 
                     double score = live * pulse;
                     if (score > brightestSpotScore)
@@ -211,7 +216,7 @@ public partial class EditorMarkers : Node3D
                         brightestSpotScore = score;
                         spotPos = emitterPos;
                         spotDir = aimDir;
-                        spotEnergy = (float)(Math.Clamp(live * 2.5, 0.4, 2.5) * pulse);
+                        spotEnergy = (float)(Math.Min(live * 2.5, 2.5) * pulse);
                     }
                 }
                 else
