@@ -1613,7 +1613,7 @@ public sealed class SandboxSession : IDisposable
 
         _blood.BeforeStep(ReadOnlySpan<double>.Empty, TickSeconds);
         _world.Step((float)TickSeconds, SeatedPuppet.Substeps);
-        _blood.AfterStep();
+        _blood.AfterStep(TickSeconds);
         _ropeSlotsDirty = false;
 
         var overloads = _world.Facts.Overloads;
@@ -2217,6 +2217,7 @@ public sealed class SandboxSession : IDisposable
     private void TeardownProp(PropState prop)
     {
         UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
+        _blood.RemoveSupport(prop.StableId);
         _stableToOwner.Remove(prop.StableId);
         _world.RemoveBody(prop.Body);
     }
@@ -2703,6 +2704,33 @@ public sealed class SandboxSession : IDisposable
         {
             Live();
             return _blood.StaticPools;
+        }
+    }
+
+    public ReadOnlySpan<BloodFilmNode> BloodFilms
+    {
+        get
+        {
+            Live();
+            return _blood.FilmNodes;
+        }
+    }
+
+    public ReadOnlySpan<SurfaceBloodStain> SurfaceBloodStains
+    {
+        get
+        {
+            Live();
+            return _blood.SurfaceStains;
+        }
+    }
+
+    public ReadOnlySpan<BloodDrip> BloodDrips
+    {
+        get
+        {
+            Live();
+            return _blood.Drips;
         }
     }
 

@@ -230,6 +230,9 @@ public sealed class BodyPainBoxSession : IBodyRun
     public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _body.TryGetStains(out token, out version, out marks); }
     public bool IsExcludedWetSupport(ulong stableId) { Live(); return _body.IsExcludedWetSupport(stableId); }
     public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _body.StaticBloodPools; } }
+    public ReadOnlySpan<BloodFilmNode> BloodFilms { get { Live(); return _body.BloodFilms; } }
+    public ReadOnlySpan<SurfaceBloodStain> SurfaceBloodStains { get { Live(); return _body.SurfaceBloodStains; } }
+    public ReadOnlySpan<BloodDrip> BloodDrips { get { Live(); return _body.BloodDrips; } }
 
     /// <summary>Sets the box intensity from the next tick; refuses a level outside 0 to <see cref="PainBox.MaxLevel"/>.</summary>
     public void SetIntensity(double level)

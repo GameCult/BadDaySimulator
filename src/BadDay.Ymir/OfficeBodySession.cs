@@ -97,6 +97,9 @@ public sealed class OfficeBodySession : IBodyRun
     public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _body.TryGetStains(out token, out version, out marks); }
     public bool IsExcludedWetSupport(ulong stableId) { Live(); return _body.IsExcludedWetSupport(stableId); }
     public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _body.StaticBloodPools; } }
+    public ReadOnlySpan<BloodFilmNode> BloodFilms { get { Live(); return _body.BloodFilms; } }
+    public ReadOnlySpan<SurfaceBloodStain> SurfaceBloodStains { get { Live(); return _body.SurfaceBloodStains; } }
+    public ReadOnlySpan<BloodDrip> BloodDrips { get { Live(); return _body.BloodDrips; } }
 
     /// <summary>The hands and the pelvis as of the latest step (read from the world each time).</summary>
     public BodyPoint HandL { get { Live(); return Sense(_handL); } }

@@ -30,6 +30,9 @@ public interface IBodyRun : IDisposable
     bool IsExcludedWetSupport(ulong stableId);
     /// <summary>Static-surface pools captured when Ymir's body-contact rule hijacked a floor/platform drop onto a Fella or stool lane.</summary>
     ReadOnlySpan<StaticBloodPool> StaticBloodPools { get; }
+    ReadOnlySpan<BloodFilmNode> BloodFilms { get; }
+    ReadOnlySpan<SurfaceBloodStain> SurfaceBloodStains { get; }
+    ReadOnlySpan<BloodDrip> BloodDrips { get; }
 }
 
 /// <summary>
@@ -118,7 +121,7 @@ public sealed class SeatedBody : IDisposable
         _blood.BeforeStep(bleedPerPart, dt);
         _ragdoll.Drive(_strengths, _targets);
         _world.Step((float)dt, SeatedPuppet.Substeps);
-        _blood.AfterStep();
+        _blood.AfterStep(dt);
     }
 
     /// <summary>What the world holds at the airway openings now: Lodur's sample of the liquid sensors and the body's pose, down being the world's gravity.</summary>
@@ -214,6 +217,9 @@ public sealed class SeatedBody : IDisposable
     public bool TryGetStains(out ulong token, out int version, out ReadOnlySpan<BloodStainMark> marks) { Live(); return _blood.TryGetStains(_ragdoll, out token, out version, out marks); }
     public bool IsExcludedWetSupport(ulong stableId) { Live(); return _blood.IsExcludedWetSupport(stableId); }
     public ReadOnlySpan<StaticBloodPool> StaticBloodPools { get { Live(); return _blood.StaticPools; } }
+    public ReadOnlySpan<BloodFilmNode> BloodFilms { get { Live(); return _blood.FilmNodes; } }
+    public ReadOnlySpan<SurfaceBloodStain> SurfaceBloodStains { get { Live(); return _blood.SurfaceStains; } }
+    public ReadOnlySpan<BloodDrip> BloodDrips { get { Live(); return _blood.Drips; } }
 
     public void Enqueue(long tick, TickEvents events)
     {
