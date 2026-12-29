@@ -1184,14 +1184,19 @@ internal static class GroundedBalance
             return;
         }
 
-        if (bodySupport)
+        bool hasSupport = touchL || touchR || bodySupport;
+        if (hasSupport)
         {
             state.GroundedTicksRemaining = GetUpAirborneGraceTicks;
-            state.RestSupportY = bodySupportY;
+            state.RestSupportY = bodySupport ? bodySupportY : footSupportY;
         }
         else
         {
             state.GroundedTicksRemaining--;
+            if (pelvisY < state.RestSupportY - 0.01f)
+            {
+                state.GroundedTicksRemaining = 0;
+            }
             if (state.GroundedTicksRemaining <= 0)
             {
                 if (ShouldEnterUntuck(state))
@@ -1275,26 +1280,29 @@ internal static class GroundedBalance
                 strengths,
                 targets);
 
-            float targetPelvisY = state.RestSupportY + RollTuckPelvisOffsetY;
-            float rawUp = PelvisVerticalKp * (targetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
-            float upScale = authority * ease;
-            float rollRiseVelScale = Math.Clamp((RollTuckMaxRiseVy - pelvisVy) / 0.35f, 0f, 1f);
-            if (rawUp > 0f && rollRiseVelScale > 0f)
+            if (hasSupport)
             {
-                float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale) * rollRiseVelScale;
-                view.ForceY[pelvisLane] += upForce * 0.25f;
-                view.ForceY[torsoLane] += upForce * 0.75f;
-            }
-            if (pelvisVy > RollTuckMaxRiseVy && (touchL || touchR || bodySupport))
-            {
-                float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - RollTuckMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
-                view.ForceY[pelvisLane] += dampForce * 0.25f;
-                view.ForceY[torsoLane] += dampForce * 0.75f;
-            }
+                float targetPelvisY = state.RestSupportY + RollTuckPelvisOffsetY;
+                float rawUp = PelvisVerticalKp * (targetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
+                float upScale = authority * ease;
+                float rollRiseVelScale = Math.Clamp((RollTuckMaxRiseVy - pelvisVy) / 0.35f, 0f, 1f);
+                if (rawUp > 0f && rollRiseVelScale > 0f)
+                {
+                    float upForce = MathF.Min(rawUp * upScale, RollTuckMaxUpForce * upScale) * rollRiseVelScale;
+                    view.ForceY[pelvisLane] += upForce * 0.25f;
+                    view.ForceY[torsoLane] += upForce * 0.75f;
+                }
+                if (pelvisVy > RollTuckMaxRiseVy)
+                {
+                    float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - RollTuckMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
+                    view.ForceY[pelvisLane] += dampForce * 0.25f;
+                    view.ForceY[torsoLane] += dampForce * 0.75f;
+                }
 
-            float rollScale = authority * ease;
-            ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, rollScale, state.RollSign);
-            ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, rollScale, state.RollSign);
+                float rollScale = authority * ease;
+                ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, rollScale, state.RollSign);
+                ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, rollScale, state.RollSign);
+            }
 
             if (state.PhaseTicks >= GetUpRollTuckTicks && pTiltDeg < RollTuckDoneTiltDeg)
             {
@@ -1353,37 +1361,40 @@ internal static class GroundedBalance
             strengths,
             targets);
 
-        float targetOffsetY = RollTuckPelvisOffsetY + (StandPelvisOffsetY - RollTuckPelvisOffsetY) * legEase;
-        float pushTargetPelvisY = state.RestSupportY + targetOffsetY;
-        float pushRawUp = PelvisVerticalKp * (pushTargetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
-        float riseVelScale = Math.Clamp((PushUpMaxRiseVy + 0.10f - pelvisVy) / 0.35f, 0f, 1f);
-        float attachedWeight = totalMass * gravMag;
-        float pushUpCap = MathF.Min(PushUpMaxUpForce, attachedWeight * (1.05f + 0.45f * authority)) * authority;
-        if (pushRawUp > 0f && riseVelScale > 0f)
+        if (hasSupport)
         {
-            float upForce = MathF.Min(pushRawUp * authority, pushUpCap) * riseVelScale;
-            view.ForceY[pelvisLane] += upForce * 0.25f;
-            view.ForceY[torsoLane] += upForce * 0.75f;
-        }
-        else if (pelvisVy > PushUpMaxRiseVy && (touchL || touchR || bodySupport))
-        {
-            float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - PushUpMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
-            view.ForceY[pelvisLane] += dampForce * 0.25f;
-            view.ForceY[torsoLane] += dampForce * 0.75f;
-        }
+            float targetOffsetY = RollTuckPelvisOffsetY + (StandPelvisOffsetY - RollTuckPelvisOffsetY) * legEase;
+            float pushTargetPelvisY = state.RestSupportY + targetOffsetY;
+            float pushRawUp = PelvisVerticalKp * (pushTargetPelvisY - pelvisY) - PelvisVerticalKd * pelvisVy;
+            float riseVelScale = Math.Clamp((PushUpMaxRiseVy + 0.10f - pelvisVy) / 0.35f, 0f, 1f);
+            float attachedWeight = totalMass * gravMag;
+            float pushUpCap = MathF.Min(PushUpMaxUpForce, attachedWeight * (1.05f + 0.45f * authority)) * authority;
+            if (pushRawUp > 0f && riseVelScale > 0f)
+            {
+                float upForce = MathF.Min(pushRawUp * authority, pushUpCap) * riseVelScale;
+                view.ForceY[pelvisLane] += upForce * 0.25f;
+                view.ForceY[torsoLane] += upForce * 0.75f;
+            }
+            else if (pelvisVy > PushUpMaxRiseVy)
+            {
+                float dampForce = MathF.Max(-PushUpVelDampKd * (pelvisVy - PushUpMaxRiseVy) * authority, -PushUpVelDampMaxForce * authority);
+                view.ForceY[pelvisLane] += dampForce * 0.25f;
+                view.ForceY[torsoLane] += dampForce * 0.75f;
+            }
 
-        float footMidX = 0.5f * (view.PositionX[footLLane] + view.PositionX[footRLane]);
-        float footMidZ = 0.5f * (view.PositionZ[footLLane] + view.PositionZ[footRLane]);
-        float centerScale = authority * pushEase;
-        float centerFx = Math.Clamp((CenterKp * (footMidX - comX) - PushUpCenterKd * comVx) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
-        float centerFz = Math.Clamp((CenterKp * (footMidZ - comZ) - PushUpCenterKd * comVz) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
-        view.ForceX[pelvisLane] += centerFx * 0.60f;
-        view.ForceZ[pelvisLane] += centerFz * 0.60f;
-        view.ForceX[torsoLane] += centerFx * 0.40f;
-        view.ForceZ[torsoLane] += centerFz * 0.40f;
+            float footMidX = 0.5f * (view.PositionX[footLLane] + view.PositionX[footRLane]);
+            float footMidZ = 0.5f * (view.PositionZ[footLLane] + view.PositionZ[footRLane]);
+            float centerScale = authority * pushEase;
+            float centerFx = Math.Clamp((CenterKp * (footMidX - comX) - PushUpCenterKd * comVx) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+            float centerFz = Math.Clamp((CenterKp * (footMidZ - comZ) - PushUpCenterKd * comVz) * centerScale, -CenterMaxForce * centerScale, CenterMaxForce * centerScale);
+            view.ForceX[pelvisLane] += centerFx * 0.60f;
+            view.ForceZ[pelvisLane] += centerFz * 0.60f;
+            view.ForceX[torsoLane] += centerFx * 0.40f;
+            view.ForceZ[torsoLane] += centerFz * 0.40f;
 
-        ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, authority, state.RollSign);
-        ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, authority, state.RollSign);
+            ApplyUprightAlignmentTorque(view, pelvisLane, pelvisQ, GetUpPelvisUprightKp, GetUpPelvisUprightKd, GetUpPelvisUprightMaxTorque, authority, state.RollSign);
+            ApplyUprightAlignmentTorque(view, torsoLane, torsoQ, GetUpTorsoUprightKp, GetUpTorsoUprightKd, GetUpTorsoUprightMaxTorque, authority, state.RollSign);
+        }
 
         float pushRelY = pelvisY - state.RestSupportY;
         if (state.RiseBlend >= 0.98f && pushRelY >= GetUpDonePelvisY && pTiltDeg < GetUpDoneTiltDeg && (touchL || touchR))

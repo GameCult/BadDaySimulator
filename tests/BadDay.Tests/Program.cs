@@ -7252,6 +7252,85 @@ public static class Program
                 Check(after2.Stroking, "expected Stroking=true after 2nd Clotting overdose");
             }
         }),
+
+        ("p17 get-up box-removal: removing support under RollTuck and PushUp drops cleanly with zero air-force leak", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var worldField = typeof(SandboxSession).GetField("_world", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            float s45 = MathF.Sin(MathF.PI / 4f), c45 = MathF.Cos(MathF.PI / 4f);
+
+            static float MeasureComVy(SandboxSession s, string fella)
+            {
+                var v = s.View;
+                float totalMass = 0f;
+                float weightedVy = 0f;
+                for (int i = 0; i < v.Count; i++)
+                {
+                    if (s.PartOf(v.StableId[i]) is { } info && info.EntityId == fella)
+                    {
+                        float m = v.Mass[i];
+                        totalMass += m;
+                        weightedVy += m * v.VelocityY[i];
+                    }
+                }
+                return weightedVy / totalMass;
+            }
+
+            foreach (var (label, targetMode, targetPhaseTicks) in new (string, BalanceMode, int)[]
+            {
+                ("RollTuck@15", BalanceMode.RollTuck, 15),
+                ("PushUp@15", BalanceMode.PushUp, 15),
+                ("PushUp@45", BalanceMode.PushUp, 45),
+            })
+            {
+                using var s = new SandboxSession();
+                var box = s.SpawnProp(SandboxPropShape.Box, (0f, 5.0f, 0f), (1.2f, 0.5f, 1.2f), frozen: true);
+                var fella = s.SpawnFella((0f, 5.95f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 5.95f, 0f), (s45, 0f, 0f, c45));
+                int pLane = PartLane(s, fella, pelvis);
+                s.Play();
+
+                var world = worldField.GetValue(s)!;
+                float gravY = (((float X, float Y, float Z))world.GetType().GetProperty("Gravity")!.GetValue(world)!).Y;
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var bal = (FellaBalanceState)args[1]!.GetType().GetField("Balance")!.GetValue(args[1]!)!;
+
+                bool reached = false;
+                for (int t = 0; t < 600; t++)
+                {
+                    s.Step();
+                    if (bal.Mode == targetMode && bal.PhaseTicks >= targetPhaseTicks)
+                    {
+                        reached = true;
+                        break;
+                    }
+                }
+                Check(reached, $"{label}: did not reach {targetMode} phase {targetPhaseTicks} (mode={bal.Mode}, phase={bal.PhaseTicks})");
+
+                float comVy0 = MeasureComVy(s, fella);
+                s.RemoveEntity(box);
+
+                for (int dt = 1; dt <= 36; dt++)
+                {
+                    s.Step();
+                    if (dt == 12 || dt == 24 || dt == 35 || dt == 36)
+                    {
+                        float comVy = MeasureComVy(s, fella);
+                        float expected = comVy0 + gravY * dt / 120f;
+                        float pelvisVy = s.View.VelocityY[pLane];
+                        Console.WriteLine($"  p17 box-removal {label} dt={dt}: comVy={comVy:F4} (expected={expected:F4}), pelvisVy={pelvisVy:F4}, mode={bal.Mode}");
+                        Check(MathF.Abs(comVy - expected) <= 0.005f,
+                            $"{label} dt={dt}: air-force leak detected (comVy={comVy:F4}, expected={expected:F4})");
+                        if (dt == 36)
+                            Check(bal.Mode != BalanceMode.RollTuck && bal.Mode != BalanceMode.PushUp,
+                                $"{label} dt=36: did not abort out of {targetMode} after grace timer (mode={bal.Mode})");
+                    }
+                }
+            }
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
