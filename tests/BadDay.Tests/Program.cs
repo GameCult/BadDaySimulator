@@ -8081,6 +8081,23 @@ public static class Program
 
             s.ReleaseFellaRestraints("fella-1");
             Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "ReleaseFellaRestraints did not clear Restrained flag");
+
+            // Dynamic seat prop carries Fella with it instead of leaving Fella welded to a static box,
+            // and removing the seat prop releases Fella cleanly without a dangling joint.
+            s.SetEntityFrozen("office-chair-seat", false);
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            s.Poke("office-chair-seat", 0, new BodyPoint(chair.X, chair.Y, chair.Z), new BodyPoint(400f, 0f, 0f));
+            for (int t = 0; t < 45; t++) s.Step();
+            var movedChair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            var movedFella = s.GetFellaState("fella-1")!.Value;
+            Check(movedChair.X > chair.X + 0.05f,
+                $"dynamic seat prop did not move enough after impulse (chairX={movedChair.X:0.00} vs {chair.X:0.00})");
+            Check(MathF.Abs(movedFella.Pelvis.X - movedChair.X) < 0.25f,
+                $"pelvis did not follow dynamic seat prop (pelvisX={movedFella.Pelvis.X:0.00}, chairX={movedChair.X:0.00})");
+
+            Check(s.RemoveEntity("office-chair-seat"), "RemoveEntity(office-chair-seat) returned false");
+            Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "removing seat prop did not clear Restrained flag");
+            for (int t = 0; t < 15; t++) s.Step();
         }),
     };
 

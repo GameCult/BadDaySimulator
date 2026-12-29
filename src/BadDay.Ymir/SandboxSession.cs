@@ -112,6 +112,7 @@ public sealed class SandboxSession : IDisposable
         public required ulong FirstStableId;
         public Box3DSoaBodyHandle? StoolBody;
         public ulong StoolStableId;
+        public string? StoolSeatEntityId;
         public Box3DSoaJointHandle? StoolJoint;
         public Box3DSoaBodyHandle? FreezeAnchor;
         public Box3DSoaJointHandle? FreezeJoint;
@@ -680,6 +681,20 @@ public sealed class SandboxSession : IDisposable
         }
         else if (_props.TryGetValue(id, out var prop))
         {
+            foreach (var seated in _fellas.Values)
+            {
+                if (seated.StoolSeatEntityId == id)
+                {
+                    ReleaseStoolRestraint(seated);
+                    seated.LiveRestrained = false;
+                    seated.Def.Restrained = false;
+                    if (Mode == SandboxMode.Edit)
+                    {
+                        var fs = FindSetupEntity(seated.Def.Id);
+                        if (fs is not null) fs.Restrained = false;
+                    }
+                }
+            }
             TeardownProp(prop);
             _props.Remove(id);
             removed = true;
@@ -1150,13 +1165,11 @@ public sealed class SandboxSession : IDisposable
         float targetX = seatX;
         float targetY = seatTopY + 0.14f;
         float targetZ = seatZ;
-        ulong stoolStableId = _nextStableId++;
-        var stoolBody = _world.AddStaticBox(stoolStableId, (targetX, targetY, targetZ - 0.115f), (0.05f, 0.05f, 0.025f), friction: 0.8f);
-        var stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, stoolBody.Lane, pelvisLane, (targetX, targetY, targetZ - 0.09f), (0f, 1f, 0f));
-        _blood.AddInternalSupport(stoolStableId);
+        var stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, seat.Body.Lane, pelvisLane, (targetX, targetY, targetZ - 0.09f), (0f, 1f, 0f));
 
-        fella.StoolBody = stoolBody;
-        fella.StoolStableId = stoolStableId;
+        fella.StoolBody = null;
+        fella.StoolStableId = 0;
+        fella.StoolSeatEntityId = seatEntityId;
         fella.StoolJoint = stoolJoint;
         fella.LiveRestrained = true;
         fella.Def.Restrained = true;
@@ -2340,6 +2353,7 @@ public sealed class SandboxSession : IDisposable
             _blood.RemoveInternalSupport(fella.StoolStableId);
             fella.StoolStableId = 0;
         }
+        fella.StoolSeatEntityId = null;
     }
 
     private void FreezeBody(Box3DSoaBodyHandle body, ref Box3DSoaBodyHandle? anchor, ref Box3DSoaJointHandle? joint)
