@@ -30,23 +30,23 @@ internal static class EditorLayoutMetrics
     public const float InspectorPinRowHeight = 24f;
     public const float InspectorBrainRowHeight = 24f;
     public const float InspectorReleaseBtnHeight = 24f;
-    public const float InspectorFellaStatsHeight = 64f;
+    public const float InspectorFellaStatsHeight = 90f;
     public const float InspectorBarHeight = 16f;
     public const float InspectorBarGap = 2f;
 
     // Docked Pinned Fella Card inside Hierarchy dock
-    public const float PinnedCardHeight = 220f;
+    public const float PinnedCardHeight = 246f;
     public const float PinnedCardBorder = 1f;
     public const float PinnedCardPadding = 5f;
     public const float PinnedCardInset = PinnedCardBorder + PinnedCardPadding; // 6 px
     public const float PinnedCardGap = 3f;
     public const float PinnedCardHeaderHeight = 22f;
-    public const float PinnedCardStatusHeight = 16f;
+    public const float PinnedCardStatusHeight = 42f;
     public const float PinnedBarHeight = 16f;
     public const float PinnedBarGap = 2f;
 
     public const float PinnedCardBarsTopOffset =
-        PinnedCardHeaderHeight + PinnedCardGap + PinnedCardStatusHeight + PinnedCardGap; // 44 px
+        PinnedCardHeaderHeight + PinnedCardGap + PinnedCardStatusHeight + PinnedCardGap; // 70 px
 
     public static float InspectorMetersTopOffset(bool transformEditable)
     {

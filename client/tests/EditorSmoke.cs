@@ -29,6 +29,7 @@ public partial class EditorSmoke : Godot.Node
     private string _tempDir = string.Empty;
     private string _storePath = string.Empty;
     private string? _capturePath;
+    private bool _captureWounded;
     private bool _done;
     private int _wireSeq = 1;
 
@@ -38,6 +39,11 @@ public partial class EditorSmoke : Godot.Node
         {
             if (arg.StartsWith("--capture=", StringComparison.Ordinal))
                 _capturePath = arg["--capture=".Length..];
+            else if (arg.StartsWith("--capture-wounded=", StringComparison.Ordinal))
+            {
+                _capturePath = arg["--capture-wounded=".Length..];
+                _captureWounded = true;
+            }
         }
         _ = RunAsync();
     }
@@ -116,16 +122,61 @@ public partial class EditorSmoke : Godot.Node
         CheckZeroGodotControls(ui);
         CheckThingHealthy("capture startup");
 
-        _editor.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Crate");
-        _editor.SpawnPropAsset(SandboxPropShape.Box, 0.35f, (0.25f, 0.25f, 0.25f), 7800f, false, "Steel Block");
-        _editor.TogglePinFella("fella-1");
-        _editor.SelectEntity("prop-1");
-        await Frames(3);
-        Vector2 pinnedArousalBar = new Vector2(
-            EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset + 50f,
-            Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 2f * (EditorLayoutMetrics.PinnedBarHeight + EditorLayoutMetrics.PinnedBarGap) + 8f);
-        ui.HandleInputEvent(new InputEventMouseMotion { Position = pinnedArousalBar, GlobalPosition = pinnedArousalBar });
-        await Frames(3);
+        if (_captureWounded)
+        {
+            var session = _editor.Session;
+            await Frames(3);
+            string fella = "fella-1";
+            _editor.SelectEntity(fella);
+            _editor.TogglePinFella(fella);
+            InvokeCmd(ui, "cmd.transport.play_pause");
+            await PhysicsFrames(6);
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            InvokeCmd(ui, "cmd.tool.knife");
+            for (int pass = 0; pass < 8 && (session.SeveredJointMask(fella) & (1u << neckJoint)) == 0u; pass++)
+            {
+                var tPose = _editor.Bodies.EntityPoseOf(fella, torso)!.Value;
+                Vector3 neckWorld = tPose * new Vector3(0f, 0.17f, 0.085f);
+                Vector2 neckPx = _editor.Camera.UnprojectPosition(neckWorld);
+                PushClickDragRelease(neckPx + new Vector2(-18f, 0f), neckPx + new Vector2(18f, 0f));
+                await PhysicsFrames(3);
+            }
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            int thighR = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right);
+            int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+            foreach (int pi in new[] { lowerArmL, shinL, thighR, upperArmL })
+            {
+                var pPos = _editor.Bodies.EntityPoseOf(fella, pi)!.Value.Origin;
+                var hit = session.Raycast(new BodyPoint(pPos.X + 0.4f, pPos.Y, pPos.Z), new BodyPoint(-1f, 0f, 0f));
+                if (hit.HasValue)
+                    session.Wound(fella, pi, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+            }
+            await Frames(2);
+            if (ui.CurrentState.DeathPopupVisible)
+                InvokeCmd(ui, "cmd.death_popup.dismiss");
+            _editor.SelectEntity(fella);
+            await Frames(3);
+            Vector2 inspBloodLossBar = new Vector2(
+                Width - EditorLayoutMetrics.InspectorWidth + EditorLayoutMetrics.DockInset + 40f,
+                EditorLayoutMetrics.TopToolbarHeight + EditorLayoutMetrics.InspectorMetersTopOffset(ui.CurrentState.TransformEditable) + 8f * (EditorLayoutMetrics.InspectorBarHeight + EditorLayoutMetrics.InspectorBarGap) + 8f);
+            ui.HandleInputEvent(new InputEventMouseMotion { Position = inspBloodLossBar, GlobalPosition = inspBloodLossBar });
+            await Frames(3);
+        }
+        else
+        {
+            _editor.SpawnPropAsset(SandboxPropShape.Box, 0.30f, (0.25f, 0.25f, 0.25f), 400f, false, "Crate");
+            _editor.SpawnPropAsset(SandboxPropShape.Box, 0.35f, (0.25f, 0.25f, 0.25f), 7800f, false, "Steel Block");
+            _editor.TogglePinFella("fella-1");
+            _editor.SelectEntity("prop-1");
+            await Frames(3);
+            Vector2 pinnedArousalBar = new Vector2(
+                EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset + 50f,
+                Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 2f * (EditorLayoutMetrics.PinnedBarHeight + EditorLayoutMetrics.PinnedBarGap) + 8f);
+            ui.HandleInputEvent(new InputEventMouseMotion { Position = pinnedArousalBar, GlobalPosition = pinnedArousalBar });
+            await Frames(3);
+        }
 
         CheckThingHealthy("capture after spawn/select");
         CheckReadbackDocksAndHole(ui);
@@ -1936,12 +1987,56 @@ public partial class EditorSmoke : Godot.Node
         var severedSt = session.GetFellaState(fella)!.Value;
         Check((severedSt.WoundedPartMask & (1UL << lowerArmL)) != 0UL && (severedSt.SeveredJointMask & (1u << neckJoint)) != 0u,
             $"Expected WoundedPartMask/SeveredJointMask bits set (wounded=0x{severedSt.WoundedPartMask:X}, severed=0x{severedSt.SeveredJointMask:X})");
-        Check(ui.CurrentState.FellaStats.Contains("LowerArm.Left") && ui.CurrentState.FellaStats.Contains("Severed:") && ui.CurrentState.FellaStats.Contains("Neck"),
-            $"Inspector FellaStats missing wounded part or severed joint names: '{ui.CurrentState.FellaStats}'");
-        Check(ui.CurrentState.PinnedFellaStatus.Contains("LowerArm.Left") && ui.CurrentState.PinnedFellaStatus.Contains("Sev:") && ui.CurrentState.PinnedFellaStatus.Contains("Neck"),
-            $"PinnedFellaStatus missing wounded part or severed joint names: '{ui.CurrentState.PinnedFellaStatus}'");
+        Check(ui.CurrentState.FellaStats.Contains("LowerArm.L") && ui.CurrentState.FellaStats.Contains("Severed:") && ui.CurrentState.FellaStats.Contains("Neck") &&
+              !ui.CurrentState.FellaStats.Contains(".Left") && !ui.CurrentState.FellaStats.Contains(".Right"),
+            $"Inspector FellaStats missing compact wounded part or severed joint names: '{ui.CurrentState.FellaStats}'");
+        Check(ui.CurrentState.PinnedFellaStatus.Contains("LowerArm.L") && ui.CurrentState.PinnedFellaStatus.Contains("Sev:") && ui.CurrentState.PinnedFellaStatus.Contains("Neck") &&
+              !ui.CurrentState.PinnedFellaStatus.Contains(".Left") && !ui.CurrentState.PinnedFellaStatus.Contains(".Right"),
+            $"PinnedFellaStatus missing compact wounded part or severed joint names: '{ui.CurrentState.PinnedFellaStatus}'");
         Check(ui.CurrentState.DeathPopupVisible && ui.CurrentState.DeathPopupCause.Contains("Fatal Tissue Trauma"),
             $"Neck slice did not open Fatal Tissue Trauma popup (visible={ui.CurrentState.DeathPopupVisible}, cause='{ui.CurrentState.DeathPopupCause}')");
+        InvokeCmd(ui, "cmd.death_popup.dismiss");
+        await Frames(1);
+
+        // Multi-wound truncation (+N) & TryHitStatBar hover alignment (Pain, BloodLoss) in both Inspector & Pinned card
+        foreach (var extraPart in new[]
+        {
+            SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left),
+            SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Right),
+            SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left),
+        })
+        {
+            var ePos = _editor.Bodies.EntityPoseOf(fella, extraPart)!.Value.Origin;
+            var eHit = session.Raycast(new BodyPoint(ePos.X + 0.4f, ePos.Y, ePos.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(eHit.HasValue && session.Wound(fella, extraPart, eHit.Value.Point, eHit.Value.Normal, WoundTool.Knife),
+                $"Failed to wound extra part index {extraPart} for +N truncation smoke");
+        }
+        await Frames(2);
+        Check(ui.CurrentState.FellaStats.Contains(" +") && ui.CurrentState.PinnedFellaStatus.Contains(" +"),
+            $"Multi-wound FellaStats/PinnedFellaStatus should truncate with +N (Stats='{ui.CurrentState.FellaStats}', Pinned='{ui.CurrentState.PinnedFellaStatus}')");
+
+        float inspHoverX = Width - EditorLayoutMetrics.InspectorWidth + EditorLayoutMetrics.DockInset + 40f;
+        float inspPainY = EditorLayoutMetrics.TopToolbarHeight + EditorLayoutMetrics.InspectorMetersTopOffset(ui.CurrentState.TransformEditable) + 8f;
+        float inspBloodLossY = EditorLayoutMetrics.TopToolbarHeight + EditorLayoutMetrics.InspectorMetersTopOffset(ui.CurrentState.TransformEditable) + 8f * (EditorLayoutMetrics.InspectorBarHeight + EditorLayoutMetrics.InspectorBarGap) + 8f;
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(inspHoverX, inspPainY), GlobalPosition = new Vector2(inspHoverX, inspPainY) });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "Pain", $"Wounded Inspector Pain hover failed: '{_editor.Overlays.ActiveTooltipStat}'");
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(inspHoverX, inspBloodLossY), GlobalPosition = new Vector2(inspHoverX, inspBloodLossY) });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "BloodLoss", $"Wounded Inspector BloodLoss hover failed: '{_editor.Overlays.ActiveTooltipStat}'");
+
+        float pinHoverX = EditorLayoutMetrics.DockInset + EditorLayoutMetrics.PinnedCardInset + 50f;
+        float pinPainY = Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 8f;
+        float pinBloodLossY = Height - EditorLayoutMetrics.AssetBrowserHeight - EditorLayoutMetrics.DockInset - EditorLayoutMetrics.PinnedCardHeight + EditorLayoutMetrics.PinnedCardInset + EditorLayoutMetrics.PinnedCardBarsTopOffset + 8f * (EditorLayoutMetrics.PinnedBarHeight + EditorLayoutMetrics.PinnedBarGap) + 8f;
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(pinHoverX, pinPainY), GlobalPosition = new Vector2(pinHoverX, pinPainY) });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "Pain", $"Wounded Pinned Pain hover failed: '{_editor.Overlays.ActiveTooltipStat}'");
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(pinHoverX, pinBloodLossY), GlobalPosition = new Vector2(pinHoverX, pinBloodLossY) });
+        await Frames(1);
+        Check(_editor.Overlays.ActiveTooltipStat == "BloodLoss", $"Wounded Pinned BloodLoss hover failed: '{_editor.Overlays.ActiveTooltipStat}'");
+        ui.HandleInputEvent(new InputEventMouseMotion { Position = new Vector2(640f, 360f), GlobalPosition = new Vector2(640f, 360f) });
+        await Frames(1);
+
         InvokeCmd(ui, "cmd.transport.reset");
         await Frames(2);
         Check(!ui.CurrentState.DeathPopupVisible, "Reset after neck slice did not clear DeathPopup");

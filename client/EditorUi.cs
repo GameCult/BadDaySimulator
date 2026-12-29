@@ -544,12 +544,12 @@ public partial class EditorUi : ThingV2Canvas
         {
             _state.HasPinnedFella = true;
             _state.PinnedFellaName = string.IsNullOrWhiteSpace(pinnedDef.Name) ? pinnedId : pinnedDef.Name;
-            string pStatus = pst.Dead ? $"DEAD ({DeathCauseFormatter.Format(in pst)})" : (pst.WillBroken ? "BROKEN" : "Intact");
-            string pWoundParts = FormatWoundedParts(session.FellaPlan, pst.WoundedPartMask);
+            string pStatus = pst.Dead ? $"DEAD ({DeathCauseFormatter.Format(in pst)})" : $"{pst.GoalId} | {(pst.WillBroken ? "BROKEN" : "Intact")}";
+            string pWoundParts = FormatWoundedParts(session.FellaPlan, pst.WoundedPartMask, maxItems: 2);
             string pWoundText = pWoundParts.Length > 0 ? $"W:{pst.Wounds} ({pWoundParts})" : $"W:{pst.Wounds}";
-            string pSevered = FormatSeveredJoints(session.FellaPlan, pst.SeveredJointMask);
-            string pSeveredText = pSevered.Length > 0 ? $" | Sev: {pSevered}" : string.Empty;
-            _state.PinnedFellaStatus = $"{pst.GoalId} | {pStatus} | {pWoundText}{pSeveredText}";
+            string pSevered = FormatSeveredJoints(session.FellaPlan, pst.SeveredJointMask, maxItems: 2);
+            string pSeveredText = pSevered.Length > 0 ? $"\nSev: {pSevered}" : string.Empty;
+            _state.PinnedFellaStatus = $"{pStatus}\n{pWoundText}{pSeveredText}";
             _state.PinnedPainPips = EditorUiState.PipsFor(pst.Pain);
             _state.PinnedPainValue = Fmt2(pst.Pain);
             _state.PinnedStrainPips = EditorUiState.PipsFor(pst.Strain);
@@ -1213,13 +1213,12 @@ public partial class EditorUi : ThingV2Canvas
 
                 card.Box(statusBox =>
                 {
-                    statusBox.Text(st.Bind(s => s.PinnedFellaStatus), DimFont, wrap: false, id: "pinned-fella-status");
+                    statusBox.Text(st.Bind(s => s.PinnedFellaStatus), DimFont, wrap: true, id: "pinned-fella-status");
                 }, new LayoutStyle
                 {
                     Width = Dim.Percent(100),
                     Height = Dim.Px(EditorLayoutMetrics.PinnedCardStatusHeight),
                     Overflow = new OverflowClip(),
-                    AlignItems = new ItemAlignCenter(),
                 });
 
                 card.Column(bars =>
@@ -2258,36 +2257,42 @@ public partial class EditorUi : ThingV2Canvas
 
     private static string Fmt2(double v) => v.ToString("0.00", CultureInfo.InvariantCulture);
 
-    private static string FormatLabelSide(string label, Lodur.Side side) =>
-        side == Lodur.Side.Center ? label : $"{label}.{side}";
+    private static string FormatLabelSide(string label, Lodur.Side side) => side switch
+    {
+        Lodur.Side.Left => $"{label}.L",
+        Lodur.Side.Right => $"{label}.R",
+        _ => label,
+    };
 
-    private static string FormatWoundedParts(BodyPlan plan, ulong mask)
+    private static string FormatWoundedParts(BodyPlan plan, ulong mask, int maxItems = 3) =>
+        FormatMaskedLabels(Math.Min(plan.Parts.Count, 64), mask, i => (plan.Parts[i].Label, plan.Parts[i].Side), maxItems);
+
+    private static string FormatSeveredJoints(BodyPlan plan, uint mask, int maxItems = 3) =>
+        FormatMaskedLabels(Math.Min(plan.Joints.Count, 32), mask, i => (plan.Joints[i].Label, plan.Joints[i].Side), maxItems);
+
+    private static string FormatMaskedLabels(int count, ulong mask, Func<int, (string Label, Lodur.Side Side)> getItem, int maxItems)
     {
         if (mask == 0UL) return string.Empty;
         var sb = new System.Text.StringBuilder();
-        int count = Math.Min(plan.Parts.Count, 64);
+        int shown = 0;
+        int extra = 0;
         for (int i = 0; i < count; i++)
         {
             if ((mask & (1UL << i)) == 0UL) continue;
-            if (sb.Length > 0) sb.Append(", ");
-            var part = plan.Parts[i];
-            sb.Append(FormatLabelSide(part.Label, part.Side));
+            if (shown < maxItems)
+            {
+                if (sb.Length > 0) sb.Append(", ");
+                var (label, side) = getItem(i);
+                sb.Append(FormatLabelSide(label, side));
+                shown++;
+            }
+            else
+            {
+                extra++;
+            }
         }
-        return sb.ToString();
-    }
-
-    private static string FormatSeveredJoints(BodyPlan plan, uint mask)
-    {
-        if (mask == 0u) return string.Empty;
-        var sb = new System.Text.StringBuilder();
-        int count = Math.Min(plan.Joints.Count, 32);
-        for (int i = 0; i < count; i++)
-        {
-            if ((mask & (1u << i)) == 0u) continue;
-            if (sb.Length > 0) sb.Append(", ");
-            var joint = plan.Joints[i];
-            sb.Append(FormatLabelSide(joint.Label, joint.Side));
-        }
+        if (extra > 0)
+            sb.Append(" +").Append(extra);
         return sb.ToString();
     }
 
