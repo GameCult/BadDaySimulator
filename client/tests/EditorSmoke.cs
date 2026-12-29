@@ -1311,20 +1311,32 @@ public partial class EditorSmoke : Godot.Node
             w.Settle(pHandles.AsSpan(1, 1));
 
             var wv = w.View;
-            int negBodyWet = 0, posBodyWet = 0;
+            int negBodyWet = 0;
             for (int i = 0; i < wv.WetCount; i++)
             {
-                if (wv.WetLive[i] == 0) continue;
-                if (wv.WetBody[i] < 0) negBodyWet++;
-                else posBodyWet++;
+                if (wv.WetLive[i] != 0 && wv.WetBody[i] < 0)
+                    negBodyWet++;
             }
-            _editor.Blood.Sync(wv);
-            Check(_editor.Blood.PatchCount == posBodyWet,
-                $"BloodRenderer drew {_editor.Blood.PatchCount} patches, expected {posBodyWet} (negBodyWet={negBodyWet})");
-            Check(_editor.Blood.ExcludedWetCount >= negBodyWet,
-                $"BloodRenderer ExcludedWetCount={_editor.Blood.ExcludedWetCount} < negBodyWet={negBodyWet}");
-            foreach (var patch in _editor.Blood.Patches)
-                Check(patch.Origin.Y < 0.05f, $"BloodRenderer drew floating stacked patch at Y={patch.Origin.Y:F3}");
+            var prevFilms = _editor.Blood.FilmNodes;
+            var prevStains = _editor.Blood.SurfaceStains;
+            var prevDrips = _editor.Blood.Drips;
+            try
+            {
+                _editor.Blood.FilmNodes = null;
+                _editor.Blood.SurfaceStains = null;
+                _editor.Blood.Drips = null;
+                _editor.Blood.Sync(wv);
+                Check(_editor.Blood.PatchCount == 0,
+                    $"BloodRenderer drew {_editor.Blood.PatchCount} patches with no Blood film provider wired (expected 0)");
+                Check(_editor.Blood.ExcludedWetCount >= negBodyWet,
+                    $"BloodRenderer ExcludedWetCount={_editor.Blood.ExcludedWetCount} < negBodyWet={negBodyWet}");
+            }
+            finally
+            {
+                _editor.Blood.FilmNodes = prevFilms;
+                _editor.Blood.SurfaceStains = prevStains;
+                _editor.Blood.Drips = prevDrips;
+            }
         }
 
         // Clean final reset
@@ -1339,6 +1351,94 @@ public partial class EditorSmoke : Godot.Node
         await CheckP10HudAndNeckCutAsync(ui);
         await CheckP12FeaturesAsync(ui);
         await CheckP17FeaturesAsync(ui);
+        await CheckP19FeaturesAsync(ui);
+    }
+
+    private async Task CheckP19FeaturesAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+
+        // Tilted plank below a bleeding Fella: verifies object-local films/stains, zero overhang past plank edges, and Reset cleanup.
+        float tilt = 15f * MathF.PI / 180f;
+        var plankId = session.SpawnProp(
+            SandboxPropShape.Box,
+            (0f, 0.55f, 0.05f),
+            (0.55f, 0.025f, 0.30f),
+            rotation: (0f, 0f, MathF.Sin(-tilt * 0.5f), MathF.Cos(-tilt * 0.5f)),
+            frozen: true,
+            name: "Plank");
+        var fellaId = session.SpawnFella((-0.46f, 0.20f, -0.35f), FellaBrainKind.Passive, restrained: true);
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(2);
+
+        int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+        var ap = _editor.Bodies.EntityPoseOf(fellaId, armL)!.Value.Origin;
+        Check(session.Wound(fellaId, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.038f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+            "P19 tilted plank test: Knife refused on Fella LowerArm.Left");
+
+        await PhysicsFrames(240);
+
+        Check(_editor.Blood.FilmCount + _editor.Blood.StainCount > 0,
+            $"P19: no blood films/stains drawn after bleeding onto tilted plank (films={_editor.Blood.FilmCount}, stains={_editor.Blood.StainCount})");
+        Check(session.SurfaceBloodStains.Length == _editor.Blood.StainCount,
+            $"P19: BloodRenderer StainCount={_editor.Blood.StainCount} != session={session.SurfaceBloodStains.Length}");
+        Check(session.BloodFilms.Length == _editor.Blood.FilmCount,
+            $"P19: BloodRenderer FilmCount={_editor.Blood.FilmCount} != session={session.BloodFilms.Length}");
+
+        // Verify zero overhang past plank half-extents for any patch sitting on the plank
+        var plankPose = _editor.Bodies.EntityPoseOf(plankId)!.Value;
+        var v = session.View;
+        int plankLane = -1;
+        for (int b = 0; b < v.Count; b++)
+        {
+            if (session.PartOf(v.StableId[b]) is { EntityId: var eid } && eid == plankId)
+            {
+                plankLane = b;
+                break;
+            }
+        }
+        Check(plankLane >= 0, "P19: could not find plank lane");
+        float sx = v.Size0[plankLane], sy = v.Size1[plankLane], sz = v.Size2[plankLane];
+        ulong plankSid = v.StableId[plankLane];
+        for (int i = 0; i < _editor.Blood.Patches.Count; i++)
+        {
+            var pt = _editor.Blood.Patches[i];
+            var local = plankPose.AffineInverse() * pt.Origin;
+            if (MathF.Abs(local.Y - sy) < 0.01f && MathF.Abs(local.X) <= sx + 0.05f && MathF.Abs(local.Z) <= sz + 0.05f)
+            {
+                for (int cx = -1; cx <= 1; cx += 2)
+                    for (int cz = -1; cz <= 1; cz += 2)
+                    {
+                        Vector3 cornerWorld = pt.Origin + pt.Basis.Column0 * cx + pt.Basis.Column2 * cz;
+                        Vector3 cornerLocal = plankPose.AffineInverse() * cornerWorld;
+                        Check(MathF.Abs(cornerLocal.X) <= sx + 1e-4f && MathF.Abs(cornerLocal.Z) <= sz + 1e-4f,
+                            $"P19: blood quad on plank overhangs edge (local={cornerLocal}, half=({sx},{sy},{sz}))");
+                    }
+            }
+        }
+
+        // RemoveEntity clears plank-attached stains/films
+        session.RemoveEntity(plankId);
+        await Frames(2);
+        CheckRemovedSupportCleared(session, plankSid);
+
+        // Reset clears all blood layers cleanly
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(_editor.Blood.FilmCount == 0 && _editor.Blood.StainCount == 0 && _editor.Blood.DripCount == 0 && _editor.Blood.PatchCount == 0,
+            $"P19: Reset left blood layers (films={_editor.Blood.FilmCount}, stains={_editor.Blood.StainCount}, drips={_editor.Blood.DripCount})");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P19 checks left a Light3D in Editor scene");
+    }
+
+    private void CheckRemovedSupportCleared(SandboxSession session, ulong plankSid)
+    {
+        foreach (var st in session.SurfaceBloodStains)
+            Check(st.SupportStableId != plankSid, $"P19: RemoveEntity left stain on removed plank {plankSid}");
+        foreach (var fm in session.BloodFilms)
+            Check(fm.SupportStableId != plankSid, $"P19: RemoveEntity left film on removed plank {plankSid}");
     }
 
     private async Task CheckP9FeaturesAsync(EditorUi ui)

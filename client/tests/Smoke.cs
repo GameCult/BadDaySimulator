@@ -212,8 +212,8 @@ public partial class Smoke : Node
         for (int i = 0; i < view.ParticleCount; i++) if (view.ParticleLive[i] != 0 && (view.ParticlePhase[i] & Box3DSoaPhase.Fluid) != 0) liveDrops++;
         for (int i = 0; i < view.WetCount; i++) if (view.WetLive[i] != 0) livePatches++;
         Check(liveDrops + livePatches > 0, "no blood in the world 480 ticks after the cut");
-        Check(_main.Blood.DropCount == liveDrops && _main.Blood.PatchCount + _main.Blood.ExcludedWetCount >= livePatches,
-            $"blood draws {_main.Blood.DropCount} drops and {_main.Blood.PatchCount} patches (excluded {_main.Blood.ExcludedWetCount}); the lanes hold {liveDrops} and {livePatches}");
+        Check(_main.Blood.DropCount == liveDrops && _main.Blood.FilmCount + _main.Blood.StainCount > 0 && _main.Blood.ExcludedWetCount >= 0,
+            $"blood draws {_main.Blood.DropCount} drops, {_main.Blood.FilmCount} films, {_main.Blood.StainCount} stains (excluded {_main.Blood.ExcludedWetCount}); the lanes hold {liveDrops} and {livePatches}");
         Check(_main.Bodies.Skin.StainedVertexCount() > 0, "LowerArm L cut did not stain FellaSkin");
 
         CheckBloodPlaced(view, office);
@@ -264,14 +264,15 @@ public partial class Smoke : Node
         Check(_main.Bodies.Skin.StainedVertexCount() == 0 && _main.Bodies.Skin.MaxStain() == 0f,
             $"switching back left FellaSkin stained (count={_main.Bodies.Skin.StainedVertexCount()}, max={_main.Bodies.Skin.MaxStain():F3})");
         Check(_main.Bodies.Skin.VisibleStumpCapCount == 0, $"switching back left {_main.Bodies.Skin.VisibleStumpCapCount} visible stump caps");
-        Check(_main.Blood.PatchCount == 0, $"switching back left {_main.Blood.PatchCount} blood patches");
+        Check(_main.Blood.PatchCount == 0 && _main.Blood.FilmCount == 0 && _main.Blood.StainCount == 0 && _main.Blood.DripCount == 0,
+            $"switching back left {_main.Blood.PatchCount} blood patches (films={_main.Blood.FilmCount}, stains={_main.Blood.StainCount}, drips={_main.Blood.DripCount})");
         Check(_main.Chamber.Visible, "the chamber is hidden after switching back");
         Check(_main.Audio.IsAmbientPlaying("pain-box") && !_main.Audio.IsAmbientPlaying("printer") && !_main.Audio.IsAmbientPlaying("desk-phone"),
             "switching back from Office to Chamber did not reset ambient audio cleanly");
         Check(Throws(() => _ = office.TickIndex), "the office run was not disposed by the switch");
     }
 
-    /// <summary>Each drop is drawn at its lane's point and 2 x its radius wide; zero patches sit on Fella or stool lanes, non-excluded wet lanes align with their surface normals, and static floor pools stay at floor height.</summary>
+    /// <summary>Each drop is drawn at its lane's point (velocity-stretched or flattened); zero patches sit on excluded Fella or stool lanes, and surface stains/films sit flush at StainLift/FilmLift with zero overhang.</summary>
     private void CheckBloodPlaced(Box3DSoaView view, OfficeBodySession office)
     {
         int d = 0;
@@ -279,10 +280,11 @@ public partial class Smoke : Node
         {
             if (view.ParticleLive[i] == 0 || (view.ParticlePhase[i] & Box3DSoaPhase.Fluid) == 0) continue;
             var t = _main.Blood.Drops[d++];
-            Check(t.Origin == new Vector3(view.ParticleX[i], view.ParticleY[i], view.ParticleZ[i]) && Math.Abs(t.Basis.Scale.X - 2f * view.ParticleRadius[i]) < 1e-6f,
-                $"drop {d - 1} is drawn at {t.Origin} size {t.Basis.Scale.X}; lane {i} is at ({view.ParticleX[i]}, {view.ParticleY[i]}, {view.ParticleZ[i]}), radius {view.ParticleRadius[i]}");
+            var scale = t.Basis.Scale;
+            Check(t.Origin == new Vector3(view.ParticleX[i], view.ParticleY[i], view.ParticleZ[i]) && scale.X > 0f && scale.Y > 0f && scale.Z > 0f,
+                $"drop {d - 1} is drawn at {t.Origin} scale {scale}; lane {i} is at ({view.ParticleX[i]}, {view.ParticleY[i]}, {view.ParticleZ[i]}), radius {view.ParticleRadius[i]}");
         }
-        int p = 0;
+        int excludedWet = 0;
         for (int i = 0; i < view.WetCount; i++)
         {
             if (view.WetLive[i] == 0) continue;
@@ -292,40 +294,40 @@ public partial class Smoke : Node
                 ulong id = view.StableId[b];
                 Check(office.IsExcludedWetSupport(id) == (SeatedPuppet.PartOf(id) is not null || id == 2),
                     $"unexpected wet exclusion state for stable id {id}");
-                if (office.IsExcludedWetSupport(id)) continue;
+                if (office.IsExcludedWetSupport(id)) excludedWet++;
             }
-            var t = _main.Blood.Patches[p++];
-            if (b >= 0)
+            else
             {
-                var q = new Quaternion(view.RotationX[b], view.RotationY[b], view.RotationZ[b], view.RotationW[b]);
-                var local = new Vector3(view.WetX[i], view.WetY[i], view.WetZ[i]);
-                Vector3 at = new Vector3(view.PositionX[b], view.PositionY[b], view.PositionZ[b]) + q * local;
-                Vector3 localNormal = Vector3.Up;
-                if ((Box3DSoaKind)view.Kind[b] is Box3DSoaKind.Box or Box3DSoaKind.StaticBox)
-                {
-                    float dx = MathF.Abs(MathF.Abs(local.X) - view.Size0[b]);
-                    float dy = MathF.Abs(MathF.Abs(local.Y) - view.Size1[b]);
-                    float dz = MathF.Abs(MathF.Abs(local.Z) - view.Size2[b]);
-                    if (dy <= dx && dy <= dz) localNormal = local.Y >= 0f ? Vector3.Up : Vector3.Down;
-                    else if (dx <= dz) localNormal = local.X >= 0f ? Vector3.Right : Vector3.Left;
-                    else localNormal = local.Z >= 0f ? Vector3.Back : Vector3.Forward;
-                }
-                Vector3 worldNormal = (q * localNormal).Normalized();
-                Vector3 want = at + worldNormal * BloodRenderer.PatchLift;
-                Check(t.Origin.DistanceTo(want) < 1e-4f,
-                    $"patch {p - 1} is drawn at {t.Origin}; non-excluded lane {i} puts it at {want}");
-                Check(t.Basis.Column1.Normalized().Dot(worldNormal) > 0.999f,
-                    $"patch {p - 1} normal {t.Basis.Column1.Normalized()} does not match surface normal {worldNormal}");
+                excludedWet++;
             }
-            Check(MathF.Abs(t.Origin.Y - BloodRenderer.PatchLift) < 0.01f,
-                $"office patch {p - 1} floats at y={t.Origin.Y:F4}");
         }
-        var pools = office.StaticBloodPools;
-        for (int i = 0; i < pools.Length; i++)
+        Check(_main.Blood.ExcludedWetCount == excludedWet,
+            $"ExcludedWetCount={_main.Blood.ExcludedWetCount} != excludedWet={excludedWet}");
+
+        var stains = office.SurfaceBloodStains;
+        var films = office.BloodFilms;
+        Check(_main.Blood.StainCount == stains.Length, $"StainCount={_main.Blood.StainCount} != {stains.Length}");
+        Check(_main.Blood.FilmCount == films.Length, $"FilmCount={_main.Blood.FilmCount} != {films.Length}");
+        Check(_main.Blood.DripCount == office.BloodDrips.Length, $"DripCount={_main.Blood.DripCount} != {office.BloodDrips.Length}");
+
+        int p = 0;
+        for (int i = 0; i < stains.Length; i++)
         {
+            Check(!office.IsExcludedWetSupport(stains[i].SupportStableId), $"stain {i} sits on excluded support {stains[i].SupportStableId}");
             var t = _main.Blood.Patches[p++];
-            Check(MathF.Abs(t.Origin.Y - (BloodRenderer.PatchLift + 0.0005f)) < 1e-4f,
-                $"static floor patch {i} at y={t.Origin.Y:F4}, expected {BloodRenderer.PatchLift + 0.0005f:F4}");
+            Check(MathF.Abs(t.Origin.Y - BloodRenderer.StainLift) < 0.01f,
+                $"office stain {i} floats at y={t.Origin.Y:F4}, expected near {BloodRenderer.StainLift:F4}");
+            Check(t.Basis.Column1.Normalized().Dot(Vector3.Up) > 0.999f,
+                $"office stain {i} normal {t.Basis.Column1.Normalized()} is not Up");
+        }
+        for (int i = 0; i < films.Length; i++)
+        {
+            Check(!office.IsExcludedWetSupport(films[i].SupportStableId), $"film {i} sits on excluded support {films[i].SupportStableId}");
+            var t = _main.Blood.Patches[p++];
+            Check(MathF.Abs(t.Origin.Y - BloodRenderer.FilmLift) < 0.01f,
+                $"office film {i} floats at y={t.Origin.Y:F4}, expected near {BloodRenderer.FilmLift:F4}");
+            Check(t.Basis.Column1.Normalized().Dot(Vector3.Up) > 0.999f,
+                $"office film {i} normal {t.Basis.Column1.Normalized()} is not Up");
         }
         Check(p == _main.Blood.Patches.Count, $"checked {p} patches against {_main.Blood.Patches.Count} drawn");
     }

@@ -3490,6 +3490,9 @@ public static class Program
                 _ = body.TryGetStains(out _, out _, out _);
                 _ = body.IsExcludedWetSupport(2);
                 _ = body.StaticBloodPools.Length;
+                _ = body.BloodFilms.Length;
+                _ = body.SurfaceBloodStains.Length;
+                _ = body.BloodDrips.Length;
             }
 
             long before = GC.GetAllocatedBytesForCurrentThread();
@@ -3499,6 +3502,9 @@ public static class Program
                 _ = body.TryGetStains(out _, out _, out _);
                 _ = body.IsExcludedWetSupport(2);
                 _ = body.StaticBloodPools.Length;
+                _ = body.BloodFilms.Length;
+                _ = body.SurfaceBloodStains.Length;
+                _ = body.BloodDrips.Length;
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Console.WriteLine($"  p3 steady-state 1000 ticks allocated: {allocated} bytes");
@@ -7539,6 +7545,290 @@ public static class Program
                 Check(bal.GroundedTicksRemaining == 0 && bal.PhaseTicks == 0,
                     $"p18 {label} grab did not yield balance (grounded={bal.GroundedTicksRemaining}, phase={bal.PhaseTicks})");
             }
+        }),
+
+        ("p19 blood: tilted plank downhill flow (<16.7 deg) and edge drip onto crate and ground below", () =>
+        {
+            using var s = new SandboxSession();
+            float tiltRad = 15f * MathF.PI / 180f; // shallower than Ymir atan(0.30)=16.7 deg friction freeze
+            var plank = s.SpawnProp(
+                SandboxPropShape.Box,
+                (0f, 0.55f, 0.05f),
+                (0.55f, 0.025f, 0.30f),
+                frozen: true,
+                rotation: (0f, 0f, MathF.Sin(-tiltRad * 0.5f), MathF.Cos(-tiltRad * 0.5f)),
+                name: "TiltedPlank");
+            var crate = s.SpawnProp(SandboxPropShape.Box, (0.72f, 0.15f, 0.05f), (0.30f, 0.15f, 0.35f), frozen: true, name: "CatchCrate");
+            var fella = s.SpawnFella((-0.46f, 0.20f, -0.35f), FellaBrainKind.Passive, restrained: true);
+            int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            var ap = PartPose(s, fella, armL).Pos;
+            Check(s.Wound(fella, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.038f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                "Knife refused on LowerArm.Left");
+
+            ulong plankId = 0, crateId = 0;
+            var v0 = s.View;
+            for (int b = 0; b < v0.Count; b++)
+            {
+                var owner = s.PartOf(v0.StableId[b]);
+                if (owner is { EntityId: var eid })
+                {
+                    if (eid == plank) plankId = v0.StableId[b];
+                    else if (eid == crate) crateId = v0.StableId[b];
+                }
+            }
+            Check(plankId != 0 && crateId != 0, "Missing plank or crate stableId");
+
+            s.Play();
+            bool sawDownhillFlow = false;
+            bool sawDrip = false;
+            bool sawLowerStain = false;
+            float maxPlankX = float.MinValue;
+            for (int t = 0; t < 960; t++)
+            {
+                s.Step();
+                foreach (var f in s.BloodFilms)
+                {
+                    if (f.SupportStableId == plankId)
+                    {
+                        if (f.Vx > 0.05f) sawDownhillFlow = true;
+                        if (f.Lx > maxPlankX) maxPlankX = f.Lx;
+                    }
+                }
+                if (s.BloodDrips.Length > 0) sawDrip = true;
+                foreach (var st in s.SurfaceBloodStains)
+                {
+                    if (st.SupportStableId == crateId || st.SupportStableId == 1)
+                        sawLowerStain = true;
+                }
+            }
+            Console.WriteLine($"  p19 tilted plank: maxPlankX={maxPlankX:F3}, flow={sawDownhillFlow}, drip={sawDrip}, lowerStain={sawLowerStain}");
+            Check(sawDownhillFlow && maxPlankX > 0.10f, $"blood did not flow downhill on 15 deg plank (flow={sawDownhillFlow}, maxX={maxPlankX:F3})");
+            Check(sawDrip, "no BloodDrip detached off tilted plank edge");
+            Check(sawLowerStain, "no stain reached Crate or Ground below tilted plank");
+        }),
+
+        ("p19 blood: prop-local stains move and rotate with prop, pour when tilted, and clear on RemoveEntity", () =>
+        {
+            using var s = new SandboxSession();
+            var plank = s.SpawnProp(SandboxPropShape.Box, (0f, 0.55f, 0.05f), (0.55f, 0.025f, 0.30f), frozen: true, name: "MovablePlank");
+            var fella = s.SpawnFella((-0.21f, 0.20f, -0.35f), FellaBrainKind.Passive, restrained: true);
+            int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            var ap = PartPose(s, fella, armL).Pos;
+            Check(s.Wound(fella, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.038f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                "Knife refused on LowerArm.Left");
+
+            ulong plankId = 0;
+            var v0 = s.View;
+            for (int b = 0; b < v0.Count; b++)
+            {
+                if (s.PartOf(v0.StableId[b]) is { EntityId: var eid } && eid == plank) { plankId = v0.StableId[b]; break; }
+            }
+            Check(plankId != 0, "Missing plank stableId");
+
+            s.Play();
+            for (int t = 0; t < 360; t++) s.Step();
+            s.RemoveEntity(fella);
+
+            int stainsBefore = 0, filmsBefore = 0;
+            float meanLxBefore = 0f;
+            foreach (var st in s.SurfaceBloodStains)
+                if (st.SupportStableId == plankId) stainsBefore++;
+            foreach (var fm in s.BloodFilms)
+                if (fm.SupportStableId == plankId) { filmsBefore++; meanLxBefore += fm.Lx; }
+            Check(stainsBefore > 0 && filmsBefore > 0, $"plank not stained before move (stains={stainsBefore}, films={filmsBefore})");
+            meanLxBefore /= filmsBefore;
+
+            // Translate and tilt 15 deg around Z in Play mode: local stains stay attached and tilt redirects gT downhill (+X)
+            float tilt = 15f * MathF.PI / 180f;
+            s.SetEntityTransform(plank, (2.0f, 0.85f, -0.5f), (0f, 0f, MathF.Sin(-tilt * 0.5f), MathF.Cos(-tilt * 0.5f)));
+            int stainsAfterMove = 0;
+            foreach (var st in s.SurfaceBloodStains)
+                if (st.SupportStableId == plankId) stainsAfterMove++;
+            Check(stainsAfterMove == stainsBefore, $"stains changed across SetEntityTransform ({stainsBefore} -> {stainsAfterMove})");
+
+            bool poured = false;
+            float meanLxAfter = meanLxBefore;
+            for (int t = 0; t < 240; t++)
+            {
+                s.Step();
+                foreach (var fm in s.BloodFilms)
+                    if (fm.SupportStableId == plankId && fm.Vx > 0.05f) poured = true;
+            }
+            int filmsAfter = 0;
+            float sumLx = 0f;
+            foreach (var fm in s.BloodFilms)
+                if (fm.SupportStableId == plankId) { filmsAfter++; sumLx += fm.Lx; }
+            if (filmsAfter > 0) meanLxAfter = sumLx / filmsAfter;
+            Check(poured && (filmsAfter == 0 || meanLxAfter > meanLxBefore + 0.05f),
+                $"tilted moved plank did not pour pooled blood downhill (poured={poured}, lx {meanLxBefore:F3}->{meanLxAfter:F3}, films={filmsAfter})");
+
+            s.RemoveEntity(plank);
+            foreach (var st in s.SurfaceBloodStains)
+                Check(st.SupportStableId != plankId, "RemoveEntity left SurfaceBloodStain for removed plank");
+            foreach (var fm in s.BloodFilms)
+                Check(fm.SupportStableId != plankId, "RemoveEntity left BloodFilmNode for removed plank");
+        }),
+
+        ("p19 blood: flat floor organic spread, vertical face streak, sphere underside drip, and Fella >256 mark merge", () =>
+        {
+            // 1. Flat floor spread
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                var ap = PartPose(s, fella, armL).Pos;
+                Check(s.Wound(fella, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.04f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                    "Knife refused on LowerArm.Left");
+                s.Play();
+                for (int t = 0; t < 600; t++) s.Step();
+                float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
+                int floorNodes = 0;
+                foreach (var fm in s.BloodFilms)
+                {
+                    if (fm.SupportStableId != 1) continue;
+                    floorNodes++;
+                    minX = MathF.Min(minX, fm.Lx); maxX = MathF.Max(maxX, fm.Lx);
+                    minZ = MathF.Min(minZ, fm.Lz); maxZ = MathF.Max(maxZ, fm.Lz);
+                }
+                Check(floorNodes >= 3 && (maxX - minX > 0.04f || maxZ - minZ > 0.04f),
+                    $"flat floor spread too small (nodes={floorNodes}, dx={maxX - minX:F3}, dz={maxZ - minZ:F3})");
+            }
+
+            // 2. Vertical box face streak
+            using (var s = new SandboxSession())
+            {
+                var wall = s.SpawnProp(SandboxPropShape.Box, (0.55f, 0.70f, 0f), (0.12f, 0.65f, 0.45f), frozen: true, name: "Wall");
+                var fella = s.SpawnFella((0f, 0.30f, 0f), FellaBrainKind.Passive, restrained: true);
+                int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                var ap = PartPose(s, fella, armL).Pos;
+                Check(s.Wound(fella, armL, new BodyPoint(ap.X + 0.035f, ap.Y, ap.Z), new BodyPoint(1f, 0f, 0f), WoundTool.Knife),
+                    "Knife refused on LowerArm.Left toward Wall");
+                ulong wallId = 0;
+                var v0 = s.View;
+                for (int b = 0; b < v0.Count; b++)
+                    if (s.PartOf(v0.StableId[b]) is { EntityId: var eid } && eid == wall) { wallId = v0.StableId[b]; break; }
+                s.Play();
+                float minWallY = float.MaxValue, maxWallY = float.MinValue;
+                int wallSideStains = 0;
+                for (int t = 0; t < 480; t++) s.Step();
+                foreach (var st in s.SurfaceBloodStains)
+                {
+                    if (st.SupportStableId == wallId && MathF.Abs(st.Nx) > 0.7f)
+                    {
+                        wallSideStains++;
+                        minWallY = MathF.Min(minWallY, st.Ly);
+                        maxWallY = MathF.Max(maxWallY, st.Ly);
+                    }
+                }
+                Check(wallSideStains > 0 && maxWallY - minWallY > 0.02f,
+                    $"vertical wall side did not streak downward (stains={wallSideStains}, spanY={maxWallY - minWallY:F3})");
+            }
+
+            // 3. Sphere curvature wrap and underside drip
+            using (var s = new SandboxSession())
+            {
+                var sphere = s.SpawnProp(SandboxPropShape.Sphere, (0.21f, 0.55f, 0.22f), (0.25f, 0.25f, 0.25f), frozen: true, name: "Heavy Sphere");
+                var fella = s.SpawnFella((0f, 0.20f, 0f), FellaBrainKind.Passive, restrained: true);
+                int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                var ap = PartPose(s, fella, armL).Pos;
+                Check(s.Wound(fella, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.038f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife),
+                    "Knife refused on LowerArm.Left above Sphere");
+                ulong sphereId = 0;
+                var v0 = s.View;
+                for (int b = 0; b < v0.Count; b++)
+                    if (s.PartOf(v0.StableId[b]) is { EntityId: var eid } && eid == sphere) { sphereId = v0.StableId[b]; break; }
+                s.Play();
+                bool sawSphereStain = false, sawFloorUnderSphere = false;
+                for (int t = 0; t < 600; t++) s.Step();
+                foreach (var st in s.SurfaceBloodStains)
+                {
+                    if (st.SupportStableId == sphereId) sawSphereStain = true;
+                    if (st.SupportStableId == 1) sawFloorUnderSphere = true;
+                }
+                Check(sawSphereStain && sawFloorUnderSphere,
+                    $"sphere wrap/drip incomplete (sphereStain={sawSphereStain}, floorStain={sawFloorUnderSphere})");
+            }
+
+            // 4. Fella >256 mark merge instead of silent drop
+            using (var body = new SeatedBody())
+            {
+                int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var bloodField = typeof(SeatedBody).GetField("_blood", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var ragdollField = typeof(SeatedBody).GetField("_ragdoll", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var bloodObj = (Blood)bloodField.GetValue(body)!;
+                var ragdollObj = (Lodur.Body.Ymir.Ragdoll)ragdollField.GetValue(body)!;
+                var entry = ((System.Collections.IList)typeof(Blood).GetField("_ragdolls", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(bloodObj)!)[0]!;
+                var recordStain = typeof(Blood).GetMethod("RecordStain", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+                int parts = SeatedPuppet.Plan.Parts.Count;
+                for (int k = 0; k < 270; k++)
+                {
+                    int p = k % parts;
+                    int slot = k / parts;
+                    float y = (slot - 7) * 0.06f; // > StainMergeRadius (0.04 m)
+                    recordStain.Invoke(bloodObj, new object[] { entry, p, 0f, y, 0.04f, 0.05f, 0.2f });
+                }
+                Check(body.TryGetStains(out _, out int vBefore, out var marksBefore) && marksBefore.Length == 256,
+                    $"expected 256 saturated marks, got {marksBefore.Length}");
+
+                // Add another stain on Shin.Left outside merge radius (distance > 0.04 m from existing Shin.Left marks): must merge into nearest Shin.Left mark rather than drop
+                recordStain.Invoke(bloodObj, new object[] { entry, shinL, 0f, 10.0f, 0.04f, 0.06f, 0.4f });
+                Check(body.TryGetStains(out _, out int vAfter, out var marksAfter) && vAfter > vBefore && marksAfter.Length == 256,
+                    $"257th stain on Shin.Left was silently dropped (v {vBefore}->{vAfter}, len={marksAfter.Length})");
+                bool shinGrew = false;
+                for (int i = 0; i < marksAfter.Length; i++)
+                {
+                    if (marksAfter[i].Part == shinL && marksAfter[i].Radius > 0.05f) { shinGrew = true; break; }
+                }
+                Check(shinGrew, "257th stain on Shin.Left did not merge into nearest same-part mark");
+                _ = ragdollObj; _ = torso;
+            }
+        }),
+
+        ("p19 blood: replay determinism and <1 ms/tick CPU budget", () =>
+        {
+            static (BloodFilmNode[] Films, SurfaceBloodStain[] Stains, BloodDrip[] Drips) RunSeeded(ulong seed)
+            {
+                using var s = new SandboxSession();
+                s.LoadScene(new SandboxSceneDef { Seed = seed });
+                float tilt = 15f * MathF.PI / 180f;
+                s.SpawnProp(SandboxPropShape.Box, (0f, 0.55f, 0.05f), (0.55f, 0.025f, 0.30f), frozen: true,
+                    rotation: (0f, 0f, MathF.Sin(-tilt * 0.5f), MathF.Cos(-tilt * 0.5f)));
+                var f = s.SpawnFella((-0.46f, 0.20f, -0.35f), FellaBrainKind.Passive, restrained: true);
+                int armL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+                var ap = PartPose(s, f, armL).Pos;
+                s.Wound(f, armL, new BodyPoint(ap.X, ap.Y, ap.Z + 0.038f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+                s.Play();
+                for (int t = 0; t < 480; t++) s.Step();
+                return (s.BloodFilms.ToArray(), s.SurfaceBloodStains.ToArray(), s.BloodDrips.ToArray());
+            }
+
+            var a = RunSeeded(424242UL);
+            var b = RunSeeded(424242UL);
+            Check(a.Films.AsSpan().SequenceEqual(b.Films), "BloodFilms differ across identical seeded runs");
+            Check(a.Stains.AsSpan().SequenceEqual(b.Stains), "SurfaceBloodStains differ across identical seeded runs");
+            Check(a.Drips.AsSpan().SequenceEqual(b.Drips), "BloodDrips differ across identical seeded runs");
+
+            // Full-load CPU tick budget benchmark for Blood.AfterStep (StepFilmAndDrips)
+            var bp = new BloodParameters();
+            using var body = new SeatedBody(bp);
+            int torsoIdx = SeatedPuppet.Plan.PartIndex("Torso");
+            var tPos = SeatedPuppet.Plan.Parts[torsoIdx].Position;
+            var bleeds = new double[SeatedPuppet.Plan.Parts.Count];
+            body.OpenWound(torsoIdx, new BodyPoint(tPos.X, tPos.Y, tPos.Z + 0.07f), new BodyPoint(0f, 0f, 1f));
+            bleeds[torsoIdx] = 6.0 * bp.DropVolume * Hz / bp.Gain;
+            for (int t = 0; t < 600; t++) body.DriveAndStep(1.0 / Hz, bleeds);
+
+            var bloodField = typeof(SeatedBody).GetField("_blood", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var bloodObj = (Blood)bloodField.GetValue(body)!;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            const int benchTicks = 360;
+            for (int t = 0; t < benchTicks; t++) bloodObj.AfterStep(1.0 / Hz);
+            sw.Stop();
+            double msPerTick = sw.Elapsed.TotalMilliseconds / benchTicks;
+            Console.WriteLine($"  p19 full-load Blood.AfterStep (StepFilmAndDrips)={msPerTick:F3} ms/tick (films={body.BloodFilms.Length}, stains={body.SurfaceBloodStains.Length})");
+            Check(msPerTick < 1.0, $"full-load StepFilmAndDrips tick budget exceeded: {msPerTick:F3} ms/tick");
         }),
     };
 
