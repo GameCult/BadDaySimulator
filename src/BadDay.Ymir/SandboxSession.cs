@@ -169,6 +169,7 @@ public sealed class SandboxSession : IDisposable
     private readonly int[] _stackOf;
     private readonly int _cutIndex, _bruiseIndex, _concussionIndex, _tearIndex, _analgesiaIndex, _clottingIndex, _strokeIndex;
     private readonly int _pelvisPart, _torsoPart, _headPart, _neckJoint, _headSense, _handLSense, _handRSense;
+    private readonly uint _distalArmPartMask;
     private readonly BalanceRig _balanceRig;
     private readonly TouchParameters _touchParameters;
     private readonly int[] _severScratch;
@@ -271,6 +272,15 @@ public sealed class SandboxSession : IDisposable
             _headSense = plan.SenseIndex("Head");
             _handLSense = plan.SenseIndex("Hand", Side.Left);
             _handRSense = plan.SenseIndex("Hand", Side.Right);
+            uint distalMask = 0u;
+            foreach (var side in new[] { Side.Left, Side.Right })
+            {
+                distalMask |= 1u << plan.PartIndex("LowerArm", side);
+                distalMask |= 1u << plan.PartIndex("Palm", side);
+                distalMask |= 1u << plan.PartIndex("Thumb", side);
+                distalMask |= 1u << plan.PartIndex("Fingers", side);
+            }
+            _distalArmPartMask = distalMask;
 
             _senseX = new float[plan.SensePoints.Count];
             _senseY = new float[plan.SensePoints.Count];
@@ -2699,10 +2709,14 @@ public sealed class SandboxSession : IDisposable
     private bool IsFellaWorldAnchored(FellaState fella) =>
         AnyConnectedJoint(fella.Def.Id, checkWorldAnchor: true, targetEntityId: null);
 
+    private bool IsDistalArmPart(int partIndex) =>
+        (uint)partIndex < 32u && (_distalArmPartMask & (1u << partIndex)) != 0u;
+
     private bool IsFellaGrabbed(FellaState fella)
     {
         if (_grabEntityId is null) return false;
-        if (string.Equals(_grabEntityId, fella.Def.Id, StringComparison.Ordinal)) return true;
+        if (string.Equals(_grabEntityId, fella.Def.Id, StringComparison.Ordinal))
+            return !IsDistalArmPart(_grabPartIndex);
         return AnyConnectedJoint(_grabEntityId, checkWorldAnchor: false, targetEntityId: fella.Def.Id);
     }
 

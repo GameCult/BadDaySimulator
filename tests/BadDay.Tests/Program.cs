@@ -7465,6 +7465,81 @@ public static class Program
                     $"p18 non-neck tether: maxOcc={maxOcc:F4}, maxAir={maxAir:F4}");
             }
         }),
+
+        ("p18 hand-grab balance: holding Palm.L/R at hand height keeps Fella upright; Torso/Pelvis grab yields balance", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int torso = SeatedPuppet.Plan.PartIndex("Torso");
+
+            static FellaBalanceState GetBalance(SandboxSession s, string fella, System.Reflection.FieldInfo fellasField)
+            {
+                var fellasObj = fellasField.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                return (FellaBalanceState)args[1]!.GetType().GetField("Balance")!.GetValue(args[1]!)!;
+            }
+
+            foreach (var side in new[] { Lodur.Side.Left, Lodur.Side.Right })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+
+                int palm = SeatedPuppet.Plan.PartIndex("Palm", side);
+                var p0 = PartPose(s, fella, palm).Pos;
+                s.BeginGrab(fella, palm, p0);
+
+                var bal = GetBalance(s, fella, fellasField);
+                float minPelvisY = float.MaxValue;
+                float maxTilt = 0f;
+                int falls = 0;
+                for (int t = 0; t < 360; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (st.Pelvis.Y < minPelvisY) minPelvisY = st.Pelvis.Y;
+                    if (pTilt > maxTilt) maxTilt = pTilt;
+                    if (st.Pelvis.Y < 0.70f) falls++;
+                    Check(bal.Mode == BalanceMode.Standing && bal.GroundedTicksRemaining > 0,
+                        $"p18 Palm.{side} grab dropped balance (mode={bal.Mode}, grounded={bal.GroundedTicksRemaining}) at tick {t}");
+                }
+                var evBuf = new SandboxEvent[16];
+                s.DrainEvents(evBuf);
+                long allocStart = GC.GetAllocatedBytesForCurrentThread();
+                for (int t = 0; t < 300; t++)
+                {
+                    s.Step();
+                    s.DrainEvents(evBuf);
+                }
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+                Console.WriteLine($"  p18 Palm.{side} hold (360t): minY={minPelvisY:F3}, maxTilt={maxTilt:F1} deg, falls={falls}, alloc300t={allocated} B");
+                Check(allocated == 0, $"p18 Palm.{side} steady-state grab allocated {allocated} bytes");
+                Check(minPelvisY >= 0.95f && maxTilt < 20f && falls == 0,
+                    $"p18 Palm.{side} grab did not stay upright (minY={minPelvisY:F3}, maxTilt={maxTilt:F1}, falls={falls})");
+                s.EndGrab();
+            }
+
+            foreach (var (label, part) in new[] { ("Torso", torso), ("Pelvis", pelvis) })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+
+                var bal = GetBalance(s, fella, fellasField);
+                Check(bal.Mode == BalanceMode.Standing && bal.GroundedTicksRemaining > 0,
+                    $"p18 {label} pre-grab not standing (mode={bal.Mode}, grounded={bal.GroundedTicksRemaining})");
+
+                var pos = PartPose(s, fella, part).Pos;
+                s.BeginGrab(fella, part, pos);
+                s.Step();
+                Check(bal.GroundedTicksRemaining == 0 && bal.PhaseTicks == 0,
+                    $"p18 {label} grab did not yield balance (grounded={bal.GroundedTicksRemaining}, phase={bal.PhaseTicks})");
+            }
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
