@@ -2355,7 +2355,13 @@ public static class Program
             using (var office = new SandboxSession())
             {
                 office.LoadScene(SandboxPresets.Office());
-                Check(office.Entities.Count == 5, $"expected 5 entities in Office preset, got {office.Entities.Count}");
+                Check(office.Entities.Count == 11, $"expected 11 entities in Office preset, got {office.Entities.Count}");
+                var printer = office.Entities.Single(e => e.Id == "emitter-printer");
+                var phone = office.Entities.Single(e => e.Id == "emitter-desk-phone");
+                var light = office.Entities.Single(e => e.Id == "emitter-ceiling-light");
+                var desktop = office.Entities.Single(e => e.Id == "emitter-desktop-interrupt");
+                Check(printer.X != phone.X && light.Y > desktop.Y && desktop.Y > 0.76f,
+                    "Office emitters should be spread out on desk and ceiling instead of stacked");
                 office.Play();
                 double maxArousal = 0.0;
                 for (int t = 0; t < 1200; t++)
