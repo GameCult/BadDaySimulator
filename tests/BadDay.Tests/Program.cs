@@ -6222,7 +6222,8 @@ public static class Program
             s.SpawnPainBox((tp.X, tp.Y, tp.Z), (0.25f, 0.25f, 0.25f), intensity: 0.4, rampSeconds: 0.0);
             s.CreateJoint(SandboxJointKind.Rope, fella, torso, null, null, (tp.X, tp.Y + 0.16f, tp.Z), anchorB: (tp.X, tp.Y + 0.8f, tp.Z), restLength: 1.5f);
             s.Play();
-            s.InjectClotting(fella);
+            s.Wound(fella, torso, new BodyPoint(tp.X, tp.Y, tp.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+            Check(s.InjectClotting(fella, out bool p12Stroke) && !p12Stroke, "p12 bleeding Fella must accept Clotting without triggering Stroke");
             var evBuf = new SandboxEvent[16];
             for (int t = 0; t < 180; t++)
             {
@@ -6820,6 +6821,406 @@ public static class Program
                 }
                 Console.WriteLine($"  p16 low-Consciousness bypass ({brain}): sawThrash={sawThrash}");
                 Check(sawThrash, $"{brain} low-Consciousness Fella did not enter thrash");
+            }
+        }),
+
+        ("p17 get-up matrix: 1.5m drops, crate-edge, tilted platform, crate knockback, head+foot poke, and Office/Chamber recovery", () =>
+        {
+            var fellasField = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+
+            static void VerifyRecovery(string label, SandboxSession s, string fella, int pelvisPart, int maxTicksAfterStart = 720, bool allowUntuck = false)
+            {
+                int pLane = PartLane(s, fella, pelvisPart);
+                var fellasObj = typeof(SandboxSession).GetField("_fellas", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(s)!;
+                var args = new object?[] { fella, null };
+                fellasObj.GetType().GetMethod("TryGetValue")!.Invoke(fellasObj, args);
+                var bal = (FellaBalanceState)args[1]!.GetType().GetField("Balance")!.GetValue(args[1]!)!;
+
+                int stoodTick = -1;
+                int awakeTick = -1;
+                float maxVy = 0f;
+                int rollTuckAborts = 0;
+                int untuckTicks = 0;
+                var prevMode = bal.Mode;
+
+                for (int t = 0; t < maxTicksAfterStart + 600; t++)
+                {
+                    s.Step();
+                    var st = s.GetFellaState(fella)!.Value;
+                    if (bal.Mode == BalanceMode.Untuck)
+                    {
+                        untuckTicks++;
+                        if (prevMode == BalanceMode.RollTuck) rollTuckAborts++;
+                    }
+                    prevMode = bal.Mode;
+
+                    if (awakeTick < 0 && st.Consciousness > 0.30 &&
+                        st.GoalId != OfficeBrain.ThrashId && st.GoalId != OfficeBrain.PainThrashId && st.GoalId != "thrash")
+                        awakeTick = t;
+
+                    float vy = s.View.VelocityY[pLane];
+                    if (vy > maxVy) maxVy = vy;
+
+                    var (pTilt, _, _) = MeasureTilts(s, fella);
+                    if (stoodTick < 0 && st.Pelvis.Y >= 0.90f && pTilt < 25f)
+                        stoodTick = t;
+                    else if (stoodTick >= 0 && st.Pelvis.Y < 0.70f)
+                        stoodTick = -1; // reset if slipped off crate edge and re-recovering
+                    if (stoodTick >= 0 && t >= stoodTick + 180)
+                        break;
+                }
+
+                var endSt = s.GetFellaState(fella)!.Value;
+                var (endPTilt, _, _) = MeasureTilts(s, fella);
+                int postWake = stoodTick >= 0 && awakeTick >= 0 ? Math.Max(0, stoodTick - awakeTick) : -1;
+                Console.WriteLine($"  p17 {label}: stoodTick={stoodTick}, postWake={postWake}, maxVy={maxVy:F3}, rollTuckAborts={rollTuckAborts}, untuckTicks={untuckTicks}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, pain={endSt.Pain:F3}");
+                Check(stoodTick >= 0 && postWake >= 0 && postWake < maxTicksAfterStart,
+                    $"{label}: failed to stand in < {maxTicksAfterStart} ticks post-wake (stoodTick={stoodTick}, postWake={postWake}, endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1}, goal={endSt.GoalId})");
+                Check(maxVy <= 2.0f, $"{label}: exceeded MaxGroundedPelvisVy (maxVy={maxVy:F3})");
+                if (!allowUntuck)
+                    Check(rollTuckAborts == 0, $"{label}: RollTuck self-aborted {rollTuckAborts} times");
+                Check(endSt.Pelvis.Y >= 0.90f && endPTilt < 25f, $"{label}: did not remain upright (endY={endSt.Pelvis.Y:F2}, pTilt={endPTilt:F1})");
+            }
+
+            // 1. 1.5m drops: prone, supine, side, upside-down
+            float s45 = MathF.Sin(MathF.PI / 4f), c45 = MathF.Cos(MathF.PI / 4f);
+            foreach (var (label, rot) in new (string, (float, float, float, float))[]
+            {
+                ("drop-prone-1.5m", (s45, 0f, 0f, c45)),
+                ("drop-supine-1.5m", (-s45, 0f, 0f, c45)),
+                ("drop-side-1.5m", (0f, 0f, s45, c45)),
+                ("drop-upside-down-1.5m", (1f, 0f, 0f, 0f)),
+            })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 1.5f, 0f), FellaBrainKind.Office, restrained: false);
+                s.SetEntityTransform(fella, (0f, 1.5f, 0f), rot);
+                s.Play();
+                // Wait until landed before measuring post-wake standup
+                for (int t = 0; t < 180; t++) s.Step();
+                VerifyRecovery(label, s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: true);
+            }
+
+            // 2. Crate-edge + tilted static platform (OBB DetectSupport)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0.45f, 0f), FellaBrainKind.Office, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.45f, 0f), (s45, 0f, 0f, c45));
+                s.SpawnProp(SandboxPropShape.Box, (0f, 0.25f, 0.35f), (0.35f, 0.25f, 0.35f), density: 400f, frozen: false);
+                s.Play();
+                for (int t = 0; t < 90; t++) s.Step();
+                VerifyRecovery("crate-edge", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+            }
+            {
+                using var s = new SandboxSession();
+                float tiltRad = 18f * MathF.PI / 180f;
+                var platRot = (0f, 0f, MathF.Sin(tiltRad * 0.5f), MathF.Cos(tiltRad * 0.5f));
+                var plat = s.SpawnProp(SandboxPropShape.Box, (0f, 0.45f, 0f), (1.20f, 0.12f, 1.20f), density: 1000f, frozen: true);
+                s.SetEntityTransform(plat, (0f, 0.45f, 0f), platRot);
+                var fella = s.SpawnFella((0f, 0.85f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.SetEntityTransform(fella, (0f, 0.85f, 0f), (-s45, 0f, 0f, c45));
+                s.Play();
+                for (int t = 0; t < 90; t++) s.Step();
+                VerifyRecovery("tilted-platform-18deg", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+            }
+
+            // 3. Crate knockback across Office & Passive (verifies PainDecay=0.25 prevents 16-20s thrash lock)
+            foreach (var brain in new[] { FellaBrainKind.Office, FellaBrainKind.Passive })
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: false);
+                var crate = s.SpawnProp(SandboxPropShape.Box, (0f, 1.15f, -1.3f), (0.25f, 0.25f, 0.25f), density: 400f, frozen: false);
+                s.Play();
+                for (int t = 0; t < 90; t++) s.Step();
+                var cPos = s.Entities.First(e => e.Id == crate);
+                s.BeginGrab(crate, -1, new BodyPoint(cPos.X, cPos.Y, cPos.Z), stiffness: 24f, damping: 0.9f, maxForce: 4000f);
+                for (int t = 0; t < 36; t++)
+                {
+                    s.MoveGrab(new BodyPoint(0f, 1.15f, 0.1f));
+                    s.Step();
+                }
+                s.EndGrab();
+                for (int t = 0; t < 120; t++) s.Step();
+                VerifyRecovery($"crate-knockback-{brain}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+            }
+
+            // 4. Head + Foot poke knockdown
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
+                s.Play();
+                for (int t = 0; t < 120; t++) s.Step();
+                s.Poke(fella, head, PartPose(s, fella, head).Pos, new BodyPoint(0f, 0f, -140f));
+                s.Poke(fella, footL, PartPose(s, fella, footL).Pos, new BodyPoint(0f, 40f, 160f));
+                for (int t = 0; t < 120; t++) s.Step();
+                Check(s.GetFellaState(fella)!.Value.Pelvis.Y < 0.75f, "head+foot poke did not knock Fella down");
+                VerifyRecovery("head+foot-poke", s, fella, pelvis, maxTicksAfterStart: 720, allowUntuck: true);
+            }
+
+            // 5. PainBoxChamber release@0 & release@600 and Office release@0 & release@600
+            foreach (var brain in new[] { FellaBrainKind.Chamber, FellaBrainKind.Office })
+            {
+                foreach (int releaseTick in new[] { 0, 600 })
+                {
+                    using var s = new SandboxSession();
+                    var fella = s.SpawnFella((0f, 0f, 0f), brain, restrained: true);
+                    s.SpawnPainBox((0f, 1.0f, 0f), (1.4f, 2.2f, 1.4f), intensity: 1.0, rampSeconds: 0.0);
+                    s.Play();
+                    for (int t = 0; t < releaseTick; t++) s.Step();
+                    s.ReleaseFellaRestraints(fella);
+                    // Step out of PainBox if moving or deactivate box after release so Fella can recover
+                    for (int t = 0; t < 180; t++) s.Step();
+                    foreach (var ent in s.Entities)
+                    {
+                        if (ent.Kind == SandboxEntityKind.PainBox)
+                            s.SetPainBoxIntensity(ent.Id, 0.0);
+                    }
+                    VerifyRecovery($"{brain}-release@{releaseTick}", s, fella, pelvis, maxTicksAfterStart: 960, allowUntuck: true);
+                }
+            }
+        }),
+
+        ("p17 pull-sever matrix: Frozen(Pelvis) limb/head/1-leg-lost pulls and hard free yank sever via Physiology while gentle pickup stays safe", () =>
+        {
+            int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+            int palmL = SeatedPuppet.Plan.PartIndex("Palm", Lodur.Side.Left);
+            int upperArmL = SeatedPuppet.Plan.PartIndex("UpperArm", Lodur.Side.Left);
+            int lowerArmL = SeatedPuppet.Plan.PartIndex("LowerArm", Lodur.Side.Left);
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+
+            int wristL = SeatedPuppet.Plan.JointIndex("Wrist", Lodur.Side.Left);
+            int shoulderL = SeatedPuppet.Plan.JointIndex("Shoulder", Lodur.Side.Left);
+            int elbowL = SeatedPuppet.Plan.JointIndex("Elbow", Lodur.Side.Left);
+            int ankleL = SeatedPuppet.Plan.JointIndex("Ankle", Lodur.Side.Left);
+            int hipL = SeatedPuppet.Plan.JointIndex("Hip", Lodur.Side.Left);
+            int neckJ = SeatedPuppet.Plan.JointIndex("Neck");
+            int spineJ = SeatedPuppet.Plan.JointIndex("Spine");
+
+            static double MaxBloodSpeed(SandboxSession s)
+            {
+                double maxSpd = 0.0;
+                var v = s.View;
+                for (int i = 0; i < v.ParticleCount; i++)
+                {
+                    if (v.ParticleLive[i] == 0u) continue;
+                    double spd = Math.Sqrt(v.ParticleVx[i] * v.ParticleVx[i] + v.ParticleVy[i] * v.ParticleVy[i] + v.ParticleVz[i] * v.ParticleVz[i]);
+                    if (spd > maxSpd) maxSpd = spd;
+                }
+                return maxSpd;
+            }
+
+            static string? CheckPullSever(string label, int part, uint expectedMask, float pullDist, bool freezePelvis, bool preSeverLeg = false, bool checkSpineIntact = false, float dy = 0.35f)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                if (freezePelvis) s.SetEntityFrozen(fella, true);
+                s.Play();
+                for (int t = 0; t < 30; t++) s.Step();
+                if (preSeverLeg)
+                {
+                    int thigh = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+                    var tp = PartPose(s, fella, thigh).Pos;
+                    s.Wound(fella, thigh, tp, new BodyPoint(1f, 0f, 0f), new WoundTool(0.05, 220.0));
+                    for (int t = 0; t < 15; t++) s.Step();
+                }
+
+                var start = PartPose(s, fella, part).Pos;
+                s.BeginGrab(fella, part, start);
+                double maxDropSpd = 0.0;
+                double maxJForce = 0.0;
+                uint mask = 0u;
+                for (int t = 0; t < 240; t++)
+                {
+                    float u = MathF.Min(1f, (t + 1) / 45f);
+                    s.MoveGrab(new BodyPoint(start.X + pullDist * u, start.Y + dy * u, start.Z));
+                    s.Step();
+                    var vv = s.View;
+                    for (int ji = 0; ji < SeatedPuppet.Plan.Joints.Count; ji++)
+                    {
+                        float jfx = vv.JointConstraintForceX[ji];
+                        float jfy = vv.JointConstraintForceY[ji];
+                        float jfz = vv.JointConstraintForceZ[ji];
+                        double jf = Math.Sqrt(jfx * jfx + jfy * jfy + jfz * jfz);
+                        if (jf > maxJForce) maxJForce = jf;
+                    }
+                    maxDropSpd = Math.Max(maxDropSpd, MaxBloodSpeed(s));
+                    mask = s.SeveredJointMask(fella);
+                    if ((mask & expectedMask) != 0u) break;
+                }
+                s.EndGrab();
+                for (int t = 0; t < 60; t++)
+                {
+                    s.Step();
+                    maxDropSpd = Math.Max(maxDropSpd, MaxBloodSpeed(s));
+                }
+                mask = s.SeveredJointMask(fella);
+                Console.WriteLine($"  p17 pull-sever {label}: mask=0x{mask:X}, maxJForce={maxJForce:F1} N, maxDropSpd={maxDropSpd:F2} m/s");
+                if ((mask & expectedMask) == 0u)
+                    return $"{label}: expected joint mask 0x{expectedMask:X} to sever (got 0x{mask:X}, maxJForce={maxJForce:F1} N)";
+                if (checkSpineIntact)
+                {
+                    int spJ = SeatedPuppet.Plan.JointIndex("Spine");
+                    if ((mask & (1u << spJ)) != 0u) return $"{label}: erroneously snapped Spine (mask=0x{mask:X})";
+                }
+                if (maxDropSpd > 12.0) return $"{label}: blood drop exceeded 12.0 m/s ({maxDropSpd:F2} m/s)";
+                return null;
+            }
+
+            var failures = new List<string>();
+            void TryPull(string label, int part, uint expectedMask, float pullDist, bool freezePelvis, bool preSeverLeg = false, bool checkSpineIntact = false, float dy = 0.35f)
+            {
+                if (CheckPullSever(label, part, expectedMask, pullDist, freezePelvis, preSeverLeg, checkSpineIntact, dy) is { } err)
+                    failures.Add(err);
+            }
+
+            // Frozen(Pelvis) matrix
+            TryPull("Frozen Palm.L 1.2m", palmL, (1u << wristL) | (1u << elbowL) | (1u << shoulderL), 1.2f, freezePelvis: true);
+            TryPull("Frozen Palm.L 1.5m", palmL, (1u << wristL) | (1u << elbowL) | (1u << shoulderL), 1.5f, freezePelvis: true);
+            TryPull("Frozen UpperArm.L", upperArmL, 1u << shoulderL, 1.5f, freezePelvis: true, checkSpineIntact: true);
+            TryPull("Frozen LowerArm.L", lowerArmL, (1u << elbowL) | (1u << shoulderL), 1.5f, freezePelvis: true);
+            TryPull("Frozen Foot.L", footL, (1u << ankleL) | (1u << SeatedPuppet.Plan.JointIndex("Knee", Lodur.Side.Left)) | (1u << hipL), 1.5f, freezePelvis: true);
+            TryPull("Frozen Head", head, (1u << neckJ) | (1u << spineJ), 1.5f, freezePelvis: true);
+
+            // 1-leg-lost Head & UpperArm.L
+            TryPull("1-leg-lost Head", head, (1u << neckJ) | (1u << spineJ), 1.8f, freezePelvis: true, preSeverLeg: true);
+            TryPull("1-leg-lost UpperArm.L", upperArmL, 1u << shoulderL, 1.8f, freezePelvis: true, preSeverLeg: true, checkSpineIntact: true);
+
+            // Hard free limb yank (unfrozen)
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 30; t++) s.Step();
+                var start = PartPose(s, fella, upperArmL).Pos;
+                s.BeginGrab(fella, upperArmL, start);
+                uint mask = 0u;
+                for (int t = 0; t < 180; t++)
+                {
+                    // Rapid violent whip yank
+                    float x = start.X + 4.0f * MathF.Min(1f, (t + 1) / 20f);
+                    s.MoveGrab(new BodyPoint(x, start.Y + 0.8f, start.Z));
+                    s.Step();
+                    mask = s.SeveredJointMask(fella);
+                    if ((mask & (1u << shoulderL)) != 0u) break;
+                }
+                s.EndGrab();
+                Console.WriteLine($"  p17 hard free UpperArm.L yank: mask=0x{mask:X}");
+                if ((mask & (1u << shoulderL)) == 0u)
+                    failures.Add($"hard free UpperArm.L yank did not sever Shoulder.L (mask=0x{mask:X})");
+            }
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 30; t++) s.Step();
+                var start = PartPose(s, fella, palmL).Pos;
+                s.BeginGrab(fella, palmL, start);
+                uint mask = 0u;
+                for (int t = 0; t < 180; t++)
+                {
+                    float x = start.X + 4.0f * MathF.Min(1f, (t + 1) / 20f);
+                    s.MoveGrab(new BodyPoint(x, start.Y + 0.8f, start.Z));
+                    s.Step();
+                    mask = s.SeveredJointMask(fella);
+                    if ((mask & ((1u << wristL) | (1u << elbowL) | (1u << shoulderL))) != 0u) break;
+                }
+                s.EndGrab();
+                Console.WriteLine($"  p17 hard free Palm.L yank: mask=0x{mask:X}");
+                if ((mask & ((1u << wristL) | (1u << elbowL) | (1u << shoulderL))) == 0u)
+                    failures.Add($"hard free Palm.L yank did not sever arm joint (mask=0x{mask:X})");
+            }
+            Check(failures.Count == 0, string.Join(" | ", failures));
+
+            // Gentle Palm.L pickup: zero pull pain and intact joints
+            {
+                using var s = new SandboxSession();
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: false);
+                s.Play();
+                for (int t = 0; t < 60; t++) s.Step();
+                var start = PartPose(s, fella, palmL).Pos;
+                s.BeginGrab(fella, palmL, start);
+                double maxPain = 0.0;
+                for (int t = 0; t < 90; t++)
+                {
+                    float u = (t + 1) / 90f;
+                    s.MoveGrab(new BodyPoint(start.X, start.Y + 0.45f * u, start.Z));
+                    s.Step();
+                    maxPain = Math.Max(maxPain, s.GetFellaState(fella)!.Value.Pain);
+                }
+                s.EndGrab();
+                Console.WriteLine($"  p17 gentle Palm.L lift: maxPain={maxPain:F4}, mask=0x{s.SeveredJointMask(fella):X}");
+                Check(maxPain < 0.15, $"gentle Palm.L pickup caused excessive pain ({maxPain:F4})");
+                Check(s.SeveredJointMask(fella) == 0u, "gentle Palm.L pickup severed a joint");
+            }
+        }),
+
+        ("p17 clotting-stroke: unwounded Clotting -> Stroke (~8.5s), un-stepped bleed -> Clotting no stroke, 2nd overdose -> Stroke, 0-alloc", () =>
+        {
+            // 1. Unwounded Clotting -> Stroke -> DeathCause.Stroke at ~8.5s
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Office, restrained: false);
+                s.Play();
+                for (int t = 0; t < 30; t++) s.Step();
+                Check(s.InjectClotting(fella, out bool causedStroke) && causedStroke, "unwounded InjectClotting must trigger Stroke");
+                var st0 = s.GetFellaState(fella)!.Value;
+                Check(st0.Stroking && st0.Clotting == 0.0, $"expected Stroking=true and Clotting=0 (Stroking={st0.Stroking}, Clot={st0.Clotting})");
+
+                // 0-alloc steady state while Stroking (before death)
+                var evBuf = new SandboxEvent[16];
+                for (int t = 0; t < 60; t++)
+                {
+                    s.Step();
+                    s.DrainEvents(evBuf);
+                }
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int t = 0; t < 300; t++)
+                {
+                    s.Step();
+                    s.DrainEvents(evBuf);
+                }
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                Console.WriteLine($"  p17 Stroke 300 ticks allocated: {allocated} bytes");
+                Check(allocated == 0, $"Stroke tick loop allocated {allocated} bytes");
+
+                int diedTick = -1;
+                for (int t = 390; t < 1200; t++)
+                {
+                    s.Step();
+                    if (s.GetFellaState(fella)!.Value.Dead)
+                    {
+                        diedTick = t;
+                        break;
+                    }
+                }
+                var deadSt = s.GetFellaState(fella)!.Value;
+                Console.WriteLine($"  p17 unwounded Stroke died at post-inject ~{diedTick / 120.0:F2}s: Dead={deadSt.Dead}, Cause={deadSt.DeathCause}, Stroking={deadSt.Stroking}");
+                Check(deadSt.Dead && deadSt.DeathCause == Lodur.DeathCause.Stroke && !deadSt.Stroking,
+                    $"expected DeathCause.Stroke and Stroking=false when dead (dead={deadSt.Dead}, cause={deadSt.DeathCause}, stroking={deadSt.Stroking})");
+            }
+
+            // 2. Un-stepped same-tick Wound -> Clotting stops bleed without Stroke; 2nd Clotting after bleed stopped -> Stroke
+            using (var s = new SandboxSession())
+            {
+                var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+                s.Play();
+                int torso = SeatedPuppet.Plan.PartIndex("Torso");
+                var tp = PartPose(s, fella, torso).Pos;
+                s.Wound(fella, torso, new BodyPoint(tp.X, tp.Y, tp.Z + 0.08f), new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+                Check(s.InjectClotting(fella, out bool stroke1) && !stroke1, "same-tick un-stepped Wound -> Clotting must NOT trigger Stroke");
+                s.Step();
+                var after1 = s.GetFellaState(fella)!.Value;
+                Check(!after1.Stroking && after1.Clotting > 0.99, $"expected Clotting active and Stroking=false (Clot={after1.Clotting:F3}, Stroking={after1.Stroking})");
+
+                // 2nd Clotting overdose after bleed is stopped -> triggers Stroke
+                Check(s.InjectClotting(fella, out bool stroke2) && stroke2, "2nd Clotting after bleeding stopped must trigger Stroke");
+                var after2 = s.GetFellaState(fella)!.Value;
+                Check(after2.Stroking, "expected Stroking=true after 2nd Clotting overdose");
             }
         }),
     };

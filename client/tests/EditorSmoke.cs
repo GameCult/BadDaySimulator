@@ -1067,9 +1067,9 @@ public partial class EditorSmoke : Godot.Node
         int shotsBeforeWeld = audio.OneShotPlayCount;
         PushClick(crateBScreen);
         PushClick(torsoScreen);
-        await Frames(2);
         Check(audio.OneShotPlayCount > shotsBeforeWeld && audio.LastOneShotKind == OneShotSoundKind.WeldClink,
             $"Weld did not trigger WeldClink (last={audio.LastOneShotKind})");
+        await Frames(2);
 
         // Reset clears PainBox hum and leaves clean state
         InvokeCmd(ui, "cmd.transport.reset");
@@ -1338,6 +1338,7 @@ public partial class EditorSmoke : Godot.Node
         await CheckP9FeaturesAsync(ui);
         await CheckP10HudAndNeckCutAsync(ui);
         await CheckP12FeaturesAsync(ui);
+        await CheckP17FeaturesAsync(ui);
     }
 
     private async Task CheckP9FeaturesAsync(EditorUi ui)
@@ -1729,6 +1730,125 @@ public partial class EditorSmoke : Godot.Node
         CheckThingHealthy("p12 final reset");
         CheckZeroGodotControls(ui);
         Check(Count(_editor, n => n is Light3D) == 0, "P12 checks left a Light3D in Editor scene");
+    }
+
+    private async Task CheckP17FeaturesAsync(EditorUi ui)
+    {
+        var session = _editor.Session;
+
+        // 1. DeathCauseFormatter contract across all causes
+        SandboxFellaState MkDead(DeathCause cause, double occ = 0.0, double liq = 0.0) => new(
+            Id: "f", Brain: FellaBrainKind.Passive, Restrained: false, Frozen: false,
+            Pain: 0, Strain: 0, Arousal: 0, Will: 0, Resolve: 0, AirHunger: 0,
+            WillBroken: false, Breaks: 0, Consciousness: 0, BloodLoss: 0,
+            Dead: true, DeathCause: cause, AirwayLiquid: liq, Occlusion: occ,
+            LiquidAtAirway: false, AirwayBleed: 0, AirwayOwed: 0, GoalIndex: 0, GoalId: "passive",
+            Pelvis: default, Head: default, HandL: default, HandR: default);
+
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.VitalTissue)) == "Fatal Tissue Trauma", "DeathCauseFormatter VitalTissue");
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.BloodLoss)) == "Blood Loss", "DeathCauseFormatter BloodLoss");
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.Stroke)) == "Stroke", "DeathCauseFormatter Stroke");
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.Consciousness, occ: 0.6)) == "Asphyxiation / Hypoxia", "DeathCauseFormatter Hypoxia (occ)");
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.Consciousness, liq: 1e-4)) == "Asphyxiation / Hypoxia", "DeathCauseFormatter Hypoxia (liquid)");
+        Check(DeathCauseFormatter.Format(MkDead(DeathCause.Consciousness)) == "Loss of Consciousness", "DeathCauseFormatter plain KO");
+
+        // 2. Non-bleeding Clotting syringe triggers Stroke speech, Stroke death, DeathPopup open/dismiss/reset
+        _editor.LoadPreset("preset:empty-floor");
+        await Frames(2);
+        var spawnId = _editor.SpawnFellaAsset(FellaBrainKind.Passive, restrained: false, "Bob");
+        Check(spawnId is not null, "Failed to spawn Bob for P17 smoke");
+        string fella = spawnId!;
+        _editor.SelectEntity(fella);
+        _editor.Camera.Focus(new Vector3(0f, 1.0f, 0f), 2.5f);
+        await Frames(2);
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(12);
+        Check(!ui.CurrentState.DeathPopupVisible, "DeathPopup must be hidden before death");
+
+        int torso = SeatedPuppet.Plan.PartIndex("Torso");
+        InvokeCmd(ui, "cmd.tool.clotting");
+        var torsoScreen = _editor.Camera.UnprojectPosition(_editor.Bodies.EntityPoseOf(fella, torso)!.Value.Origin);
+        PushClick(torsoScreen);
+        await PhysicsFrames(3);
+        await Frames(2);
+        var strokeSt = session.GetFellaState(fella)!.Value;
+        Check(strokeSt.Stroking && _editor.Overlays.ThoughtVisible && _editor.Overlays.ActiveThoughtText == "My head... can't... move...",
+            $"Expected Stroke speech balloon (Stroking={strokeSt.Stroking}, Thought='{_editor.Overlays.ActiveThoughtText}')");
+        Check(EditorOverlays.IsSpeechLine(in strokeSt), "Stroke line must be a speech balloon");
+
+        // Advance to just before 8.5s then step through death via physics loop so Present() drains TickEvents.Died
+        for (int t = 0; t < 1005; t++) session.Step();
+        await PhysicsFrames(30);
+        await Frames(2);
+        var deadStroke = session.GetFellaState(fella)!.Value;
+        Check(deadStroke.Dead && deadStroke.DeathCause == DeathCause.Stroke,
+            $"Expected Stroke death after ~8.5s (dead={deadStroke.Dead}, cause={deadStroke.DeathCause})");
+        Check(ui.CurrentState.DeathPopupVisible && ui.CurrentState.DeathPopupCause.Contains("Stroke"),
+            $"DeathPopup did not open with Stroke cause (visible={ui.CurrentState.DeathPopupVisible}, title='{ui.CurrentState.DeathPopupTitle}', cause='{ui.CurrentState.DeathPopupCause}')");
+        Check(!_editor.Overlays.ThoughtVisible, "Thought/speech balloon must hide on Stroke death");
+        CheckZeroGodotControls(ui);
+        CheckThingHealthy("p17 death popup open");
+
+        InvokeCmd(ui, "cmd.death_popup.dismiss");
+        await Frames(2);
+        Check(!ui.CurrentState.DeathPopupVisible, "cmd.death_popup.dismiss did not hide DeathPopup");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(!ui.CurrentState.DeathPopupVisible, "Reset did not keep DeathPopup hidden");
+
+        // 3. Neck slice death popup shows Fatal Tissue Trauma and resets cleanly
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(6);
+        int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+        InvokeCmd(ui, "cmd.tool.knife");
+        for (int pass = 0; pass < 8 && (session.SeveredJointMask(fella) & (1u << neckJoint)) == 0u; pass++)
+        {
+            var tPose = _editor.Bodies.EntityPoseOf(fella, torso)!.Value;
+            Vector3 neckWorld = tPose * new Vector3(0f, 0.17f, 0.085f);
+            Vector2 neckPx = _editor.Camera.UnprojectPosition(neckWorld);
+            PushClickDragRelease(neckPx + new Vector2(-18f, 0f), neckPx + new Vector2(18f, 0f));
+            await PhysicsFrames(3);
+        }
+        await Frames(2);
+        Check(ui.CurrentState.DeathPopupVisible && ui.CurrentState.DeathPopupCause.Contains("Fatal Tissue Trauma"),
+            $"Neck slice did not open Fatal Tissue Trauma popup (visible={ui.CurrentState.DeathPopupVisible}, cause='{ui.CurrentState.DeathPopupCause}')");
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        Check(!ui.CurrentState.DeathPopupVisible, "Reset after neck slice did not clear DeathPopup");
+
+        // 4. Horny speech balloon ('Hmm... ngh...' at >=0.30 even with Pain=0.25, 'Ngh... ah... stop...' at >=0.70, and live crotch poke)
+        var mildHornySt = new SandboxFellaState(
+            Id: "f", Brain: FellaBrainKind.Passive, Restrained: false, Frozen: false,
+            Pain: 0.25, Strain: 0, Arousal: 0.20, Will: 1.0, Resolve: 1.0, AirHunger: 0,
+            WillBroken: false, Breaks: 0, Consciousness: 1.0, BloodLoss: 0,
+            Dead: false, DeathCause: DeathCause.None, AirwayLiquid: 0, Occlusion: 0,
+            LiquidAtAirway: false, AirwayBleed: 0, AirwayOwed: 0, GoalIndex: 0, GoalId: "passive",
+            Pelvis: default, Head: default, HandL: default, HandR: default, Horny: 0.35);
+        Check(EditorOverlays.ThoughtTextFor(in mildHornySt) == "Hmm... ngh..." && EditorOverlays.IsSpeechLine(in mildHornySt),
+            $"Expected 'Hmm... ngh...' speech at Horny=0.35, Pain=0.25, got '{EditorOverlays.ThoughtTextFor(in mildHornySt)}'");
+        var highHornySt = mildHornySt with { Horny = 0.72 };
+        Check(EditorOverlays.ThoughtTextFor(in highHornySt) == "Ngh... ah... stop..." && EditorOverlays.IsSpeechLine(in highHornySt),
+            $"Expected 'Ngh... ah... stop...' speech at Horny=0.72, got '{EditorOverlays.ThoughtTextFor(in highHornySt)}'");
+
+        InvokeCmd(ui, "cmd.transport.play_pause");
+        await PhysicsFrames(6);
+        int pelvis = SeatedPuppet.Plan.PartIndex("Pelvis");
+        var pPose = _editor.Bodies.EntityPoseOf(fella, pelvis)!.Value;
+        Vector3 crotchWorld = pPose * new Vector3(0f, -0.10f, 0.09f);
+        session.Poke(fella, pelvis, new BodyPoint(crotchWorld.X, crotchWorld.Y, crotchWorld.Z), new BodyPoint(0f, 0f, -1f));
+        await PhysicsFrames(2);
+        await Frames(2);
+        var pokedSt = session.GetFellaState(fella)!.Value;
+        Check(pokedSt.Horny >= 0.30 && _editor.Overlays.ThoughtVisible && _editor.Overlays.ActiveThoughtText == "Hmm... ngh...",
+            $"Crotch poke did not display 'Hmm... ngh...' speech balloon (Horny={pokedSt.Horny:F2}, Thought='{_editor.Overlays.ActiveThoughtText}')");
+
+        InvokeCmd(ui, "cmd.transport.reset");
+        await Frames(2);
+        CheckThingHealthy("p17 final reset");
+        CheckZeroGodotControls(ui);
+        Check(Count(_editor, n => n is Light3D) == 0, "P17 checks left a Light3D in Editor scene");
     }
 
     private static int PeakPcm16(byte[] data)
