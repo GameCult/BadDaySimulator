@@ -816,6 +816,13 @@ public sealed class SandboxSession : IDisposable
             s.RotX = q.X; s.RotY = q.Y; s.RotZ = q.Z; s.RotW = q.W;
             fella.Def.X = position.X; fella.Def.Y = position.Y; fella.Def.Z = position.Z;
             fella.Def.RotX = q.X; fella.Def.RotY = q.Y; fella.Def.RotZ = q.Z; fella.Def.RotW = q.W;
+            if (!string.IsNullOrEmpty(s.SeatEntityId) || !string.IsNullOrEmpty(fella.Def.SeatEntityId))
+            {
+                s.SeatEntityId = null;
+                s.Restrained = false;
+                fella.Def.SeatEntityId = null;
+                fella.Def.Restrained = false;
+            }
             ResetToSetup();
             return;
         }

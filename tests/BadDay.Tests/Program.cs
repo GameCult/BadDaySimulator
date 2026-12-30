@@ -8287,6 +8287,27 @@ public static class Program
                 $"ResetToSetup did not keep Edit-mode seat move ({resetPelvis.X:0.00},{resetPelvis.Z:0.00} vs {targetEdit.Item1:0.00},{targetEdit.Item3:0.00})");
         }),
 
+        ("sandbox: SetEntityTransform on a prop-seated Fella in Edit mode clears SeatEntityId and moves the Fella", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+
+            var target = (2.5f, 0f, -1.5f);
+            s.SetEntityTransform("fella-1", target);
+
+            var live = s.Entities.Single(e => e.Id == "fella-1");
+            Check(live.SeatEntityId is null, $"SeatEntityId persisted after moving seated Fella in Edit mode ({live.SeatEntityId})");
+            Check(!live.Restrained, "Restrained persisted after moving seated Fella in Edit mode");
+            var pelvis = s.GetFellaState("fella-1")!.Value.Pelvis;
+            Check(MathF.Abs(pelvis.X - target.Item1) < 0.05f && MathF.Abs(pelvis.Z - target.Item3) < 0.05f,
+                $"seated Fella snapped back to chair after SetEntityTransform ({pelvis.X:0.00},{pelvis.Z:0.00} vs {target.Item1:0.00},{target.Item3:0.00})");
+
+            s.ResetToSetup();
+            var reset = s.Entities.Single(e => e.Id == "fella-1");
+            Check(reset.SeatEntityId is null && !reset.Restrained, "SeatEntityId/Restrained returned on ResetToSetup");
+        }),
+
         ("sandbox: SetPropSize on a seat prop cleanly reattaches seated Fellas at the new seat height", () =>
         {
             using var s = new SandboxSession();
