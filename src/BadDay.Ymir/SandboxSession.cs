@@ -928,6 +928,32 @@ public sealed class SandboxSession : IDisposable
         for (int i = 0; i < connected.Count; i++)
             RemoveUserJointInternal(connected[i].Id, updateSetup: false);
 
+        List<string>? seatedIds = null;
+        foreach (var (fid, seated) in _fellas)
+        {
+            if (seated.StoolSeatEntityId != id) continue;
+            ReleaseStoolRestraint(seated);
+            if (!seated.Physiology.Dead)
+            {
+                (seatedIds ??= new List<string>()).Add(fid);
+            }
+            else
+            {
+                seated.LiveRestrained = false;
+                seated.Def.Restrained = false;
+                seated.Def.SeatEntityId = null;
+                if (Mode == SandboxMode.Edit)
+                {
+                    var fs = FindSetupEntity(fid);
+                    if (fs is not null)
+                    {
+                        fs.Restrained = false;
+                        fs.SeatEntityId = null;
+                    }
+                }
+            }
+        }
+
         bool frozen = prop.Def.Frozen;
         if (frozen) UnfreezeBody(ref prop.FreezeAnchor, ref prop.FreezeJoint);
         _stableToOwner.Remove(prop.StableId);
@@ -947,6 +973,12 @@ public sealed class SandboxSession : IDisposable
 
         for (int i = connected.Count - 1; i >= 0; i--)
             CreateUserJointInternal(connected[i], updateSetup: false);
+
+        if (seatedIds is not null)
+        {
+            foreach (string fid in seatedIds)
+                SitFellaOnInternal(fid, id, updateSetup: false);
+        }
 
         if (Mode == SandboxMode.Edit)
         {

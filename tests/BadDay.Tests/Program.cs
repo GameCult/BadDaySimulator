@@ -8286,6 +8286,32 @@ public static class Program
             Check(MathF.Abs(resetPelvis.X - targetEdit.Item1) < 0.05f && MathF.Abs(resetPelvis.Z - targetEdit.Item3) < 0.05f,
                 $"ResetToSetup did not keep Edit-mode seat move ({resetPelvis.X:0.00},{resetPelvis.Z:0.00} vs {targetEdit.Item1:0.00},{targetEdit.Item3:0.00})");
         }),
+
+        ("sandbox: SetPropSize on a seat prop cleanly reattaches seated Fellas at the new seat height", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var before = s.GetFellaState("fella-1")!.Value;
+            var seatBefore = s.Entities.Single(e => e.Id == "office-chair-seat");
+
+            // Make the seat taller by 0.25 half-extent (+0.25 m top height).
+            var taller = (seatBefore.SizeX, seatBefore.SizeY + 0.25f, seatBefore.SizeZ);
+            s.SetPropSize("office-chair-seat", taller);
+            var after = s.GetFellaState("fella-1")!.Value;
+            Check(after.Restrained, "SetPropSize dropped restraint on seated Fella");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId == "office-chair-seat",
+                "SetPropSize lost SeatEntityId on seated Fella");
+            Check(MathF.Abs(after.Pelvis.Y - (before.Pelvis.Y + 0.25f)) < 0.05f,
+                $"seated Fella did not rise with resized seat ({after.Pelvis.Y:0.00} vs {before.Pelvis.Y + 0.25f:0.00})");
+
+            // Verify weld joint is actually live on the rebuilt prop body (does not fall off in Play mode).
+            s.Play();
+            for (int t = 0; t < 45; t++) s.Step();
+            var settled = s.GetFellaState("fella-1")!.Value;
+            Check(MathF.Abs(settled.Pelvis.Y - after.Pelvis.Y) < 0.12f,
+                $"resized seat weld was lost; Fella fell ({settled.Pelvis.Y:0.00} vs {after.Pelvis.Y:0.00})");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
