@@ -8216,6 +8216,41 @@ public static class Program
             Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId is null,
                 "Entities snapshot kept stale SeatEntityId after seat removal in Play mode");
         }),
+
+        ("sandbox: SetFellaBrain on a severed prop-seated Fella re-seats on the prop instead of spawning a built-in stool", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var before = s.GetFellaState("fella-1")!.Value;
+
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            int ankleL = SeatedPuppet.Plan.JointIndex("Ankle", Lodur.Side.Left);
+            s.Play();
+            for (int t = 0; t < 15; t++) s.Step();
+
+            var fp = PartPose(s, "fella-1", footL).Pos;
+            var hit = s.Raycast(new BodyPoint(fp.X + 0.4f, fp.Y, fp.Z), new BodyPoint(-1f, 0f, 0f));
+            Check(hit is { PartIndex: var hpi } && hpi == footL, "raycast missed Foot.Left");
+            for (int k = 0; k < 5 && (s.SeveredJointMask("fella-1") & (1u << ankleL)) == 0u; k++)
+            {
+                s.Wound("fella-1", footL, hit!.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            Check((s.SeveredJointMask("fella-1") & (1u << ankleL)) != 0u, "Ankle.Left did not sever");
+
+            s.SetFellaBrain("fella-1", FellaBrainKind.Passive);
+            var after = s.GetFellaState("fella-1")!.Value;
+            Check(after.SeveredJointMask == 0u, "SetFellaBrain did not clear SeveredJointMask");
+            Check(after.Restrained, "SetFellaBrain lost restraint on prop-seated Fella");
+            Check(MathF.Abs(after.Pelvis.X - before.Pelvis.X) < 0.15f && MathF.Abs(after.Pelvis.Z - before.Pelvis.Z) < 0.15f,
+                $"SetFellaBrain moved prop-seated Fella to phantom stool ({after.Pelvis.X:0.00},{after.Pelvis.Z:0.00} vs {before.Pelvis.X:0.00},{before.Pelvis.Z:0.00})");
+
+            // Removing the chair prop must now release the Fella (proving it is welded to the prop, not a hidden built-in stool).
+            Check(s.RemoveEntity("office-chair-seat"), "expected office-chair-seat removal to succeed");
+            Check(!s.GetFellaState("fella-1")!.Value.Restrained,
+                "Fella remained restrained after chair removal (welded to built-in phantom stool)");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

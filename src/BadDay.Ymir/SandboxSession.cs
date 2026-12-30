@@ -1085,16 +1085,26 @@ public sealed class SandboxSession : IDisposable
                 if (_joints.TryGetValue(jid, out var uj) && (uj.Def.EntityAId == id || uj.Def.EntityBId == id))
                     RemoveUserJointInternal(jid, updateSetup: Mode == SandboxMode.Edit);
             }
+            string? seatEntityId = fella.StoolSeatEntityId;
             int orderIndex = _entityOrder.IndexOf(id);
             TeardownFella(fella);
             _fellas.Remove(id);
             if (orderIndex >= 0) _entityOrder.RemoveAt(orderIndex);
 
+            if (!string.IsNullOrEmpty(seatEntityId))
+            {
+                fella.Def.SeatEntityId = seatEntityId;
+                fella.Def.Restrained = _props.ContainsKey(seatEntityId);
+            }
             SpawnFellaInternal(fella.Def);
             if (orderIndex >= 0 && orderIndex < _entityOrder.Count - 1)
             {
                 _entityOrder.RemoveAt(_entityOrder.Count - 1);
                 _entityOrder.Insert(orderIndex, id);
+            }
+            if (!string.IsNullOrEmpty(seatEntityId) && _props.ContainsKey(seatEntityId))
+            {
+                SitFellaOnInternal(id, seatEntityId, updateSetup: false);
             }
         }
         else
@@ -2108,7 +2118,8 @@ public sealed class SandboxSession : IDisposable
         Box3DSoaBodyHandle? stoolBody = null;
         Box3DSoaJointHandle? stoolJoint = null;
         ulong stoolStableId = 0;
-        if (def.Restrained)
+        bool hasPropSeat = !string.IsNullOrEmpty(def.SeatEntityId);
+        if (def.Restrained && !hasPropSeat)
         {
             var qDelta = IsIdentityRotation(def) ? Quat.Identity : NormalizeQuat((def.RotX, def.RotY, def.RotZ, def.RotW));
             qDelta.Rotate(0f, 1.11f, -0.115f, out float sx, out float sy, out float sz);
@@ -2139,7 +2150,7 @@ public sealed class SandboxSession : IDisposable
             Actor = actor,
             Touch = new FellaTouchState(SeatedPuppet.Plan.Parts.Count, SeatedPuppet.Plan.Joints.Count, _tickIndex, _world.View, ragdoll),
             Balance = new FellaBalanceState(),
-            LiveRestrained = def.Restrained,
+            LiveRestrained = def.Restrained && !hasPropSeat,
             TraitSeed = traitSeed,
         };
 
