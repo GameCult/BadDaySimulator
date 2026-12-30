@@ -691,7 +691,11 @@ public sealed class SandboxSession : IDisposable
                     if (Mode == SandboxMode.Edit)
                     {
                         var fs = FindSetupEntity(seated.Def.Id);
-                        if (fs is not null) fs.Restrained = false;
+                        if (fs is not null)
+                        {
+                            fs.Restrained = false;
+                            fs.SeatEntityId = null;
+                        }
                     }
                 }
             }
@@ -1123,15 +1127,24 @@ public sealed class SandboxSession : IDisposable
         if (Mode == SandboxMode.Edit)
         {
             var s = FindSetupEntity(id);
-            if (s is not null) s.Restrained = false;
+            if (s is not null)
+            {
+                s.Restrained = false;
+                s.SeatEntityId = null;
+            }
         }
     }
 
-    public void SitFellaOn(string fellaId, string seatEntityId)
+    public void SitFellaOn(string fellaId, string seatEntityId) =>
+        SitFellaOnInternal(fellaId, seatEntityId, updateSetup: Mode == SandboxMode.Edit);
+
+    private void SitFellaOnInternal(string fellaId, string seatEntityId, bool updateSetup)
     {
         Live();
         if (!_fellas.TryGetValue(fellaId, out var fella))
             throw new ArgumentException($"Unknown Fella '{fellaId}'.", nameof(fellaId));
+        if (fella.Physiology.Dead)
+            throw new InvalidOperationException($"Cannot sit dead Fella '{fellaId}'.");
         if (!_props.TryGetValue(seatEntityId, out var seat))
             throw new ArgumentException($"Unknown seat prop '{seatEntityId}'.", nameof(seatEntityId));
 
@@ -1226,17 +1239,12 @@ public sealed class SandboxSession : IDisposable
 
         if (wasFrozen) FreezeBody(fella.PartBodies[_pelvisPart], ref fella.FreezeAnchor, ref fella.FreezeJoint);
 
-        if (Mode == SandboxMode.Edit)
+        if (updateSetup)
         {
-            fella.Def.X = dx;
-            fella.Def.Y = dy;
-            fella.Def.Z = dz;
             var s = FindSetupEntity(fellaId);
             if (s is not null)
             {
-                s.X = fella.Def.X;
-                s.Y = fella.Def.Y;
-                s.Z = fella.Def.Z;
+                s.SeatEntityId = seatEntityId;
                 s.Restrained = true;
             }
         }
@@ -2014,6 +2022,17 @@ public sealed class SandboxSession : IDisposable
         }
         foreach (var joint in _setup.Joints)
             CreateUserJointInternal(joint.Clone(), updateSetup: false);
+        foreach (var entity in _setup.Entities)
+        {
+            if (entity.Kind == SandboxEntityKind.Fella
+                && !string.IsNullOrEmpty(entity.SeatEntityId)
+                && _props.ContainsKey(entity.SeatEntityId)
+                && _fellas.TryGetValue(entity.Id, out var seatedFella)
+                && !seatedFella.Physiology.Dead)
+            {
+                SitFellaOnInternal(entity.Id, entity.SeatEntityId, updateSetup: false);
+            }
+        }
     }
 
     private void ClearLiveWorld()

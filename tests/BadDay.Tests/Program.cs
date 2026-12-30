@@ -8103,6 +8103,55 @@ public static class Program
             Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "removing seat prop did not clear Restrained flag");
             for (int t = 0; t < 15; t++) s.Step();
         }),
+
+        ("sandbox: edit-mode SitFellaOn survives ResetToSetup and Play with seated leg pose and low pain", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var chair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            float expectedY = chair.Y + chair.SizeY + 0.14f;
+
+            s.ResetToSetup();
+            var resetSt = s.GetFellaState("fella-1")!.Value;
+            Check(resetSt.Restrained, "ResetToSetup dropped Restrained after edit-mode SitFellaOn");
+            Check(MathF.Abs(resetSt.Pelvis.Y - expectedY) < 0.01f,
+                $"ResetToSetup lost seated pelvis Y ({resetSt.Pelvis.Y:0.00} vs {expectedY:0.00})");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            float footY = PartPose(s, "fella-1", footL).Pos.Y;
+            Check(footY >= 0.02f, $"ResetToSetup spawned seated Foot.Left underground (footY={footY:0.000})");
+
+            s.Play();
+            for (int t = 0; t < 60; t++) s.Step();
+            var playedSt = s.GetFellaState("fella-1")!.Value;
+            Check(playedSt.Pain < 0.05, $"Play after ResetToSetup caused pain ({playedSt.Pain:0.000})");
+            Check(MathF.Abs(playedSt.Pelvis.Y - expectedY) < 0.08f,
+                $"pelvis drifted after ResetToSetup + Play ({playedSt.Pelvis.Y:0.00} vs {expectedY:0.00})");
+        }),
+
+        ("sandbox: SitFellaOn rejects a dead Fella", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.Play();
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            for (int k = 0; k < 12 && (s.SeveredJointMask("fella-1") & (1u << neckJoint)) == 0u; k++)
+            {
+                var hp = PartPose(s, "fella-1", head).Pos;
+                var hit = s.Raycast(new BodyPoint(hp.X, hp.Y - 0.04f, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hit is { PartIndex: var pi } && pi == head)
+                    s.Wound("fella-1", head, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            for (int t = 0; t < 240 && !s.GetFellaState("fella-1")!.Value.Dead; t++) s.Step();
+            Check(s.GetFellaState("fella-1")!.Value.Dead, "test Fella did not die");
+
+            bool threw = false;
+            try { s.SitFellaOn("fella-1", "office-chair-seat"); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "SitFellaOn did not throw InvalidOperationException for a dead Fella");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
