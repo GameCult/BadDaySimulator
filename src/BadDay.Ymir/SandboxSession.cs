@@ -637,6 +637,13 @@ public sealed class SandboxSession : IDisposable
         copy.X += offset.X;
         copy.Y += offset.Y;
         copy.Z += offset.Z;
+        if (copy.Kind == SandboxEntityKind.Fella
+            && (_fellas.TryGetValue(id, out var srcFella) && srcFella.StoolSeatEntityId is not null
+                || !string.IsNullOrEmpty(copy.SeatEntityId)))
+        {
+            copy.SeatEntityId = null;
+            copy.Restrained = false;
+        }
 
         switch (copy.Kind)
         {

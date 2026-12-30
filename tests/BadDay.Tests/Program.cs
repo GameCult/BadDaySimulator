@@ -8168,6 +8168,29 @@ public static class Program
             catch (InvalidOperationException) { threw = true; }
             Check(threw, "SitFellaOn did not throw InvalidOperationException for a dead Fella");
         }),
+
+        ("sandbox: DuplicateEntity on a prop-seated Fella clears SeatEntityId and Restrained", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            string dupId = s.DuplicateEntity("fella-1", (1.2f, 0f, 0f));
+
+            var dupDef = s.ExportScene().Entities.Single(e => e.Id == dupId);
+            Check(dupDef.SeatEntityId is null, $"duplicated Fella retained SeatEntityId={dupDef.SeatEntityId}");
+            Check(!dupDef.Restrained, "duplicated Fella retained Restrained=true from prop seat");
+
+            var dupSt = s.GetFellaState(dupId)!.Value;
+            Check(!dupSt.Restrained, "live duplicated Fella spawned restrained on invisible stool");
+
+            s.ResetToSetup();
+            var resetOrig = s.GetFellaState("fella-1")!.Value;
+            var resetDup = s.GetFellaState(dupId)!.Value;
+            Check(resetOrig.Restrained, "original Fella lost seat restraint on ResetToSetup");
+            Check(!resetDup.Restrained, "duplicated Fella became restrained on ResetToSetup");
+            Check(MathF.Abs(resetDup.Pelvis.X - resetOrig.Pelvis.X) > 0.5f,
+                $"duplicated Fella snapped onto original chair ({resetDup.Pelvis.X:0.00} vs {resetOrig.Pelvis.X:0.00})");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
