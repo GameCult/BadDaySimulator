@@ -15,6 +15,10 @@ public sealed class PainBox
 
     public PainBox(PainBoxParameters parameters, SplitMix64 rng)
     {
+        if (!double.IsFinite(parameters.BoxRampSeconds) || parameters.BoxRampSeconds < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(parameters), parameters.BoxRampSeconds, "BoxRampSeconds must be finite and not negative.");
+        }
         _p = parameters;
         _rng = rng;
         Level = parameters.BoxIntensity;
@@ -55,7 +59,9 @@ public sealed class PainBox
     public void Write(long tick, ref BoxStimulus box)
     {
         double jitter = _rng.NextSigned();
-        double ramp = Math.Min(1.0, tick * _p.TickSeconds / _p.BoxRampSeconds);
+        double ramp = _p.BoxRampSeconds > 0.0
+            ? Math.Min(1.0, tick * _p.TickSeconds / _p.BoxRampSeconds)
+            : 1.0;
         box.Intensity = tick < DisableTick
             ? Math.Max(0.0, Level * ramp * (1.0 + _p.BoxNoise * jitter))
             : 0.0;

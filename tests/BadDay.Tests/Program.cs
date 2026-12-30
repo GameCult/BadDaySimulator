@@ -524,6 +524,23 @@ public static class Program
             SameRun(BodyPainBox.Run(OnBody, 1), refused, "refused intensities");
         }),
 
+        ("PainBox treats BoxRampSeconds == 0 as instant full intensity without NaN and refuses negative or non-finite values", () =>
+        {
+            var instant = new PainBox(Default with { BoxRampSeconds = 0.0, BoxNoise = 0.0 }, new SplitMix64(1));
+            var stim = new Lodur.BoxStimulus(0f, 0f, 0f, 1f, 1f, 1f);
+            instant.Write(0, ref stim);
+            Check(double.IsFinite(stim.Intensity) && stim.Intensity == Default.BoxIntensity,
+                $"tick 0 with BoxRampSeconds=0 produced intensity {stim.Intensity}");
+
+            foreach (double bad in new[] { -0.1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                bool threw = false;
+                try { _ = new PainBox(Default with { BoxRampSeconds = bad }, new SplitMix64(1)); }
+                catch (ArgumentOutOfRangeException) { threw = true; }
+                Check(threw, $"BoxRampSeconds = {bad} was accepted");
+            }
+        }),
+
         ("body: draining through a buffer smaller than the queue returns a full buffer and keeps the rest, in order", () =>
         {
             using var s = new BodyPainBoxSession(OnBody, 1);
