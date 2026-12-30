@@ -1147,24 +1147,73 @@ public sealed class SandboxSession : IDisposable
         float seatTopY = seatY + seat.Def.SizeY;
 
         int pelvisLane = fella.PartBodies[_pelvisPart].Lane;
-        float dx = seatX - v.PositionX[pelvisLane];
-        float dy = (seatTopY + 0.14f) - v.PositionY[pelvisLane];
-        float dz = seatZ - v.PositionZ[pelvisLane];
+        var plan = SeatedPuppet.Plan;
+        var pelvisPlan = plan.Parts[_pelvisPart];
+        float targetX = seatX;
+        float targetY = seatTopY + 0.14f;
+        float targetZ = seatZ;
+        float dx = targetX - pelvisPlan.Position.X;
+        float dy = targetY - pelvisPlan.Position.Y;
+        float dz = targetZ - pelvisPlan.Position.Z;
+
+        // Pose from the canonical plan so thighs clear the chair seat (+Z) and shins/feet rest
+        // above the floor (-Y) instead of plunging straight legs half a meter underground.
+        var thighSpin = Quat.FromAxisAngle(1f, 0f, 0f, -MathF.PI * 0.5f);
+        var partPos = new (float X, float Y, float Z)[plan.Parts.Count];
+        var partRot = new Quat[plan.Parts.Count];
+        for (int p = 0; p < plan.Parts.Count; p++)
+        {
+            var pd = plan.Parts[p];
+            partPos[p] = (pd.Position.X + dx, pd.Position.Y + dy, pd.Position.Z + dz);
+            partRot[p] = pd.Rotation;
+        }
+        foreach (var side in new[] { Side.Left, Side.Right })
+        {
+            int thighIdx = plan.PartIndex("Thigh", side);
+            int shinIdx = plan.PartIndex("Shin", side);
+            int footIdx = plan.PartIndex("Foot", side);
+            int hipIdx = plan.JointIndex("Hip", side);
+            int kneeIdx = plan.JointIndex("Knee", side);
+
+            var hipAnchor = plan.Joints[hipIdx].Anchor;
+            var kneeAnchor = plan.Joints[kneeIdx].Anchor;
+
+            var thighRel = (
+                plan.Parts[thighIdx].Position.X - hipAnchor.X,
+                plan.Parts[thighIdx].Position.Y - hipAnchor.Y,
+                plan.Parts[thighIdx].Position.Z - hipAnchor.Z);
+            thighSpin.Rotate(thighRel.Item1, thighRel.Item2, thighRel.Item3, out float tRx, out float tRy, out float tRz);
+            partPos[thighIdx] = (hipAnchor.X + dx + tRx, hipAnchor.Y + dy + tRy, hipAnchor.Z + dz + tRz);
+            partRot[thighIdx] = MultiplyQuat(thighSpin, plan.Parts[thighIdx].Rotation);
+
+            var kneeRel = (
+                kneeAnchor.X - hipAnchor.X,
+                kneeAnchor.Y - hipAnchor.Y,
+                kneeAnchor.Z - hipAnchor.Z);
+            thighSpin.Rotate(kneeRel.Item1, kneeRel.Item2, kneeRel.Item3, out float kRx, out float kRy, out float kRz);
+            float seatedKneeX = hipAnchor.X + dx + kRx;
+            float seatedKneeY = hipAnchor.Y + dy + kRy;
+            float seatedKneeZ = hipAnchor.Z + dz + kRz;
+
+            float sDx = seatedKneeX - kneeAnchor.X;
+            float sDy = seatedKneeY - kneeAnchor.Y;
+            float sDz = seatedKneeZ - kneeAnchor.Z;
+            partPos[shinIdx] = (plan.Parts[shinIdx].Position.X + sDx, plan.Parts[shinIdx].Position.Y + sDy, plan.Parts[shinIdx].Position.Z + sDz);
+            partPos[footIdx] = (plan.Parts[footIdx].Position.X + sDx, plan.Parts[footIdx].Position.Y + sDy, plan.Parts[footIdx].Position.Z + sDz);
+        }
 
         for (int p = 0; p < fella.PartBodies.Length; p++)
         {
             var handle = fella.PartBodies[p];
-            int lane = handle.Lane;
+            var q = partRot[p];
             _world.SetBodyMotion(
                 handle,
-                position: (v.PositionX[lane] + dx, v.PositionY[lane] + dy, v.PositionZ[lane] + dz),
+                position: partPos[p],
+                rotation: (q.X, q.Y, q.Z, q.W),
                 linearVelocity: (0f, 0f, 0f),
                 angularVelocity: (0f, 0f, 0f));
         }
 
-        float targetX = seatX;
-        float targetY = seatTopY + 0.14f;
-        float targetZ = seatZ;
         var stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, seat.Body.Lane, pelvisLane, (targetX, targetY, targetZ - 0.09f), (0f, 1f, 0f));
 
         fella.StoolBody = null;
@@ -1179,9 +1228,9 @@ public sealed class SandboxSession : IDisposable
 
         if (Mode == SandboxMode.Edit)
         {
-            fella.Def.X += dx;
-            fella.Def.Y += dy;
-            fella.Def.Z += dz;
+            fella.Def.X = dx;
+            fella.Def.Y = dy;
+            fella.Def.Z = dz;
             var s = FindSetupEntity(fellaId);
             if (s is not null)
             {

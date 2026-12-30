@@ -8073,11 +8073,15 @@ public static class Program
                 $"pelvis XZ not centered on chair ({seated.Pelvis.X:0.00}, {seated.Pelvis.Z:0.00} vs {chair.X:0.00}, {chair.Z:0.00})");
             Check(MathF.Abs(seated.Pelvis.Y - expectedY) < 0.01f,
                 $"pelvis Y not seated on chair ({seated.Pelvis.Y:0.00} vs {expectedY:0.00})");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            float footY = PartPose(s, "fella-1", footL).Pos.Y;
+            Check(footY >= 0.02f, $"seated Foot.Left clipped into floor (footY={footY:0.000})");
 
             for (int t = 0; t < 60; t++) s.Step();
             var held = s.GetFellaState("fella-1")!.Value;
             Check(MathF.Abs(held.Pelvis.Z - chair.Z) < 0.08f && MathF.Abs(held.Pelvis.Y - expectedY) < 0.08f,
                 $"pelvis drifted off chair while seated ({held.Pelvis.Y:0.00}, {held.Pelvis.Z:0.00})");
+            Check(held.Pain < 0.05, $"sitting on office chair caused pain ({held.Pain:0.000})");
 
             s.ReleaseFellaRestraints("fella-1");
             Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "ReleaseFellaRestraints did not clear Restrained flag");
