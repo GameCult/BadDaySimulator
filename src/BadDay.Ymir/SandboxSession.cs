@@ -201,7 +201,7 @@ public sealed class SandboxSession : IDisposable
     private const float MinAudioImpactImpulse = 25f;
     private const int MaxImpactQueue = 32;
 
-    private readonly Queue<SandboxEvent> _events = new();
+    private readonly Queue<SandboxEvent> _events = new(32);
     private readonly Queue<SandboxImpactEvent> _impacts = new(MaxImpactQueue);
 
     private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
