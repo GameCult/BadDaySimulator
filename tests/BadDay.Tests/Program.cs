@@ -8251,6 +8251,41 @@ public static class Program
             Check(!s.GetFellaState("fella-1")!.Value.Restrained,
                 "Fella remained restrained after chair removal (welded to built-in phantom stool)");
         }),
+
+        ("sandbox: SetEntityTransform on a seat prop moves seated Fellas with the seat in Edit and Play modes", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+
+            var seatBefore = s.Entities.Single(e => e.Id == "office-chair-seat");
+            var targetEdit = (seatBefore.X + 1.5f, seatBefore.Y, seatBefore.Z - 0.8f);
+            s.SetEntityTransform("office-chair-seat", targetEdit);
+            var pelvisEdit = s.GetFellaState("fella-1")!.Value.Pelvis;
+            Check(MathF.Abs(pelvisEdit.X - targetEdit.Item1) < 0.05f && MathF.Abs(pelvisEdit.Z - targetEdit.Item3) < 0.05f,
+                $"seated Fella stayed behind when seat moved in Edit mode ({pelvisEdit.X:0.00},{pelvisEdit.Z:0.00} vs {targetEdit.Item1:0.00},{targetEdit.Item3:0.00})");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId == "office-chair-seat",
+                "SeatEntityId lost after moving seat in Edit mode");
+
+            s.Play();
+            for (int t = 0; t < 5; t++) s.Step();
+            var targetPlay = (targetEdit.Item1 - 1.0f, targetEdit.Item2, targetEdit.Item3 + 1.2f);
+            s.SetEntityTransform("office-chair-seat", targetPlay);
+            var pelvisPlay = s.GetFellaState("fella-1")!.Value.Pelvis;
+            Check(MathF.Abs(pelvisPlay.X - targetPlay.Item1) < 0.05f && MathF.Abs(pelvisPlay.Z - targetPlay.Item3) < 0.05f,
+                $"seated Fella stayed behind when seat moved in Play mode ({pelvisPlay.X:0.00},{pelvisPlay.Z:0.00} vs {targetPlay.Item1:0.00},{targetPlay.Item3:0.00})");
+            for (int t = 0; t < 30; t++) s.Step();
+            var settled = s.GetFellaState("fella-1")!.Value;
+            Check(settled.SeveredJointMask == 0u,
+                $"moving seat prop in Play mode severed joints (mask={settled.SeveredJointMask})");
+            Check(MathF.Abs(settled.Pelvis.X - targetPlay.Item1) < 0.15f && MathF.Abs(settled.Pelvis.Z - targetPlay.Item3) < 0.15f,
+                $"seated Fella drifted after seat move ({settled.Pelvis.X:0.00},{settled.Pelvis.Z:0.00} vs {targetPlay.Item1:0.00},{targetPlay.Item3:0.00})");
+
+            s.ResetToSetup();
+            var resetPelvis = s.GetFellaState("fella-1")!.Value.Pelvis;
+            Check(MathF.Abs(resetPelvis.X - targetEdit.Item1) < 0.05f && MathF.Abs(resetPelvis.Z - targetEdit.Item3) < 0.05f,
+                $"ResetToSetup did not keep Edit-mode seat move ({resetPelvis.X:0.00},{resetPelvis.Z:0.00} vs {targetEdit.Item1:0.00},{targetEdit.Item3:0.00})");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

@@ -766,6 +766,17 @@ public sealed class SandboxSession : IDisposable
                 s.X = position.X; s.Y = position.Y; s.Z = position.Z;
                 s.RotX = q.X; s.RotY = q.Y; s.RotZ = q.Z; s.RotW = q.W;
             }
+            List<string>? seatedIds = null;
+            foreach (var (fid, seated) in _fellas)
+            {
+                if (seated.StoolSeatEntityId == id && !seated.Physiology.Dead)
+                    (seatedIds ??= new List<string>()).Add(fid);
+            }
+            if (seatedIds is not null)
+            {
+                foreach (string fid in seatedIds)
+                    SitFellaOnInternal(fid, id, updateSetup: false);
+            }
             return;
         }
 
