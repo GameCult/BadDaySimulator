@@ -112,6 +112,7 @@ public sealed class SandboxSession : IDisposable
         public required ulong FirstStableId;
         public Box3DSoaBodyHandle? StoolBody;
         public ulong StoolStableId;
+        public string? StoolSeatEntityId;
         public Box3DSoaJointHandle? StoolJoint;
         public Box3DSoaBodyHandle? FreezeAnchor;
         public Box3DSoaJointHandle? FreezeJoint;
@@ -200,7 +201,7 @@ public sealed class SandboxSession : IDisposable
     private const float MinAudioImpactImpulse = 25f;
     private const int MaxImpactQueue = 32;
 
-    private readonly Queue<SandboxEvent> _events = new();
+    private readonly Queue<SandboxEvent> _events = new(32);
     private readonly Queue<SandboxImpactEvent> _impacts = new(MaxImpactQueue);
 
     private BoxStimulus[] _boxScratch = Array.Empty<BoxStimulus>();
@@ -680,6 +681,24 @@ public sealed class SandboxSession : IDisposable
         }
         else if (_props.TryGetValue(id, out var prop))
         {
+            foreach (var seated in _fellas.Values)
+            {
+                if (seated.StoolSeatEntityId == id)
+                {
+                    ReleaseStoolRestraint(seated);
+                    seated.LiveRestrained = false;
+                    seated.Def.Restrained = false;
+                    if (Mode == SandboxMode.Edit)
+                    {
+                        var fs = FindSetupEntity(seated.Def.Id);
+                        if (fs is not null)
+                        {
+                            fs.Restrained = false;
+                            fs.SeatEntityId = null;
+                        }
+                    }
+                }
+            }
             TeardownProp(prop);
             _props.Remove(id);
             removed = true;
@@ -1108,7 +1127,126 @@ public sealed class SandboxSession : IDisposable
         if (Mode == SandboxMode.Edit)
         {
             var s = FindSetupEntity(id);
-            if (s is not null) s.Restrained = false;
+            if (s is not null)
+            {
+                s.Restrained = false;
+                s.SeatEntityId = null;
+            }
+        }
+    }
+
+    public void SitFellaOn(string fellaId, string seatEntityId) =>
+        SitFellaOnInternal(fellaId, seatEntityId, updateSetup: Mode == SandboxMode.Edit);
+
+    private void SitFellaOnInternal(string fellaId, string seatEntityId, bool updateSetup)
+    {
+        Live();
+        if (!_fellas.TryGetValue(fellaId, out var fella))
+            throw new ArgumentException($"Unknown Fella '{fellaId}'.", nameof(fellaId));
+        if (fella.Physiology.Dead)
+            throw new InvalidOperationException($"Cannot sit dead Fella '{fellaId}'.");
+        if (!_props.TryGetValue(seatEntityId, out var seat))
+            throw new ArgumentException($"Unknown seat prop '{seatEntityId}'.", nameof(seatEntityId));
+
+        ReleaseStoolRestraint(fella);
+        bool wasFrozen = fella.Def.Frozen;
+        if (wasFrozen) UnfreezeBody(ref fella.FreezeAnchor, ref fella.FreezeJoint);
+
+        var v = _world.View;
+        int seatLane = seat.Body.Lane;
+        float seatX = v.PositionX[seatLane];
+        float seatY = v.PositionY[seatLane];
+        float seatZ = v.PositionZ[seatLane];
+        float seatTopY = seatY + seat.Def.SizeY;
+
+        int pelvisLane = fella.PartBodies[_pelvisPart].Lane;
+        var plan = SeatedPuppet.Plan;
+        var pelvisPlan = plan.Parts[_pelvisPart];
+        float targetX = seatX;
+        float targetY = seatTopY + 0.14f;
+        float targetZ = seatZ;
+        float dx = targetX - pelvisPlan.Position.X;
+        float dy = targetY - pelvisPlan.Position.Y;
+        float dz = targetZ - pelvisPlan.Position.Z;
+
+        // Pose from the canonical plan so thighs clear the chair seat (+Z) and shins/feet rest
+        // above the floor (-Y) instead of plunging straight legs half a meter underground.
+        var thighSpin = Quat.FromAxisAngle(1f, 0f, 0f, -MathF.PI * 0.5f);
+        var partPos = new (float X, float Y, float Z)[plan.Parts.Count];
+        var partRot = new Quat[plan.Parts.Count];
+        for (int p = 0; p < plan.Parts.Count; p++)
+        {
+            var pd = plan.Parts[p];
+            partPos[p] = (pd.Position.X + dx, pd.Position.Y + dy, pd.Position.Z + dz);
+            partRot[p] = pd.Rotation;
+        }
+        foreach (var side in new[] { Side.Left, Side.Right })
+        {
+            int thighIdx = plan.PartIndex("Thigh", side);
+            int shinIdx = plan.PartIndex("Shin", side);
+            int footIdx = plan.PartIndex("Foot", side);
+            int hipIdx = plan.JointIndex("Hip", side);
+            int kneeIdx = plan.JointIndex("Knee", side);
+
+            var hipAnchor = plan.Joints[hipIdx].Anchor;
+            var kneeAnchor = plan.Joints[kneeIdx].Anchor;
+
+            var thighRel = (
+                plan.Parts[thighIdx].Position.X - hipAnchor.X,
+                plan.Parts[thighIdx].Position.Y - hipAnchor.Y,
+                plan.Parts[thighIdx].Position.Z - hipAnchor.Z);
+            thighSpin.Rotate(thighRel.Item1, thighRel.Item2, thighRel.Item3, out float tRx, out float tRy, out float tRz);
+            partPos[thighIdx] = (hipAnchor.X + dx + tRx, hipAnchor.Y + dy + tRy, hipAnchor.Z + dz + tRz);
+            partRot[thighIdx] = MultiplyQuat(thighSpin, plan.Parts[thighIdx].Rotation);
+
+            var kneeRel = (
+                kneeAnchor.X - hipAnchor.X,
+                kneeAnchor.Y - hipAnchor.Y,
+                kneeAnchor.Z - hipAnchor.Z);
+            thighSpin.Rotate(kneeRel.Item1, kneeRel.Item2, kneeRel.Item3, out float kRx, out float kRy, out float kRz);
+            float seatedKneeX = hipAnchor.X + dx + kRx;
+            float seatedKneeY = hipAnchor.Y + dy + kRy;
+            float seatedKneeZ = hipAnchor.Z + dz + kRz;
+
+            float sDx = seatedKneeX - kneeAnchor.X;
+            float sDy = seatedKneeY - kneeAnchor.Y;
+            float sDz = seatedKneeZ - kneeAnchor.Z;
+            partPos[shinIdx] = (plan.Parts[shinIdx].Position.X + sDx, plan.Parts[shinIdx].Position.Y + sDy, plan.Parts[shinIdx].Position.Z + sDz);
+            partPos[footIdx] = (plan.Parts[footIdx].Position.X + sDx, plan.Parts[footIdx].Position.Y + sDy, plan.Parts[footIdx].Position.Z + sDz);
+        }
+
+        for (int p = 0; p < fella.PartBodies.Length; p++)
+        {
+            var handle = fella.PartBodies[p];
+            var q = partRot[p];
+            _world.SetBodyMotion(
+                handle,
+                position: partPos[p],
+                rotation: (q.X, q.Y, q.Z, q.W),
+                linearVelocity: (0f, 0f, 0f),
+                angularVelocity: (0f, 0f, 0f));
+        }
+
+        var stoolJoint = _world.AddJoint(Box3DSoaJointKind.Weld, seat.Body.Lane, pelvisLane, (targetX, targetY, targetZ - 0.09f), (0f, 1f, 0f));
+
+        fella.StoolBody = null;
+        fella.StoolStableId = 0;
+        fella.StoolSeatEntityId = seatEntityId;
+        fella.StoolJoint = stoolJoint;
+        fella.LiveRestrained = true;
+        fella.Def.Restrained = true;
+        fella.Balance.Reset();
+
+        if (wasFrozen) FreezeBody(fella.PartBodies[_pelvisPart], ref fella.FreezeAnchor, ref fella.FreezeJoint);
+
+        if (updateSetup)
+        {
+            var s = FindSetupEntity(fellaId);
+            if (s is not null)
+            {
+                s.SeatEntityId = seatEntityId;
+                s.Restrained = true;
+            }
         }
     }
 
@@ -1884,6 +2022,17 @@ public sealed class SandboxSession : IDisposable
         }
         foreach (var joint in _setup.Joints)
             CreateUserJointInternal(joint.Clone(), updateSetup: false);
+        foreach (var entity in _setup.Entities)
+        {
+            if (entity.Kind == SandboxEntityKind.Fella
+                && !string.IsNullOrEmpty(entity.SeatEntityId)
+                && _props.ContainsKey(entity.SeatEntityId)
+                && _fellas.TryGetValue(entity.Id, out var seatedFella)
+                && !seatedFella.Physiology.Dead)
+            {
+                SitFellaOnInternal(entity.Id, entity.SeatEntityId, updateSetup: false);
+            }
+        }
     }
 
     private void ClearLiveWorld()
@@ -2274,6 +2423,7 @@ public sealed class SandboxSession : IDisposable
             _blood.RemoveInternalSupport(fella.StoolStableId);
             fella.StoolStableId = 0;
         }
+        fella.StoolSeatEntityId = null;
     }
 
     private void FreezeBody(Box3DSoaBodyHandle body, ref Box3DSoaBodyHandle? anchor, ref Box3DSoaJointHandle? joint)

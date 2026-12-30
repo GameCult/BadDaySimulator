@@ -831,7 +831,9 @@ public static class Program
             Check(plain.Contains("stress (arousal)") && plain.Contains("time_ms kind audio visual interrupt load arousal resolve stress goal"), "no label or header");
             Check(plain.Contains("will broke at"), "seed 1 should break at the default settings");
             var quiet = Run("office", "--seed", "1", "--silence", "printer@0", "--silence", "desk-phone@0");
-            Check(quiet.Split('\n').Count(l => l.Contains(" Silenced ")) == 2, "two --silence options should give two Silenced rows");
+            var silencedLines = quiet.Split('\n').Where(l => l.Contains(" Silenced ")).ToArray();
+            Check(silencedLines.Length == 2, "two --silence options should give two Silenced rows");
+            Check(silencedLines.Any(l => l.EndsWith(" printer")) && silencedLines.Any(l => l.EndsWith(" desk-phone")), "Silenced rows should name the silenced stressor");
             Check(Run("office", "--seed", "1", "--scale", "0").Contains("will held to 180000 ms"), "--scale 0 should be a quiet office");
             Check(Run("office", "--seed", "1", "--pull", "1").Contains("will held to"), "--pull 1 never drains");
             Check(Run("office-sweep", "--seed", "1", "--count", "5").Contains("min resolve of endured runs:"), "no sweep summary");
@@ -2369,7 +2371,13 @@ public static class Program
             using (var office = new SandboxSession())
             {
                 office.LoadScene(SandboxPresets.Office());
-                Check(office.Entities.Count == 5, $"expected 5 entities in Office preset, got {office.Entities.Count}");
+                Check(office.Entities.Count == 11, $"expected 11 entities in Office preset, got {office.Entities.Count}");
+                var printer = office.Entities.Single(e => e.Id == "emitter-printer");
+                var phone = office.Entities.Single(e => e.Id == "emitter-desk-phone");
+                var light = office.Entities.Single(e => e.Id == "emitter-ceiling-light");
+                var desktop = office.Entities.Single(e => e.Id == "emitter-desktop-interrupt");
+                Check(printer.X != phone.X && light.Y > desktop.Y && desktop.Y > 0.76f,
+                    "Office emitters should be spread out on desk and ceiling instead of stacked");
                 office.Play();
                 double maxArousal = 0.0;
                 for (int t = 0; t < 1200; t++)
@@ -6290,7 +6298,7 @@ public static class Program
                     Check(root.GetProperty("default_capture_mode").GetString() == "none", "expected default_capture_mode=none");
                     Check(root.GetProperty("frame_path").ValueKind == JsonValueKind.Null, "expected null frame_path");
                     var affs = root.GetProperty("registered_affordances").EnumerateArray().Select(x => x.GetString()).ToList();
-                    Check(affs.Contains("inject_painkiller") && affs.Contains("wound_fella") && affs.Contains("poke_fella"), "missing expected affordances");
+                    Check(affs.Contains("inject_painkiller") && affs.Contains("wound_fella") && affs.Contains("poke_fella") && affs.Contains("sit"), "missing expected affordances");
                 }
 
                 using (var schemaDoc = JsonDocument.Parse(File.ReadAllText(schemaPath)))
@@ -8063,6 +8071,102 @@ public static class Program
             var stReset = s.GetFellaState(fella)!.Value;
             Check(stReset.Wounds == 0 && stReset.WoundedPartMask == 0UL && stReset.SeveredJointMask == 0u,
                 $"ResetToSetup did not clear masks (wounds={stReset.Wounds}, wounded=0x{stReset.WoundedPartMask:X}, severed=0x{stReset.SeveredJointMask:X})");
+        }),
+
+        ("sandbox: SitFellaOn seats Fella over office chair and keeps him restrained until released", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.ReleaseFellaRestraints("fella-1");
+            s.Play();
+            for (int t = 0; t < 15; t++) s.Step();
+
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var seated = s.GetFellaState("fella-1")!.Value;
+            var chair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            float expectedY = chair.Y + chair.SizeY + 0.14f;
+            Check(MathF.Abs(seated.Pelvis.X - chair.X) < 0.01f && MathF.Abs(seated.Pelvis.Z - chair.Z) < 0.01f,
+                $"pelvis XZ not centered on chair ({seated.Pelvis.X:0.00}, {seated.Pelvis.Z:0.00} vs {chair.X:0.00}, {chair.Z:0.00})");
+            Check(MathF.Abs(seated.Pelvis.Y - expectedY) < 0.01f,
+                $"pelvis Y not seated on chair ({seated.Pelvis.Y:0.00} vs {expectedY:0.00})");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            float footY = PartPose(s, "fella-1", footL).Pos.Y;
+            Check(footY >= 0.02f, $"seated Foot.Left clipped into floor (footY={footY:0.000})");
+
+            for (int t = 0; t < 60; t++) s.Step();
+            var held = s.GetFellaState("fella-1")!.Value;
+            Check(MathF.Abs(held.Pelvis.Z - chair.Z) < 0.08f && MathF.Abs(held.Pelvis.Y - expectedY) < 0.08f,
+                $"pelvis drifted off chair while seated ({held.Pelvis.Y:0.00}, {held.Pelvis.Z:0.00})");
+            Check(held.Pain < 0.05, $"sitting on office chair caused pain ({held.Pain:0.000})");
+
+            s.ReleaseFellaRestraints("fella-1");
+            Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "ReleaseFellaRestraints did not clear Restrained flag");
+
+            // Dynamic seat prop carries Fella with it instead of leaving Fella welded to a static box,
+            // and removing the seat prop releases Fella cleanly without a dangling joint.
+            s.SetEntityFrozen("office-chair-seat", false);
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            s.Poke("office-chair-seat", 0, new BodyPoint(chair.X, chair.Y, chair.Z), new BodyPoint(400f, 0f, 0f));
+            for (int t = 0; t < 45; t++) s.Step();
+            var movedChair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            var movedFella = s.GetFellaState("fella-1")!.Value;
+            Check(movedChair.X > chair.X + 0.05f,
+                $"dynamic seat prop did not move enough after impulse (chairX={movedChair.X:0.00} vs {chair.X:0.00})");
+            Check(MathF.Abs(movedFella.Pelvis.X - movedChair.X) < 0.25f,
+                $"pelvis did not follow dynamic seat prop (pelvisX={movedFella.Pelvis.X:0.00}, chairX={movedChair.X:0.00})");
+
+            Check(s.RemoveEntity("office-chair-seat"), "RemoveEntity(office-chair-seat) returned false");
+            Check(!s.Entities.Single(e => e.Id == "fella-1").Restrained, "removing seat prop did not clear Restrained flag");
+            for (int t = 0; t < 15; t++) s.Step();
+        }),
+
+        ("sandbox: edit-mode SitFellaOn survives ResetToSetup and Play with seated leg pose and low pain", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            var chair = s.Entities.Single(e => e.Id == "office-chair-seat");
+            float expectedY = chair.Y + chair.SizeY + 0.14f;
+
+            s.ResetToSetup();
+            var resetSt = s.GetFellaState("fella-1")!.Value;
+            Check(resetSt.Restrained, "ResetToSetup dropped Restrained after edit-mode SitFellaOn");
+            Check(MathF.Abs(resetSt.Pelvis.Y - expectedY) < 0.01f,
+                $"ResetToSetup lost seated pelvis Y ({resetSt.Pelvis.Y:0.00} vs {expectedY:0.00})");
+            int footL = SeatedPuppet.Plan.PartIndex("Foot", Lodur.Side.Left);
+            float footY = PartPose(s, "fella-1", footL).Pos.Y;
+            Check(footY >= 0.02f, $"ResetToSetup spawned seated Foot.Left underground (footY={footY:0.000})");
+
+            s.Play();
+            for (int t = 0; t < 60; t++) s.Step();
+            var playedSt = s.GetFellaState("fella-1")!.Value;
+            Check(playedSt.Pain < 0.05, $"Play after ResetToSetup caused pain ({playedSt.Pain:0.000})");
+            Check(MathF.Abs(playedSt.Pelvis.Y - expectedY) < 0.08f,
+                $"pelvis drifted after ResetToSetup + Play ({playedSt.Pelvis.Y:0.00} vs {expectedY:0.00})");
+        }),
+
+        ("sandbox: SitFellaOn rejects a dead Fella", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+            s.Play();
+            int head = SeatedPuppet.Plan.PartIndex("Head");
+            int neckJoint = SeatedPuppet.Plan.JointIndex("Neck");
+            for (int k = 0; k < 12 && (s.SeveredJointMask("fella-1") & (1u << neckJoint)) == 0u; k++)
+            {
+                var hp = PartPose(s, "fella-1", head).Pos;
+                var hit = s.Raycast(new BodyPoint(hp.X, hp.Y - 0.04f, hp.Z + 0.5f), new BodyPoint(0f, 0f, -1f));
+                if (hit is { PartIndex: var pi } && pi == head)
+                    s.Wound("fella-1", head, hit.Value.Point, hit.Value.Normal, WoundTool.Knife);
+                s.Step();
+            }
+            for (int t = 0; t < 240 && !s.GetFellaState("fella-1")!.Value.Dead; t++) s.Step();
+            Check(s.GetFellaState("fella-1")!.Value.Dead, "test Fella did not die");
+
+            bool threw = false;
+            try { s.SitFellaOn("fella-1", "office-chair-seat"); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "SitFellaOn did not throw InvalidOperationException for a dead Fella");
         }),
     };
 

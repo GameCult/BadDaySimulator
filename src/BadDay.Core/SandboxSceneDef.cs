@@ -80,6 +80,8 @@ public sealed class SandboxEntityDef
     [Key(30), CultElementId(nameof(Id))]
     public string ElementId { get; set; } = string.Empty;
 
+    [Key(31)] public string? SeatEntityId { get; set; }
+
     public SandboxEntityDef Clone() => new()
     {
         Id = Id,
@@ -113,6 +115,7 @@ public sealed class SandboxEntityDef
         Jitter = Jitter,
         RampSeconds = RampSeconds,
         ElementId = string.Empty,
+        SeatEntityId = SeatEntityId,
     };
 }
 

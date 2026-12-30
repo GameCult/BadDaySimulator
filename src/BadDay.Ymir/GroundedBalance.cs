@@ -995,6 +995,19 @@ internal static class GroundedBalance
         float hipSwingAssist = lz > 0f ? -0.30f * kneeFlex : 0f;
         float hipPitchX = Math.Clamp(-MathF.Atan2(lz, negLy) + hipSwingAssist, -0.80f, 0.50f);
         float hipRollZ = Math.Clamp(MathF.Atan2(lx, negLy), -0.45f, 0.45f);
+
+        // Taper swing hip target into stance vertical during landing tail so StepDurationTicks doesn't snap an airborne foot straight down.
+        if (u > 0.75f)
+        {
+            float settle = Math.Clamp((u - 0.75f) / 0.25f, 0f, 1f);
+            settle = settle * settle * (3f - 2f * settle);
+            pelvisQ.Conjugate().Rotate(0f, -1f, 0f, out float dlx, out float dly, out float dlz);
+            float negDly = MathF.Max(-dly, 0.25f);
+            float stancePitchX = Math.Clamp(-MathF.Atan2(dlz, negDly), -0.5f, 0.5f);
+            float stanceRollZ = Math.Clamp(MathF.Atan2(dlx, negDly), -0.45f, 0.45f);
+            hipPitchX += (stancePitchX - hipPitchX) * settle;
+            hipRollZ += (stanceRollZ - hipRollZ) * settle;
+        }
         var hipCreation = Quat.FromAxisAngle(0f, 0f, 1f, hipRollZ) * Quat.FromAxisAngle(1f, 0f, 0f, hipPitchX);
 
         targets[hipJoint] = rig.HipFrameInv * hipCreation * rig.HipFrame;
@@ -1009,7 +1022,7 @@ internal static class GroundedBalance
         if (u < 0.55f)
         {
             float clearanceEnv = MathF.Sin(MathF.PI * (u / 0.55f));
-            view.ForceY[swingFootLane] += 75f * clearanceEnv * scale;
+            view.ForceY[swingFootLane] += 55f * clearanceEnv * scale;
         }
         if (u < 0.65f)
         {

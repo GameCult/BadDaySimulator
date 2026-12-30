@@ -58,6 +58,7 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
         InjectClotting,
         GrabFella,
         ReleaseRestraints,
+        Sit,
         SetFellaBrain,
         FreezeFella,
         UnfreezeFella,
@@ -175,6 +176,10 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             FellaAffordance.ReleaseRestraints,
             when: _fellaRestraintVar.Is(FellaRestraintState.Restrained),
             then: _fellaRestraintVar.Set(FellaRestraintState.Free));
+        _fellaArchetype.AddAffordance(
+            FellaAffordance.Sit,
+            when: _fellaLifeVar.Is(FellaLifeState.Alive),
+            then: _fellaRestraintVar.Set(FellaRestraintState.Restrained));
         _fellaArchetype.AddAffordance(FellaAffordance.SetFellaBrain);
         _fellaArchetype.AddAffordance(FellaAffordance.FreezeFella);
         _fellaArchetype.AddAffordance(FellaAffordance.UnfreezeFella);
@@ -1183,6 +1188,17 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
                 ulong h = ResolveHandle(id);
                 RecordActionResult(true, verb, entityId: id, message: $"Released restraints on '{id}'.");
                 AddStructuredEvent(verb, h, detail: id);
+                return true;
+            }
+
+            case "sit":
+            {
+                string id = RequireTargetEntityId(targetEntityId, hasRoot, root);
+                string seatId = RequireString(hasRoot, root, "seat", "seat_id", "prop_id");
+                _session.SitFellaOn(id, seatId);
+                ulong h = ResolveHandle(id);
+                RecordActionResult(true, verb, entityId: id, message: $"Seated '{id}' on '{seatId}'.");
+                AddStructuredEvent(verb, h, detail: $"{id}->{seatId}");
                 return true;
             }
 
