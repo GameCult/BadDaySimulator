@@ -340,6 +340,7 @@ public sealed class SandboxSession : IDisposable
                     snap.RotZ = v.RotationZ[lane];
                     snap.RotW = v.RotationW[lane];
                     snap.Restrained = fella.LiveRestrained;
+                    snap.SeatEntityId = fella.StoolSeatEntityId;
                     list.Add(snap);
                 }
                 else if (_props.TryGetValue(id, out var prop))
@@ -695,6 +696,7 @@ public sealed class SandboxSession : IDisposable
                     ReleaseStoolRestraint(seated);
                     seated.LiveRestrained = false;
                     seated.Def.Restrained = false;
+                    seated.Def.SeatEntityId = null;
                     if (Mode == SandboxMode.Edit)
                     {
                         var fs = FindSetupEntity(seated.Def.Id);
@@ -1129,6 +1131,7 @@ public sealed class SandboxSession : IDisposable
         ReleaseStoolRestraint(fella);
         fella.LiveRestrained = false;
         fella.Def.Restrained = false;
+        fella.Def.SeatEntityId = null;
         fella.Balance.Reset();
 
         if (Mode == SandboxMode.Edit)
@@ -1242,6 +1245,7 @@ public sealed class SandboxSession : IDisposable
         fella.StoolJoint = stoolJoint;
         fella.LiveRestrained = true;
         fella.Def.Restrained = true;
+        fella.Def.SeatEntityId = seatEntityId;
         fella.Balance.Reset();
 
         if (wasFrozen) FreezeBody(fella.PartBodies[_pelvisPart], ref fella.FreezeAnchor, ref fella.FreezeJoint);

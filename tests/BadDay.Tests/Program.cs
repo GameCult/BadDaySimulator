@@ -8191,6 +8191,31 @@ public static class Program
             Check(MathF.Abs(resetDup.Pelvis.X - resetOrig.Pelvis.X) > 0.5f,
                 $"duplicated Fella snapped onto original chair ({resetDup.Pelvis.X:0.00} vs {resetOrig.Pelvis.X:0.00})");
         }),
+
+        ("sandbox: Entities snapshot keeps SeatEntityId in sync with SitFellaOn, ReleaseFellaRestraints, and seat removal", () =>
+        {
+            using var s = new SandboxSession();
+            s.LoadScene(SandboxPresets.Office());
+
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId is null, "initial Office fella-1 should not have SeatEntityId");
+
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId == "office-chair-seat",
+                "Entities snapshot missing SeatEntityId after SitFellaOn in Edit mode");
+
+            s.ReleaseFellaRestraints("fella-1");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId is null,
+                "Entities snapshot kept stale SeatEntityId after ReleaseFellaRestraints");
+
+            s.Play();
+            s.SitFellaOn("fella-1", "office-chair-seat");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId == "office-chair-seat",
+                "Entities snapshot missing SeatEntityId after SitFellaOn in Play mode");
+
+            Check(s.RemoveEntity("office-chair-seat"), "expected office-chair-seat removal to succeed");
+            Check(s.Entities.Single(e => e.Id == "fella-1").SeatEntityId is null,
+                "Entities snapshot kept stale SeatEntityId after seat removal in Play mode");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)
