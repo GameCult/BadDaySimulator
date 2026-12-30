@@ -8333,6 +8333,48 @@ public static class Program
             Check(MathF.Abs(settled.Pelvis.Y - after.Pelvis.Y) < 0.12f,
                 $"resized seat weld was lost; Fella fell ({settled.Pelvis.Y:0.00} vs {after.Pelvis.Y:0.00})");
         }),
+
+        ("sandbox: SandboxSceneDef.Validate checks Fella SeatEntityId references and ordering", () =>
+        {
+            static void ExpectArgEx(Action act, string label)
+            {
+                bool threw = false;
+                try { act(); } catch (ArgumentException) { threw = true; }
+                Check(threw, $"{label} should throw ArgumentException");
+            }
+
+            // Valid even when Fella appears before its seat Prop in Entities.
+            var valid = new SandboxSceneDef
+            {
+                Name = "SeatOrder",
+                Entities = new List<SandboxEntityDef>
+                {
+                    new() { Id = "fella-1", Name = "Fella", Kind = SandboxEntityKind.Fella, SeatEntityId = "chair-1" },
+                    new() { Id = "chair-1", Name = "Chair", Kind = SandboxEntityKind.Prop },
+                },
+            };
+            valid.Validate();
+
+            // Empty / whitespace SeatEntityId rejected.
+            var blank = valid.Clone();
+            blank.Entities[0].SeatEntityId = "   ";
+            ExpectArgEx(blank.Validate, "whitespace SeatEntityId");
+
+            // Unknown SeatEntityId rejected.
+            var unknown = valid.Clone();
+            unknown.Entities[0].SeatEntityId = "missing-chair";
+            ExpectArgEx(unknown.Validate, "unknown SeatEntityId");
+
+            // Non-Prop SeatEntityId (self or Emitter) rejected.
+            var self = valid.Clone();
+            self.Entities[0].SeatEntityId = "fella-1";
+            ExpectArgEx(self.Validate, "self SeatEntityId");
+
+            var nonProp = valid.Clone();
+            nonProp.Entities.Add(new SandboxEntityDef { Id = "em-1", Name = "Emitter", Kind = SandboxEntityKind.Emitter });
+            nonProp.Entities[0].SeatEntityId = "em-1";
+            ExpectArgEx(nonProp.Validate, "Emitter SeatEntityId");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

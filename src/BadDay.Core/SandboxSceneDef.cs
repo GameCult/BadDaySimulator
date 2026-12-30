@@ -271,6 +271,15 @@ public sealed class SandboxSceneDef
             }
         }
 
+        foreach (var e in Entities)
+        {
+            if (e.Kind != SandboxEntityKind.Fella || e.SeatEntityId is null) continue;
+            if (string.IsNullOrWhiteSpace(e.SeatEntityId) || !entitiesById.TryGetValue(e.SeatEntityId, out var seatEntity))
+                throw new ArgumentException($"Fella '{e.Id}' references unknown SeatEntityId '{e.SeatEntityId}'.");
+            if (seatEntity.Kind != SandboxEntityKind.Prop)
+                throw new ArgumentException($"Fella '{e.Id}' SeatEntityId '{e.SeatEntityId}' has kind {seatEntity.Kind}, which cannot be used as a seat.");
+        }
+
         var jointIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var j in Joints)
         {
