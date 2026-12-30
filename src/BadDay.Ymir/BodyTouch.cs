@@ -229,19 +229,19 @@ internal static class BodySeverance
             float wx = view.AngularVelocityX[lane];
             float wy = view.AngularVelocityY[lane];
             float wz = view.AngularVelocityZ[lane];
-            if (wx == 0f && wy == 0f && wz == 0f) continue;
-
-            float w2 = wx * wx + wy * wy + wz * wz;
             float vx = view.VelocityX[lane];
             float vy = view.VelocityY[lane];
             float vz = view.VelocityZ[lane];
+            if (wx == 0f && wy == 0f && wz == 0f && vx == 0f && vz == 0f) continue;
+
+            float w2 = wx * wx + wy * wy + wz * wz;
             float v2 = vx * vx + vy * vy + vz * vz;
 
             var handle = new Box3DSoaBodyHandle(lane, view.BodyGeneration[lane]);
             if (w2 < AngularZeroSnap * AngularZeroSnap && v2 < LinearZeroSnap * LinearZeroSnap)
-                world.SetBodyMotion(handle, angularVelocity: (0f, 0f, 0f));
+                world.SetBodyMotion(handle, linearVelocity: (0f, vy, 0f), angularVelocity: (0f, 0f, 0f));
             else
-                world.SetBodyMotion(handle, angularVelocity: (wx * damp, wy * damp, wz * damp));
+                world.SetBodyMotion(handle, linearVelocity: (vx * damp, vy, vz * damp), angularVelocity: (wx * damp, wy * damp, wz * damp));
         }
     }
 }
