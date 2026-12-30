@@ -4331,6 +4331,63 @@ public static class Program
             Check(hw < 0.05f && aw < 0.05f, $"severed parts kept rolling: Head={hw:F4}, LowerArm.L={aw:F4}");
         }),
 
+        ("sandbox p8: severed Thigh with roll spin (w=8 rad/s, v.z=0.5 m/s) on floor damps to < 0.05 rad/s and < 0.01 m/s horizontal within 3 s", () =>
+        {
+            using var s = new SandboxSession();
+            var fella = s.SpawnFella((0f, 0f, 0f), FellaBrainKind.Passive, restrained: true);
+            int thighL = SeatedPuppet.Plan.PartIndex("Thigh", Lodur.Side.Left);
+            int shinL = SeatedPuppet.Plan.PartIndex("Shin", Lodur.Side.Left);
+            int hipL = SeatedPuppet.Plan.JointIndex("Hip", Lodur.Side.Left);
+            int kneeL = SeatedPuppet.Plan.JointIndex("Knee", Lodur.Side.Left);
+
+            s.Play();
+            for (int t = 0; t < 20; t++) s.Step();
+
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << hipL)) == 0u; k++)
+            {
+                var tp = PartPose(s, fella, thighL).Pos;
+                s.Wound(fella, thighL, tp, new BodyPoint(0f, 1f, 0f), WoundTool.Knife);
+                s.Step();
+            }
+            for (int k = 0; k < 10 && (s.SeveredJointMask(fella) & (1u << kneeL)) == 0u; k++)
+            {
+                var sp = PartPose(s, fella, shinL).Pos;
+                s.Wound(fella, shinL, sp, new BodyPoint(0f, 0f, 1f), WoundTool.Knife);
+                s.Step();
+            }
+            uint mask = s.SeveredJointMask(fella);
+            Check((mask & (1u << hipL)) != 0u && (mask & (1u << kneeL)) != 0u,
+                $"expected Hip.Left & Knee.Left severed (mask=0x{mask:X})");
+
+            // Place the severed Thigh capsule horizontally along world X on the floor away from the Fella,
+            // give it pure roll spin (w.x = 8 rad/s, v.z = 0.5 m/s), and verify ground contact damping settles |w| < 0.05 and |vh| < 0.01 within 3 s.
+            var worldField = typeof(SandboxSession).GetField("_world", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var world = (global::Ymir.Box3D.Box3DSoaWorld)worldField.GetValue(s)!;
+            int thighLane = PartLane(s, fella, thighL);
+            var v0 = s.View;
+            var thighHandle = new global::Ymir.Box3D.Box3DSoaBodyHandle(thighLane, v0.BodyGeneration[thighLane]);
+            float thighRadius = v0.Size0[thighLane];
+            var rotXAlongWorldX = (0f, 0f, MathF.Sin(MathF.PI / 4f), MathF.Cos(MathF.PI / 4f));
+            world.SetBodyMotion(
+                thighHandle,
+                position: (3f, thighRadius, 0f),
+                rotation: rotXAlongWorldX,
+                linearVelocity: (0f, 0f, 0.5f),
+                angularVelocity: (8f, 0f, 0f));
+
+            for (int t = 0; t < 360; t++) s.Step();
+            var v = s.View;
+            float tw = MathF.Sqrt(
+                v.AngularVelocityX[thighLane] * v.AngularVelocityX[thighLane] +
+                v.AngularVelocityY[thighLane] * v.AngularVelocityY[thighLane] +
+                v.AngularVelocityZ[thighLane] * v.AngularVelocityZ[thighLane]);
+            float tvh = MathF.Sqrt(
+                v.VelocityX[thighLane] * v.VelocityX[thighLane] +
+                v.VelocityZ[thighLane] * v.VelocityZ[thighLane]);
+            Console.WriteLine($"  p8 severed Thigh roll after 3s: |w|={tw:F4} rad/s, |vh|={tvh:F4} m/s");
+            Check(tw < 0.05f && tvh < 0.01f, $"severed Thigh kept rolling: |w|={tw:F4} rad/s, |vh|={tvh:F4} m/s");
+        }),
+
         ("sandbox p8: intact same-Fella weld throws while severed Palm.Left <-> Torso and Head <-> Crate welds succeed", () =>
         {
             using var s = new SandboxSession();
