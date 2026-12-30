@@ -2043,7 +2043,8 @@ public sealed class SandboxSession : IDisposable
                 var pp = new PainBoxParameters { TickSeconds = TickSeconds, Payment = def.Payment };
                 double gainTrait = 1.0 + pp.TraitJitter * rng.NextSigned();
                 double drainTrait = 1.0 + pp.TraitJitter * rng.NextSigned();
-                var (hold, withdraw) = BodyPainBox.ChamberPoses(plan);
+                var (hold, flinch) = BodyPainBox.ChamberPoses(plan);
+                var withdraw = BodyPainBox.ChamberWithdrawPose(plan);
                 var actor = new Actor(
                     TickSeconds,
                     plan.SensePoints.Count,
@@ -2060,7 +2061,8 @@ public sealed class SandboxSession : IDisposable
                         cowerPose: OfficeBody.Poses.Cower,
                         cowerArousalThreshold: _touchParameters.CowerArousalThreshold,
                         clutchPose: OfficeBody.Poses.Clutch,
-                        clutchAirHunger: new StressParameters().ClutchAirHunger),
+                        clutchAirHunger: new StressParameters().ClutchAirHunger,
+                        flinchPose: flinch),
                     senses: Character.OfficeFella.Senses with { Gain = Character.OfficeFella.Senses.Gain * gainTrait },
                     senseRegion: _headSense,
                     physiology: phys,

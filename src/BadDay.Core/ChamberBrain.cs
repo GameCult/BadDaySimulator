@@ -53,7 +53,8 @@ public static class ChamberBrain
         double cowerArousalThreshold = 0.75,
         double cowerMinDwellSeconds = 1.0,
         Quat[]? clutchPose = null,
-        double clutchAirHunger = 0.3)
+        double clutchAirHunger = 0.3,
+        Quat[]? flinchPose = null)
     {
         var holdPose = hold.ToArray();
         var withdrawPose = withdraw.ToArray();
@@ -62,7 +63,7 @@ public static class ChamberBrain
             Id = "hold-hand",
             Priority = 0.0,
             Pull = Pull(p),
-            Behaviour = new PoseBehaviour { Keys = new[] { holdPose }, FlinchPose = withdrawPose, Hold = p.Hold },
+            Behaviour = new PoseBehaviour { Keys = new[] { holdPose }, FlinchPose = flinchPose ?? withdrawPose, Hold = p.Hold },
         };
         var withdrawGoal = new GoalSpec
         {

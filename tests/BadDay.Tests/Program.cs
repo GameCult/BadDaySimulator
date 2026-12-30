@@ -2332,9 +2332,12 @@ public static class Program
                 Check(empty.TickIndex == 60, "EmptyFloor did not step");
             }
 
-            using (var chamber = new SandboxSession())
+            foreach (ulong chamberSeed in new ulong[] { 1, 42 })
             {
-                chamber.LoadScene(SandboxPresets.PainBoxChamber());
+                using var chamber = new SandboxSession();
+                var scene = SandboxPresets.PainBoxChamber();
+                scene.Seed = chamberSeed;
+                chamber.LoadScene(scene);
                 chamber.Play();
                 double maxPain = 0.0;
                 for (int t = 0; t < 2400; t++)
@@ -2345,9 +2348,22 @@ public static class Program
                     if (st.WillBroken && st.GoalId == ChamberBrain.WithdrawId) break;
                 }
                 var finalSt = chamber.GetFellaState("fella-1")!.Value;
-                Check(maxPain > 0.0, "PainBoxChamber pain never rose");
+                Check(maxPain > 0.0, $"PainBoxChamber (seed={chamberSeed}) pain never rose");
                 Check(finalSt.WillBroken && finalSt.GoalId == ChamberBrain.WithdrawId,
-                    $"PainBoxChamber did not break and withdraw (WillBroken={finalSt.WillBroken}, Goal={finalSt.GoalId})");
+                    $"PainBoxChamber (seed={chamberSeed}) did not break and withdraw (WillBroken={finalSt.WillBroken}, Goal={finalSt.GoalId})");
+
+                // After withdrawal, the arm must clear pain-box-1 completely so pain decays instead of staying pinned.
+                double painAt2 = 0, painAt5 = 0, painAt10 = 0;
+                for (int t = 1; t <= 1200; t++)
+                {
+                    chamber.Step();
+                    if (t == 240) painAt2 = chamber.GetFellaState("fella-1")!.Value.Pain;
+                    if (t == 600) painAt5 = chamber.GetFellaState("fella-1")!.Value.Pain;
+                    if (t == 1200) painAt10 = chamber.GetFellaState("fella-1")!.Value.Pain;
+                }
+                var settledSt = chamber.GetFellaState("fella-1")!.Value;
+                Check(painAt10 < painAt5 && painAt5 < painAt2 && settledSt.Consciousness > 0.85,
+                    $"PainBoxChamber (seed={chamberSeed}) pain stayed pinned after withdrawal (pain@2s={painAt2:F3}, pain@5s={painAt5:F3}, pain@10s={painAt10:F3}, cons={settledSt.Consciousness:F3})");
             }
 
             using (var office = new SandboxSession())

@@ -57,6 +57,19 @@ public static class BodyPainBox
         return (hold, withdraw);
     }
 
+    /// <summary>
+    /// Full withdraw pose for <see cref="SandboxSession"/>: swings the right shoulder back to 0.6 rad so
+    /// <c>Fingers.Right</c> clears <c>pain-box-1</c> (<c>minZ=0.286</c>) along with the palm, while keeping
+    /// <see cref="ChamberPoses"/>'s fitted 0.3 rad flinch pose unchanged.
+    /// </summary>
+    internal static Quat[] ChamberWithdrawPose(BodyPlan plan)
+    {
+        var (_, withdraw) = ChamberPoses(plan);
+        int shoulderR = plan.JointIndex("Shoulder", Side.Right);
+        withdraw[shoulderR] = Quat.FromAxisAngle(1f, 0f, 0f, 0.6f);
+        return withdraw;
+    }
+
     /// <summary>Steps a <see cref="BodyPainBoxSession"/> to its end and records the hand after every tick (a box disabled at tick 0 leaves the rest pose as the one sample).</summary>
     public static BodyPainBoxResult Run(PainBoxParameters p, ulong seed)
     {
