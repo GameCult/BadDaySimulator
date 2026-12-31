@@ -797,7 +797,7 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             _bdsStateDirty = true;
             return ok;
         }
-        catch (Exception ex) when (ex is JsonException || ex is ArgumentException || ex is InvalidOperationException || ex is FormatException)
+        catch (Exception ex) when (ex is JsonException || ex is ArgumentException || ex is InvalidOperationException || ex is FormatException || ex is OverflowException)
         {
             string msg = $"{rawVerb}: {ex.Message}";
             _pendingEvents.Add($"custom_op_error:{msg}");
@@ -1053,13 +1053,13 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             {
                 string id = RequireTargetEntityId(targetEntityId, hasRoot, root);
                 bool frozen;
-                if (string.Equals(rawVerb, "freeze_fella", StringComparison.Ordinal) ||
-                    string.Equals(rawVerb, "freeze_prop", StringComparison.Ordinal))
+                if (string.Equals(rawVerb, "freeze_fella", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rawVerb, "freeze_prop", StringComparison.OrdinalIgnoreCase))
                 {
                     frozen = true;
                 }
-                else if (string.Equals(rawVerb, "unfreeze_fella", StringComparison.Ordinal) ||
-                         string.Equals(rawVerb, "unfreeze_prop", StringComparison.Ordinal))
+                else if (string.Equals(rawVerb, "unfreeze_fella", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(rawVerb, "unfreeze_prop", StringComparison.OrdinalIgnoreCase))
                 {
                     frozen = false;
                 }
@@ -1351,11 +1351,12 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
             {
                 string id = RequireTargetEntityId(targetEntityId, hasRoot, root);
                 ulong h = ResolveHandle(id);
+                bool causedStroke = false;
                 bool injected = verb switch
                 {
                     "inject_painkiller" => _session.InjectPainkiller(id),
                     "inject_horny" => _session.InjectHorny(id),
-                    "inject_clotting" => _session.InjectClotting(id),
+                    "inject_clotting" => _session.InjectClotting(id, out causedStroke),
                     _ => false,
                 };
                 if (!injected)
@@ -1363,8 +1364,12 @@ public sealed class BadDayHamrHost : IHamrHost, IHamrRichTelemetryHost, IEinheri
                     string reason = $"Syringe '{verb}' refused on '{id}' (mode={_session.Mode}).";
                     return FailRefusal("syringe_refused", h, id, reason, EinheriFailureReason.PreconditionNotMet, out failureReason);
                 }
-                RecordActionResult(true, verb, entityId: id, message: $"Applied {verb} to '{id}'.");
-                AddStructuredEvent(verb, h, detail: id);
+                string message = causedStroke
+                    ? $"Applied {verb} to '{id}' (caused stroke; no active bleed)."
+                    : $"Applied {verb} to '{id}'.";
+                string detail = causedStroke ? $"{id}:stroke" : id;
+                RecordActionResult(true, verb, entityId: id, message: message);
+                AddStructuredEvent(verb, h, detail: detail);
                 return true;
             }
 
