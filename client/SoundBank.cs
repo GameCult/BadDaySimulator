@@ -273,6 +273,7 @@ public static class SoundBank
         var pcm = new short[n];
         var rng = new SplitMix64(0x4B4E494645000001UL);
         double lp = 0.0;
+        double phase = 0.0;
         for (int i = 0; i < n; i++)
         {
             double t = (double)i / SampleRate;
@@ -280,7 +281,9 @@ public static class SoundBank
             lp += 0.28 * (noise - lp);
             double hp = noise - lp;
             double env = Math.Min(1.0, t / 0.012) * Math.Exp(-t * 22.0);
-            double bite = Math.Sin(2.0 * Math.PI * (1900.0 - 900.0 * (t / 0.18)) * t) * Math.Exp(-t * 35.0) * 0.35;
+            double freq = 1900.0 - 900.0 * (t / 0.18);
+            phase += 2.0 * Math.PI * freq / SampleRate;
+            double bite = Math.Sin(phase) * Math.Exp(-t * 35.0) * 0.35;
             double fadeOut = i > n - 64 ? (double)(n - i) / 64.0 : 1.0;
             double s = (hp * env * 0.78 + bite) * fadeOut * 0.76;
             pcm[i] = ToPcm16(s);

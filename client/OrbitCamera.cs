@@ -227,7 +227,9 @@ public partial class OrbitCamera : Camera3D
                 break;
             case Gesture.Pan:
                 // The view-centre plane follows the cursor.
-                float perPixel = 2f * _distance * MathF.Tan(Mathf.DegToRad(Fov) / 2f) / GetViewport().GetVisibleRect().Size.Y;
+                float viewHeight = GetViewport().GetVisibleRect().Size.Y;
+                if (viewHeight <= 0f) break;
+                float perPixel = 2f * _distance * MathF.Tan(Mathf.DegToRad(Fov) / 2f) / viewHeight;
                 Commit(Basis, ViewCentre + (-move.X * Basis.X + move.Y * Basis.Y) * perPixel, _distance);
                 break;
             case Gesture.Zoom:
