@@ -29,7 +29,14 @@ public sealed record Stressor(
         return Math.Max(0.0, Intensity * rise * (1.0 + Jitter * draw));
     }
 
-    private static long Ticks(double seconds, double tickSeconds) => (long)Math.Round(seconds / tickSeconds);
+    private static long Ticks(double seconds, double tickSeconds)
+    {
+        if (double.IsPositiveInfinity(seconds)) return long.MaxValue;
+        double raw = Math.Round(seconds / tickSeconds);
+        if (raw >= long.MaxValue) return long.MaxValue;
+        if (raw <= long.MinValue) return long.MinValue;
+        return (long)raw;
+    }
 }
 
 /// <summary>

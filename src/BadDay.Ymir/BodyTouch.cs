@@ -593,7 +593,7 @@ internal static class BodyTouch
             touch.HitCooldownUntilTick[part] = tick + cooldownTicks;
             ApplyOuterBruise(physiology, physiologyPlan, stackOf, bruiseIndex, part, blunt);
 
-            if (part == headPart && worstHeadExternalBlunt >= p.HeadConcussionThreshold)
+            if (part == headPart && p.HeadConcussionThreshold > 0.0 && worstHeadExternalBlunt >= p.HeadConcussionThreshold)
             {
                 double concussionSeverity = worstHeadExternalBlunt / p.HeadConcussionThreshold;
                 if (p.MaxHitConcussionSeverity > 0.0 && concussionSeverity > p.MaxHitConcussionSeverity)
