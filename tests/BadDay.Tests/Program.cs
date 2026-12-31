@@ -524,6 +524,18 @@ public static class Program
             SameRun(BodyPainBox.Run(OnBody, 1), refused, "refused intensities");
         }),
 
+        ("PainBox.Write with BoxRampSeconds = 0 returns finite intensity at tick 0 (matching SandboxSession)", () =>
+        {
+            var box = new PainBox(Default with { BoxRampSeconds = 0.0, BoxNoise = 0.0, BoxIntensity = 0.75 }, new SplitMix64(1));
+            var stimulus = new Lodur.BoxStimulus(0f, 0f, 0f, 1f, 1f, 1f);
+            box.Write(0, ref stimulus);
+            Check(double.IsFinite(stimulus.Intensity) && stimulus.Intensity == 0.75,
+                $"tick 0 with BoxRampSeconds = 0 produced intensity {stimulus.Intensity}, expected 0.75");
+            box.Write(1, ref stimulus);
+            Check(double.IsFinite(stimulus.Intensity) && stimulus.Intensity == 0.75,
+                $"tick 1 with BoxRampSeconds = 0 produced intensity {stimulus.Intensity}, expected 0.75");
+        }),
+
         ("body: draining through a buffer smaller than the queue returns a full buffer and keeps the rest, in order", () =>
         {
             using var s = new BodyPainBoxSession(OnBody, 1);
