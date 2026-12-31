@@ -8432,6 +8432,31 @@ public static class Program
             nonProp.Entities[0].SeatEntityId = "em-1";
             ExpectArgEx(nonProp.Validate, "Emitter SeatEntityId");
         }),
+        ("minor-audit: Blood.IntersectCapsule clips endcaps to outer hemisphere and Stressor rejects NaN/bad tickSeconds", () =>
+        {
+            // Ray starting inside the barrel heading diagonally toward the +hh endcap interior hemisphere must miss.
+            // Capsule: r=1, hh=1, endcap sphere at (0, 1, 0). Ray from (0, 0.2, 0) along (0.4, 0.5, 0) exits near (0.4, 0.7, 0)
+            // which is on the interior hemisphere (y < hh) of the +hh sphere.
+            bool interiorHit = Blood.IntersectCapsule(0f, 0.2f, 0f, 0.4f, 0.5f, 0f, 1f, 1f, out _);
+            Check(!interiorHit, "expected ray inside barrel heading toward interior hemisphere of +hh cap to miss");
+
+            // Ray from above the +hh outer hemisphere heading straight down must hit at y = hh + r = 2.0 (t = 0.5).
+            bool outerHit = Blood.IntersectCapsule(0f, 3f, 0f, 0f, -2f, 0f, 1f, 1f, out float tOuter);
+            Check(outerHit && MathF.Abs(tOuter - 0.5f) < 1e-4f, $"expected outer cap hit at t=0.5, got hit={outerHit}, t={tOuter}");
+
+            // Stressor.Value guards NaN seconds and non-positive/non-finite tickSeconds.
+            var nanOnset = new Stressor("s", "e", double.NaN, 0.0, null, 1.0, 1.0, 0.0);
+            bool threwNan = false;
+            try { _ = nanOnset.Value(0, 0.01, 0.0); }
+            catch (ArgumentOutOfRangeException) { threwNan = true; }
+            Check(threwNan, "expected NaN OnsetSeconds to throw ArgumentOutOfRangeException");
+
+            var validStressor = new Stressor("s", "e", 0.0, 0.0, null, 1.0, 1.0, 0.0);
+            bool threwTick = false;
+            try { _ = validStressor.Value(0, 0.0, 0.0); }
+            catch (ArgumentOutOfRangeException) { threwTick = true; }
+            Check(threwTick, "expected tickSeconds=0 to throw ArgumentOutOfRangeException");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

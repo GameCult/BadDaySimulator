@@ -1833,7 +1833,7 @@ public sealed class Blood
         return hitLane >= 0;
     }
 
-    private static bool IntersectCapsule(
+    internal static bool IntersectCapsule(
         float ox, float oy, float oz, float dx, float dy, float dz, float r, float hh, out float tHit)
     {
         float best = float.MaxValue;
@@ -1866,7 +1866,7 @@ public sealed class Blood
                 if (disc >= 0f)
                 {
                     float cand = (-hb - MathF.Sqrt(disc)) / sa;
-                    if (cand >= 0f && cand <= 1f && cand < best)
+                    if (cand >= 0f && cand <= 1f && cand < best && cap * (oy + dy * cand) >= hh)
                         best = cand;
                 }
             }

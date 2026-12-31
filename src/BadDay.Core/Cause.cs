@@ -31,6 +31,10 @@ public sealed record Stressor(
 
     private static long Ticks(double seconds, double tickSeconds)
     {
+        if (!double.IsFinite(tickSeconds) || tickSeconds <= 0.0)
+            throw new ArgumentOutOfRangeException(nameof(tickSeconds), tickSeconds, "tickSeconds must be finite and positive");
+        if (double.IsNaN(seconds))
+            throw new ArgumentOutOfRangeException(nameof(seconds), seconds, "seconds must not be NaN");
         if (double.IsPositiveInfinity(seconds)) return long.MaxValue;
         double raw = Math.Round(seconds / tickSeconds);
         if (raw >= long.MaxValue) return long.MaxValue;
