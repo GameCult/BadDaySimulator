@@ -64,6 +64,10 @@ public static class Program
             : throw new ArgumentException("--seed is required");
         if (args[0].StartsWith("office")) return ExecuteOffice(args[0] == "office-sweep", seed, opts, output);
         if (opts.ContainsKey("pull")) throw new ArgumentException("--pull applies to office; the chamber takes --pay");
+        if (opts.ContainsKey("body") && args[0] != "run") throw new ArgumentException("--body applies to run and office");
+        ValidateKnownOptions(args[0], opts, args[0] == "run"
+            ? ["seed", "intensity", "pay", "disable-at", "max", "every", "body"]
+            : ["seed", "intensity", "pay", "disable-at", "max", "every", "count"]);
         var p = new PainBoxParameters
         {
             BoxIntensity = Num(opts, "intensity", 0.8),
@@ -95,7 +99,7 @@ public static class Program
             return 0;
         }
 
-        int count = (int)Num(opts, "count", 20);
+        int count = opts.TryGetValue("count", out var rawCount) ? ParsePositiveInt(rawCount, "--count") : 20;
         var sweep = SweepSummary.Run(p, seed, count);
         foreach (var r in sweep.Results) output.WriteLine(r.Summary());
         output.WriteLine($"runs {sweep.Runs}: broke {sweep.Broke}, box disabled {sweep.BoxDisabled}, endured {sweep.Endured}; " +
@@ -118,6 +122,10 @@ public static class Program
     {
         if (opts.ContainsKey("body") && sweep) throw new ArgumentException("--body applies to run and office");
         if (opts.ContainsKey("pay")) throw new ArgumentException("--pay applies to run and sweep; the office takes --pull");
+        if (opts.ContainsKey("body") && opts.ContainsKey("silence")) throw new ArgumentException("--silence does not apply to --body");
+        ValidateKnownOptions(sweep ? "office-sweep" : "office", opts, sweep
+            ? ["seed", "silence", "scale", "pull", "max", "every", "count"]
+            : ["seed", "silence", "scale", "pull", "max", "every", "body"]);
         var defaults = new StressParameters();
         var p = defaults with
         {
@@ -169,7 +177,7 @@ public static class Program
             return 0;
         }
 
-        int count = (int)Num(opts, "count", 20);
+        int count = opts.TryGetValue("count", out var rawCount) ? ParsePositiveInt(rawCount, "--count") : 20;
         var summary = StressSweep.Run(p, seed, count, seconds, silences);
         foreach (var r in summary.Results) output.WriteLine(r.Summary());
         output.WriteLine($"runs {summary.Runs}: broke {summary.Broke}, endured {summary.Endured}; " +
@@ -188,10 +196,24 @@ public static class Program
             ? value
             : throw new ArgumentException($"{flag} wants a non-negative integer, got '{raw}'");
 
-    private static double ParseDouble(string raw, string flag) =>
-        double.TryParse(raw, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var value)
+    private static int ParsePositiveInt(string raw, string flag) =>
+        int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
             ? value
-            : throw new ArgumentException($"{flag} wants a number, got '{raw}'");
+            : throw new ArgumentException($"{flag} wants a positive integer, got '{raw}'");
+
+    private static double ParseDouble(string raw, string flag) =>
+        double.TryParse(raw, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+            ? value
+            : throw new ArgumentException($"{flag} wants a finite number, got '{raw}'");
+
+    private static void ValidateKnownOptions(string command, Dictionary<string, string> opts, string[] allowed)
+    {
+        foreach (var key in opts.Keys)
+        {
+            if (Array.IndexOf(allowed, key) < 0)
+                throw new ArgumentException($"unknown option '--{key}' for '{command}'");
+        }
+    }
 
     private static Dictionary<string, string> ParseOptions(string[] args)
     {

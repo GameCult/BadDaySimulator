@@ -8438,7 +8438,16 @@ public static class Program
             {
                 new[] { "run", "--seed", "nope" },
                 new[] { "run", "--seed", "1", "--max", "nope" },
+                new[] { "run", "--seed", "1", "--max", "NaN" },
+                new[] { "run", "--seed", "1", "--max", "Infinity" },
+                new[] { "run", "--seed", "1", "--unknown", "1" },
+                new[] { "sweep", "--seed", "1", "--count", "1e20" },
+                new[] { "sweep", "--seed", "1", "--count", "0" },
+                new[] { "sweep", "--seed", "1", "--count", "-1" },
                 new[] { "office", "--seed", "1", "--silence", "printer@nope" },
+                new[] { "office", "--seed", "1", "--silence", "printer@Infinity" },
+                new[] { "office", "--seed", "1", "--unknown", "1" },
+                new[] { "office-sweep", "--seed", "1", "--count", "1e20" },
             })
             {
                 bool threw = false;
