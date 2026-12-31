@@ -8432,6 +8432,56 @@ public static class Program
             nonProp.Entities[0].SeatEntityId = "em-1";
             ExpectArgEx(nonProp.Validate, "Emitter SeatEntityId");
         }),
+        ("BadDay.Cli: invalid numeric flags throw ArgumentException and sweep --body names office", () =>
+        {
+            foreach (var bad in new[]
+            {
+                new[] { "run", "--seed", "nope" },
+                new[] { "run", "--seed", "1", "--max", "nope" },
+                new[] { "office", "--seed", "1", "--silence", "printer@nope" },
+            })
+            {
+                bool threw = false;
+                try { BadDay.Cli.Program.Execute(bad, new StringWriter()); }
+                catch (ArgumentException) { threw = true; }
+                Check(threw, $"expected ArgumentException for: {string.Join(' ', bad)}");
+            }
+
+            string? bodyMsg = null;
+            try { BadDay.Cli.Program.Execute(new[] { "sweep", "--seed", "1", "--body" }, new StringWriter()); }
+            catch (ArgumentException ex) { bodyMsg = ex.Message; }
+            Check(bodyMsg is not null && bodyMsg.Contains("office", StringComparison.Ordinal),
+                $"expected '--body' message to mention office, got: {bodyMsg}");
+        }),
+        ("BadDayHamrHost: mixed-case freeze/unfreeze verbs work and inject_clotting reports stroke", () =>
+        {
+            using var session = new SandboxSession();
+            string fellaId = session.SpawnFella(id: "f1", restrained: false);
+            session.Play();
+            using var host = new BadDayHamrHost(session, seed: 1, sceneName: "CLI Fixes", ownsSession: false);
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "FREEZE_FELLA", CustomPayload = "{\"id\":\"f1\"}" });
+            Check(session.GetFellaState(fellaId)!.Value.Frozen, "expected FREEZE_FELLA to freeze fella");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "Unfreeze_Fella", CustomPayload = "{\"id\":\"f1\"}" });
+            Check(!session.GetFellaState(fellaId)!.Value.Frozen, "expected Unfreeze_Fella to unfreeze fella");
+
+            host.ApplyDevOp(new HamrDevOp { CustomOp = "inject_clotting", CustomPayload = "{\"id\":\"f1\"}" });
+            var structured = new List<HamrDigestEventDto>();
+            host.DrainStructuredEvents(structured);
+            Check(structured.Any(e => e.Kind == "inject_clotting" && e.Detail == "f1:stroke"),
+                "expected inject_clotting without active bleed to emit f1:stroke detail");
+
+            host.SyncPauseState(true);
+            var events = new List<string>();
+            host.DrainEvents(events);
+            string? bdsLine = events.FirstOrDefault(x => x.StartsWith("bds_state:", StringComparison.Ordinal));
+            Check(bdsLine is not null, "missing bds_state");
+            using var doc = JsonDocument.Parse(bdsLine!["bds_state:".Length..]);
+            string? msg = doc.RootElement.GetProperty("last_action_result").GetProperty("message").GetString();
+            Check(msg is not null && msg.Contains("caused stroke", StringComparison.Ordinal),
+                $"expected last_action_result message to mention caused stroke, got: {msg}");
+        }),
     };
 
     private static int PartLane(SandboxSession s, string fellaId, int partIndex)

@@ -60,7 +60,7 @@ public static class Program
         if (args.Length == 0 || (args[0] != "run" && args[0] != "sweep" && args[0] != "office" && args[0] != "office-sweep"))
             throw new ArgumentException("expected 'run', 'sweep', 'office', 'office-sweep' or 'hamr'");
         var opts = ParseOptions(args);
-        ulong seed = opts.TryGetValue("seed", out var s) ? ulong.Parse(s, CultureInfo.InvariantCulture)
+        ulong seed = opts.TryGetValue("seed", out var s) ? ParseULong(s, "--seed")
             : throw new ArgumentException("--seed is required");
         if (args[0].StartsWith("office")) return ExecuteOffice(args[0] == "office-sweep", seed, opts, output);
         if (opts.ContainsKey("pull")) throw new ArgumentException("--pull applies to office; the chamber takes --pay");
@@ -84,7 +84,7 @@ public static class Program
                 : $"hand not out for good by {b.Run.EndMs} ms; {b.Excursions} excursions from the box before the break");
             return 0;
         }
-        if (opts.ContainsKey("body")) throw new ArgumentException("--body applies to run");
+        if (opts.ContainsKey("body")) throw new ArgumentException("--body applies to run and office");
 
         if (args[0] == "run")
         {
@@ -133,7 +133,7 @@ public static class Program
             {
                 int at = item.LastIndexOf('@');
                 if (at <= 0) throw new ArgumentException($"--silence wants ID@SECONDS, got '{item}'");
-                silences.Add(new SilenceCommand(item[..at], double.Parse(item[(at + 1)..], CultureInfo.InvariantCulture)));
+                silences.Add(new SilenceCommand(item[..at], ParseDouble(item[(at + 1)..], "--silence")));
             }
         }
 
@@ -181,7 +181,17 @@ public static class Program
     private static string Fmt(long? v) => v?.ToString(CultureInfo.InvariantCulture) ?? "-";
 
     private static double Num(Dictionary<string, string> o, string key, double fallback) =>
-        o.TryGetValue(key, out var v) ? double.Parse(v, CultureInfo.InvariantCulture) : fallback;
+        o.TryGetValue(key, out var v) ? ParseDouble(v, $"--{key}") : fallback;
+
+    private static ulong ParseULong(string raw, string flag) =>
+        ulong.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : throw new ArgumentException($"{flag} wants a non-negative integer, got '{raw}'");
+
+    private static double ParseDouble(string raw, string flag) =>
+        double.TryParse(raw, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : throw new ArgumentException($"{flag} wants a number, got '{raw}'");
 
     private static Dictionary<string, string> ParseOptions(string[] args)
     {
