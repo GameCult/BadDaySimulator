@@ -1790,7 +1790,7 @@ public sealed class Blood
             ulong sid = stableIds[b];
             if (sid == 0 || sid == excludeStableId) continue;
             var kind = (Box3DSoaKind)kinds[b];
-            if (kind is not (Box3DSoaKind.Box or Box3DSoaKind.StaticBox or Box3DSoaKind.Sphere)) continue;
+            if (kind is not (Box3DSoaKind.Box or Box3DSoaKind.StaticBox or Box3DSoaKind.Sphere or Box3DSoaKind.Capsule)) continue;
 
             RotateInverse(rotX[b], rotY[b], rotZ[b], rotW[b], ox - posX[b], oy - posY[b], oz - posZ[b], out float lox, out float loy, out float loz);
             RotateInverse(rotX[b], rotY[b], rotZ[b], rotW[b], dx, dy, dz, out float ldx, out float ldy, out float ldz);
@@ -1809,6 +1809,11 @@ public sealed class Blood
                     if (cand >= 0f && cand <= 1f) t = cand;
                 }
             }
+            else if (kind == Box3DSoaKind.Capsule)
+            {
+                if (IntersectCapsule(lox, loy, loz, ldx, ldy, ldz, size0[b], size1[b], out float cand))
+                    t = cand;
+            }
             else
             {
                 if (IntersectBox(lox, loy, loz, ldx, ldy, ldz, size0[b], size1[b], size2[b], out float cand))
@@ -1826,6 +1831,49 @@ public sealed class Blood
             }
         }
         return hitLane >= 0;
+    }
+
+    internal static bool IntersectCapsule(
+        float ox, float oy, float oz, float dx, float dy, float dz, float r, float hh, out float tHit)
+    {
+        float best = float.MaxValue;
+
+        // Infinite Y-axis cylinder clipped to |y| <= hh.
+        float a = dx * dx + dz * dz;
+        if (a > 1e-12f)
+        {
+            float hb = ox * dx + oz * dz;
+            float c = ox * ox + oz * oz - r * r;
+            float disc = hb * hb - a * c;
+            if (disc >= 0f)
+            {
+                float cand = (-hb - MathF.Sqrt(disc)) / a;
+                if (cand >= 0f && cand <= 1f && MathF.Abs(oy + dy * cand) <= hh)
+                    best = cand;
+            }
+        }
+
+        // Endcap spheres at (0, +hh, 0) and (0, -hh, 0).
+        float sa = dx * dx + dy * dy + dz * dz;
+        if (sa > 1e-12f)
+        {
+            for (int cap = -1; cap <= 1; cap += 2)
+            {
+                float oyCap = oy - cap * hh;
+                float hb = ox * dx + oyCap * dy + oz * dz;
+                float c = ox * ox + oyCap * oyCap + oz * oz - r * r;
+                float disc = hb * hb - sa * c;
+                if (disc >= 0f)
+                {
+                    float cand = (-hb - MathF.Sqrt(disc)) / sa;
+                    if (cand >= 0f && cand <= 1f && cand < best && cap * (oy + dy * cand) >= hh)
+                        best = cand;
+                }
+            }
+        }
+
+        tHit = best;
+        return best <= 1f;
     }
 
     private static bool IntersectBox(float ox, float oy, float oz, float dx, float dy, float dz, float sx, float sy, float sz, out float tHit)
