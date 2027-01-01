@@ -689,7 +689,8 @@ public sealed class Blood
                     float ax = MathF.Abs(ny) < 0.9f ? 0f : 1f, ay = MathF.Abs(ny) < 0.9f ? 1f : 0f;
                     float tx = -nz * ay, ty = nz * ax, tz = nx * ay - ny * ax; // n x axis
                     float tl = MathF.Sqrt(tx * tx + ty * ty + tz * tz);
-                    tx /= tl; ty /= tl; tz /= tl;
+                    if (tl > 1e-6f) { tx /= tl; ty /= tl; tz /= tl; }
+                    else { tx = 1f; ty = 0f; tz = 0f; }
                     float ux = ny * tz - nz * ty, uy = nz * tx - nx * tz, uz = nx * ty - ny * tx; // n x t
                     for (int spot = 1; spot <= SpiralSpots && !clear; spot++)
                     {
