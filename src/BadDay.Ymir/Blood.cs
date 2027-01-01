@@ -676,6 +676,9 @@ public sealed class Blood
                 var q = new Quat(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
                 q.Rotate(w.Px, w.Py, w.Pz, out var px, out var py, out var pz);
                 q.Rotate(w.Nx, w.Ny, w.Nz, out var nx, out var ny, out var nz);
+                float nl = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+                if (nl <= 1e-6f) { nx = 0f; ny = 1f; nz = 0f; }
+                else if (MathF.Abs(nl - 1f) > 1e-3f) { nx /= nl; ny /= nl; nz /= nl; }
                 // Outside the surface at the picked point; when a live drop or one shed this tick is in the way (coincident cuts, a wound that sheds faster
                 // than a drop leaves), at a free spot on the cut around the point (a spiral over the tangent plane, so a cut spreads), then outward. Overlapped
                 // fluid blows up. A point with no free spot at all waits; its volume stays gathered.
@@ -685,12 +688,11 @@ public sealed class Blood
                 bool clear = Clear(at, n, v);
                 if (!clear)
                 {
-                    // The tangent basis: a deterministic pair across the normal.
+                    // The tangent basis: a deterministic pair across the unit normal.
                     float ax = MathF.Abs(ny) < 0.9f ? 0f : 1f, ay = MathF.Abs(ny) < 0.9f ? 1f : 0f;
                     float tx = -nz * ay, ty = nz * ax, tz = nx * ay - ny * ax; // n x axis
                     float tl = MathF.Sqrt(tx * tx + ty * ty + tz * tz);
-                    if (tl > 1e-6f) { tx /= tl; ty /= tl; tz /= tl; }
-                    else { tx = 1f; ty = 0f; tz = 0f; }
+                    tx /= tl; ty /= tl; tz /= tl;
                     float ux = ny * tz - nz * ty, uy = nz * tx - nx * tz, uz = nx * ty - ny * tx; // n x t
                     for (int spot = 1; spot <= SpiralSpots && !clear; spot++)
                     {
